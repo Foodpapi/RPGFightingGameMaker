@@ -244,4 +244,78 @@ describe('game runtime', () => {
     spy.mockRestore();
     expect(exited).toBe(false);
   }, 40000);
+
+  it('runs the demo project: transfers, shops and dungeon battles', async () => {
+    installDom();
+    const errors: unknown[] = [];
+    vi.spyOn(console, 'error').mockImplementation((...args) => { errors.push(args); });
+    const { GameApp } = await import('../src/game/game');
+    const project = createDemoProject('Demo Playthrough');
+
+    const game = new GameApp(project, { onExit: () => {}, skipTitle: true, startMapId: 2 });
+    game.mount();
+    await wait(150);
+    expect(game.session.mapId).toBe(2);
+
+    // The inn: walk to the innkeeper, choose to rest, and lose 20 gold.
+    game.session.gold = 500;
+    game.session.party.forEach((entry) => { entry.hp = Math.max(1, Math.floor(game.session.maxHp(entry.actorId) / 3)); });
+    const inn = (game as unknown as { mapScene: import('../src/game/mapScene').MapScene }).mapScene;
+    const keeper = inn.map.events.find((event) => event.name.includes('Innkeeper'))!;
+    inn.player.x = keeper.x;
+    inn.player.y = keeper.y - 1;
+    inn.player.dir = 2;
+    inn.player.fromX = inn.player.x;
+    inn.player.fromY = inn.player.y;
+    inn.player.toX = inn.player.x;
+    inn.player.toY = inn.player.y;
+    await wait(60);
+    await tap('Enter', 40);
+    await waitFor(() => Boolean(document.querySelector('.game-message')), 'innkeeper greeting');
+    await tap('Enter', 40);
+    await waitFor(() => Boolean(document.querySelector('.choice-list')), 'rest prompt');
+    expect(document.querySelector('.choice-item')?.textContent).toContain('Rest');
+    await tap('Enter', 40);
+    await waitFor(() => game.session.gold === 480, 'inn price charged');
+    expect(game.session.party.every((entry) => entry.hp === game.session.maxHp(entry.actorId))).toBe(true);
+    // The screen flash delays the closing line.
+    await waitFor(
+      () => document.querySelector('.message-text')?.textContent?.includes('good as new') ?? false,
+      'innkeeper closing line',
+    );
+    await tap('Enter', 40);
+    await waitFor(() => !document.querySelector('.game-message'), 'innkeeper done');
+
+    // Shops render as their own overlay with the project's goods.
+    const shopPromise = (game as unknown as {
+      runShop(goods: { kind: 'item' | 'weapon' | 'armor'; id: number }[], purchaseOnly: boolean): Promise<void>;
+    }).runShop([{ kind: 'item', id: 1 }, { kind: 'weapon', id: 1 }], false);
+    await waitFor(
+      () => Array.from(document.querySelectorAll('.shop-price')).some((el) => (el.textContent ?? '').endsWith('G')),
+      'shop overlay',
+    );
+    expect(document.querySelectorAll('.party-copy').length).toBeGreaterThanOrEqual(2);
+    await tap('Escape', 40);
+    await waitFor(() => !Array.from(document.querySelectorAll('.shop-price')).some((el) => (el.textContent ?? '').endsWith('G')), 'shop closed');
+    await shopPromise;
+
+    // A demo troop opens a real duel on its own stage.
+    const battlePromise = (game as unknown as {
+      runBattle(troopId: number, stageId: string | undefined, canEscape: boolean, canLose: boolean): Promise<string>;
+    }).runBattle(4, 'stage_ruins', true, true);
+    await waitFor(() => Boolean(document.querySelector('.battle-fullscreen canvas')), 'dungeon retreat prep');
+    await waitFor(() => Boolean(document.querySelector('.battle-prep-veil')), 'dungeon prep screen');
+    expect(document.querySelector('.battle-prep-vs')?.textContent).toContain('1 / 1');
+    const retreat = Array.from(document.querySelectorAll<HTMLButtonElement>('.battle-prep-actions .btn'))
+      .find((button) => button.textContent?.includes('Retreat'));
+    retreat!.click();
+    // Retreating during preparation ends the whole battle immediately.
+    expect(await battlePromise).toBe('escape');
+    await waitFor(() => !document.querySelector('.battle-fullscreen'), 'battle overlay removed');
+    expect(game.session.party.some((entry) => entry.hp > 0)).toBe(true);
+
+    game.dispose();
+    expect(errors).toEqual([]);
+    vi.restoreAllMocks();
+  }, 40000);
 });

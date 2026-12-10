@@ -116,6 +116,8 @@ export class GameApp {
     this.fader = h('div', { class: 'game-fader' });
     this.frame.append(this.canvas, this.pictureLayer, this.hud, this.messageLayer, this.fader);
     this.root.append(this.frame);
+    // Clicking the canvas dismisses message windows, like a mouse-driven RPG.
+    this.canvas.addEventListener('click', () => this.clickConfirm());
   }
 
   /* -------------------------------- lifecycle ----------------------------- */
@@ -124,11 +126,8 @@ export class GameApp {
     document.body.append(this.root);
     this.audio.resume();
     this.bindInput();
-    if (this.options.skipTitle) {
-      this.startNewGame(this.options.startMapId);
-    } else {
-      this.showTitle();
-    }
+    if (this.options.skipTitle) this.startNewGame(this.options.startMapId);
+    else this.showTitle();
     this.previous = performance.now();
     this.lastFrameTime = this.previous;
     const frame = (now: number): void => {
@@ -205,6 +204,12 @@ export class GameApp {
     }
   }
 
+  /** Route a mouse click on the game view to the active dialog. */
+  private clickConfirm(): void {
+    window.dispatchEvent(new KeyboardEvent('keydown', { code: 'Enter', key: 'Enter' }));
+    window.dispatchEvent(new KeyboardEvent('keyup', { code: 'Enter', key: 'Enter' }));
+  }
+
   private keyPressed(...codes: string[]): boolean {
     for (const code of codes) {
       if (this.pressed.has(code)) return true;
@@ -262,6 +267,15 @@ export class GameApp {
   private showTitle(): void {
     this.scene = 'title';
     this.teardownMap();
+    this.titleScreen?.remove();
+    this.titleScreen = null;
+    this.gameOverScreen?.remove();
+    this.gameOverScreen = null;
+    this.toastEl?.remove();
+    this.toastEl = null;
+    this.promptEl?.remove();
+    this.promptEl = null;
+    this.menuOpen = false;
     this.messageLayer.replaceChildren();
     this.hud.replaceChildren();
     this.fader.classList.remove('visible');
@@ -371,11 +385,10 @@ export class GameApp {
   private startNewGame(mapId?: number): void {
     this.session.newGame(mapId ?? this.options.startMapId);
     this.session.recoverAllMembers();
-    if (this.titleScreen) {
-      this.titleScreen.remove();
-      this.hud.replaceChildren();
-      this.titleScreen = null;
-    }
+    this.titleScreen?.remove();
+    this.titleScreen = null;
+    this.gameOverScreen?.remove();
+    this.gameOverScreen = null;
     this.enterMap(this.session.mapId, this.session.playerX, this.session.playerY, this.session.playerDirection);
   }
 
@@ -880,6 +893,8 @@ export class GameApp {
     this.messageLayer.replaceChildren();
     this.hud.replaceChildren();
     this.fader.classList.remove('visible');
+    this.promptEl?.remove();
+    this.promptEl = null;
 
     const screen = h('div', { class: 'game-title-screen gameover-screen' });
     screen.style.backgroundImage = `url("${makeTitleBackground(this.project.name, '#8b2b2b')}")`;
