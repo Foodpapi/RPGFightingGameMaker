@@ -1,0 +1,215 @@
+/* =========================================================================
+   System editor: presentation, starting state, battle rules and terminology.
+   ========================================================================= */
+
+import { Project } from '../data/types';
+import {
+  button, checkbox, field, h, numberInput, selectInput,
+  textArea, textInput, toast,
+} from '../ui';
+import { EditorContext } from './context';
+
+export class SystemEditorView {
+  private root: HTMLElement;
+  private ctx: EditorContext;
+
+  constructor(root: HTMLElement, ctx: EditorContext) {
+    this.root = root;
+    this.ctx = ctx;
+    this.mount();
+  }
+
+  mount(): void {
+    this.root.replaceChildren();
+    const project = this.ctx.project;
+    const system = project.system;
+    const images = project.assets.filter((a) => a.type === 'image');
+    this.root.append(
+      h('div', { class: 'page-head' },
+        h('div', null,
+          h('h1', { class: 'page-title', text: 'System' }),
+          h('p', { class: 'page-sub', text: 'Set the title screen, starting party, battle rules and the words your game uses for its systems.' }),
+        ),
+        h('div', { class: 'page-toolbar' },
+          button('Export Project', {
+            icon: 'download', variant: 'ghost',
+            onClick: () => void this.ctx.saveNow().then(async () => {
+              const storage = (await import('../storage')).getStorage();
+              if (await storage.exportProject(project)) toast('Project exported.', 'success');
+            }),
+          }),
+          button('Save Now', { icon: 'save', variant: 'primary', onClick: () => void this.ctx.saveNow() }),
+        ),
+      ),
+    );
+
+    const grid = h('div', { class: 'system-grid' });
+    grid.append(
+      this.identityCard(project, images),
+      this.startCard(project),
+      this.battleCard(project),
+      this.audioCard(system),
+      this.termsCard(project),
+      this.statsCard(project),
+    );
+    this.root.append(grid);
+  }
+
+  private card(title: string, ...children: HTMLElement[]): HTMLElement {
+    return h('div', { class: 'card' },
+      h('h3', { class: 'card-title', text: title }),
+      h('div', { class: 'card-body' }, ...children),
+    );
+  }
+
+  private identityCard(project: Project, images: { id: string; name: string }[]): HTMLElement {
+    const system = project.system;
+    return this.card('Game Identity',
+      field('Game Title', textInput(system.title, {
+        onInput: (value) => { system.title = value; this.touch(); },
+      })),
+      h('div', { class: 'form-grid' },
+        field('Version', textInput(system.versionLabel, { onInput: (v) => { system.versionLabel = v; this.touch(); } })),
+        field('Author', textInput(system.author, { onInput: (v) => { system.author = v; this.touch(); } })),
+      ),
+      field('Description', textArea(system.description, { rows: 3, onInput: (v) => { system.description = v; this.touch(); } })),
+      field('Title Background', selectInput(system.titleBackgroundAssetId ?? '', [
+        { value: '', label: 'Generated title art' },
+        ...images.map((asset) => ({ value: asset.id, label: asset.name })),
+      ], (v) => { system.titleBackgroundAssetId = v || undefined; this.touch(); })),
+      h('div', { class: 'form-grid' },
+        field('Currency Name', textInput(system.currency, { onInput: (v) => { system.currency = v; this.touch(); } })),
+        field('Starting Gold', numberInput(system.startingGold, { min: 0, onInput: (v) => { system.startingGold = v; this.touch(); } })),
+      ),
+      h('div', { class: 'form-grid' },
+        field('Window Color', h('input', {
+          class: 'input', type: 'color', value: system.windowColor,
+          on: { input: (event) => { system.windowColor = (event.target as HTMLInputElement).value; this.touch(); } },
+        })),
+        field('Window Opacity', numberInput(system.windowOpacity, { min: 0, max: 100, onInput: (v) => { system.windowOpacity = v; this.touch(); } })),
+      ),
+    );
+  }
+
+  private startCard(project: Project): HTMLElement {
+    const system = project.system;
+    const map = project.maps.find((m) => m.id === system.startMapId) ?? project.maps[0];
+    return this.card('Start & Party',
+      h('div', { class: 'form-grid' },
+        field('Start Map', selectInput(system.startMapId, project.maps.map((m) => ({ value: m.id, label: m.name })), (v) => {
+          system.startMapId = v;
+          const target = project.maps.find((m) => m.id === v);
+          if (target) {
+            system.startX = Math.min(system.startX, target.width - 1);
+            system.startY = Math.min(system.startY, target.height - 1);
+          }
+          this.touch();
+          this.mount();
+        })),
+        field('Start X', numberInput(system.startX, { min: 0, max: Math.max(0, (map?.width ?? 1) - 1), onInput: (v) => { system.startX = v; this.touch(); } })),
+        field('Start Y', numberInput(system.startY, { min: 0, max: Math.max(0, (map?.height ?? 1) - 1), onInput: (v) => { system.startY = v; this.touch(); } })),
+        field('Encounters Every N Steps', numberInput(system.encounterSteps, { min: 0, max: 999, onInput: (v) => { system.encounterSteps = v; this.touch(); } }), '0 disables random encounters globally.'),
+      ),
+      h('div', null,
+        h('span', { class: 'field-label', text: 'Starting Party' }),
+        h('div', { class: 'form-stack', style: { marginTop: '8px' } },
+          ...project.actors.map((actor) => checkbox(system.partyActorIds.includes(actor.id), (checked) => {
+            if (checked) {
+              if (!system.partyActorIds.includes(actor.id)) system.partyActorIds.push(actor.id);
+            } else {
+              system.partyActorIds = system.partyActorIds.filter((id) => id !== actor.id);
+            }
+            this.touch();
+          }, actor.name)),
+        ),
+      ),
+      h('div', { class: 'form-stack' },
+        checkbox(system.menuEnabled, (v) => { system.menuEnabled = v; this.touch(); }, 'Menu enabled'),
+        checkbox(system.saveEnabled, (v) => { system.saveEnabled = v; this.touch(); }, 'Saving enabled'),
+        checkbox(system.showFps, (v) => { system.showFps = v; this.touch(); }, 'Show FPS in playtest'),
+      ),
+      field('On Game Over', selectInput(system.gameOver, [
+        { value: 'title', label: 'Return to title' },
+        { value: 'map', label: 'Return to last map' },
+        { value: 'event', label: 'Let the event continue' },
+      ], (v) => { system.gameOver = v as Project['system']['gameOver']; this.touch(); })),
+    );
+  }
+
+  private battleCard(project: Project): HTMLElement {
+    const system = project.system;
+    return this.card('Fighting Battles',
+      h('p', { class: 'field-hint', text: 'Every encounter is a 1-on-1 duel. A troop with several members becomes a sequential gauntlet.' }),
+      h('div', { class: 'form-grid' },
+        field('Default Stage', selectInput(system.defaultStageId, project.stages.map((s) => ({ value: s.id, label: s.name })), (v) => { system.defaultStageId = v; this.touch(); })),
+        field('Rounds to Win', numberInput(system.battleRounds, { min: 1, max: 5, onInput: (v) => { system.battleRounds = v; this.touch(); } }), 'Round wins needed per opponent.'),
+        field('Timer (seconds)', numberInput(system.battleTimer, { min: 10, max: 999, onInput: (v) => { system.battleTimer = v; this.touch(); } })),
+        field('Difficulty', selectInput(system.fightDifficulty, [
+          { value: 'easy', label: 'Easy' }, { value: 'normal', label: 'Normal' }, { value: 'hard', label: 'Hard' },
+        ], (v) => { system.fightDifficulty = v as Project['system']['fightDifficulty']; this.touch(); })),
+      ),
+      h('p', { class: 'field-hint', text: 'Actor HP, attack and defence scale the fighter lifebar, damage and resistance. Enemy stats do the same for their side.' }),
+    );
+  }
+
+  private audioCard(system: Project['system']): HTMLElement {
+    return this.card('Music & Audio',
+      h('p', { class: 'field-hint', text: 'Tracks are procedural: the runtime synthesizes a looping theme from the track name. Use names such as village, forest, ruins, snow, battle or boss.' }),
+      field('Title Theme', textInput(system.titleBgm, { onInput: (v) => { system.titleBgm = v; this.touch(); } })),
+      field('Battle Theme', textInput(system.battleBgm, { onInput: (v) => { system.battleBgm = v; this.touch(); } })),
+      field('Victory Theme', textInput(system.victoryBgm, { onInput: (v) => { system.victoryBgm = v; this.touch(); } })),
+      field('Game Over Theme', textInput(system.gameOverBgm, { onInput: (v) => { system.gameOverBgm = v; this.touch(); } })),
+    );
+  }
+
+  private termsCard(project: Project): HTMLElement {
+    const terms = project.system.terms;
+    const fields: { key: keyof typeof terms; label: string }[] = [
+      { key: 'level', label: 'Level' }, { key: 'hp', label: 'HP' }, { key: 'mp', label: 'MP' }, { key: 'tp', label: 'TP' },
+      { key: 'exp', label: 'EXP' }, { key: 'gold', label: 'Gold' }, { key: 'attack', label: 'Attack' }, { key: 'defense', label: 'Defense' },
+      { key: 'magic', label: 'Magic' }, { key: 'spirit', label: 'Spirit' }, { key: 'agility', label: 'Agility' }, { key: 'luck', label: 'Luck' },
+      { key: 'items', label: 'Items' }, { key: 'skills', label: 'Skills' }, { key: 'equip', label: 'Equip' }, { key: 'status', label: 'Status' },
+      { key: 'save', label: 'Save' }, { key: 'gameEnd', label: 'Game End' },
+    ];
+    return this.card('Terminology',
+      h('p', { class: 'field-hint', text: 'Rename the systems of your game. These labels appear throughout the menus and battle HUD.' }),
+      h('div', { class: 'form-grid-3' },
+        ...fields.map(({ key, label }) => field(label, textInput(terms[key], {
+          onInput: (value) => { terms[key] = value; this.touch(); },
+        }))),
+      ),
+    );
+  }
+
+  private statsCard(project: Project): HTMLElement {
+    const rows: [string, string | number][] = [
+      ['Maps', project.maps.length],
+      ['Common Events', project.commonEvents.length],
+      ['Actors', project.actors.length],
+      ['Classes', project.classes.length],
+      ['Skills', project.skills.length],
+      ['Items', project.items.length],
+      ['Enemies', project.enemies.length],
+      ['Troops', project.troops.length],
+      ['Fighters', project.fighters.length],
+      ['Stages', project.stages.length],
+      ['Assets', project.assets.length],
+      ['Switches', project.switches.length],
+      ['Variables', project.variables.length],
+      ['Created', new Date(project.createdAt).toLocaleDateString()],
+    ];
+    return this.card('Project Summary',
+      h('div', null,
+        ...rows.map(([label, value]) => h('div', { class: 'stat-row', style: { display: 'flex', justifyContent: 'space-between', padding: '6px 0', borderBottom: '1px solid var(--border-soft)', fontSize: '12.5px' } },
+          h('span', { style: { color: 'var(--muted)' }, text: label }),
+          h('span', { text: String(value) }),
+        )),
+      ),
+      h('div', { class: 'field-hint', text: `Project ID: ${project.id}` }),
+    );
+  }
+
+  private touch(): void {
+    this.ctx.touch();
+  }
+}

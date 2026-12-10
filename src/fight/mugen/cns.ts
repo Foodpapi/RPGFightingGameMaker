@@ -1,0 +1,214 @@
+import { FighterState, StateController } from '../../data/types';
+import { parseIni, readInt } from './ini';
+
+/* MUGEN CNS reader. Converts Statedefs and State controllers into the
+   engine's fighter state model while preserving trigger expressions. */
+
+export interface CnsParseResult {
+  states: FighterState[];
+  warnings: string[];
+  /** Parsed constants which can be referenced by trigger expressions. */
+  constants: Record<string, number>;
+}
+
+const CONTROLLER_CASE: Record<string, string> = {
+  changestate: 'ChangeState',
+  changeanim: 'ChangeAnim',
+  changeanim2: 'ChangeAnim',
+  velset: 'VelSet',
+  veladd: 'VelAdd',
+  velmul: 'VelMul',
+  posset: 'PosSet',
+  posadd: 'PosAdd',
+  posfreeze: 'PosFreeze',
+  ctrlset: 'CtrlSet',
+  turn: 'Turn',
+  statetypeset: 'StateTypeSet',
+  lifeadd: 'LifeAdd',
+  lifemul: 'LifeMul',
+  poweradd: 'PowerAdd',
+  powerset: 'PowerSet',
+  hitdef: 'HitDef',
+  projectile: 'Projectile',
+  helper: 'Helper',
+  explod: 'Explod',
+  playsnd: 'PlaySnd',
+  stopsnd: 'StopSnd',
+  envshake: 'EnvShake',
+  assertspecial: 'AssertSpecial',
+  nothitby: 'NotHitBy',
+  hitby: 'HitBy',
+  playerpush: 'PlayerPush',
+  width: 'Width',
+  screenbound: 'ScreenBound',
+  afterimage: 'AfterImage',
+  superpause: 'SuperPause',
+  pause: 'Pause',
+  varset: 'VarSet',
+  varadd: 'VarAdd',
+  varrangeset: 'VarRangeSet',
+  varrandom: 'VarRandom',
+  fvarset: 'FVarSet',
+  fvaradd: 'FVarAdd',
+  parentvarset: 'ParentVarSet',
+  palfx: 'PalFX',
+  trans: 'Trans',
+  modifyexplod: 'ModifyExplod',
+  bindtotarget: 'BindToTarget',
+  targetlifeadd: 'TargetLifeAdd',
+  targetstate: 'TargetState',
+  targetveladd: 'TargetVelAdd',
+  targetvelset: 'TargetVelSet',
+  attackdist: 'AttackDist',
+  hitpause: 'HitPause',
+  movehitreset: 'MoveHitReset',
+  makedust: 'MakeDust',
+  angleset: 'AngleSet',
+  angledraw: 'AngleDraw',
+  angleadd: 'AngleAdd',
+  anglemul: 'AngleMul',
+  destroy: 'DestroySelf',
+  destroyself: 'DestroySelf',
+  bindtoparent: 'BindToParent',
+  hitshakestop: 'HitShakeOver',
+  fallenvshake: 'FallEnvShake',
+  playsound: 'PlaySnd',
+  modifyhitdef: 'ModifyHitDef',
+};
+
+function canonicalController(name: string): string {
+  const lower = name.trim().toLowerCase();
+  return CONTROLLER_CASE[lower] ?? name.trim();
+}
+
+export function parseCns(texts: string[]): CnsParseResult {
+  const warnings: string[] = [];
+  const stateMap = new Map<number, FighterState>();
+  const constants: Record<string, number> = {};
+  let currentState: FighterState | null = null;
+
+  for (const text of texts) {
+    const ini = parseIni(text);
+    for (const section of ini.sections) {
+      const statedef = /^statedef\s+(-?\d+)/i.exec(section.name);
+      if (statedef) {
+        const id = Number(statedef[1]);
+        let state = stateMap.get(id);
+        if (!state) {
+          state = {
+            id,
+            type: 'S',
+            moveType: 'I',
+            physics: 'S',
+            anim: 0,
+            ctrl: false,
+            controllers: [],
+          };
+          stateMap.set(id, state);
+        }
+        currentState = state;
+        const type = (section.values['type'] ?? 'S').trim().toUpperCase();
+        const moveType = (section.values['movetype'] ?? 'I').trim().toUpperCase();
+        const physics = (section.values['physics'] ?? 'S').trim().toUpperCase();
+        state.type = (['S', 'C', 'A', 'L'].includes(type) ? type : 'S') as FighterState['type'];
+        state.moveType = (['A', 'I', 'H'].includes(moveType) ? moveType : 'I') as FighterState['moveType'];
+        state.physics = (['S', 'C', 'A', 'N'].includes(physics) ? physics : 'S') as FighterState['physics'];
+        state.anim = readInt(section.values['anim'], state.anim);
+        if (section.values['ctrl'] !== undefined) state.ctrl = readInt(section.values['ctrl'], 0) !== 0;
+        state.faceP2 = readInt(section.values['facep2'], 0) !== 0;
+        state.sprPriority = readInt(section.values['sprpriority'], 0);
+        if (section.values['velset']) {
+          const [x, y] = section.values['velset'].split(',').map((v) => Number(v.trim()));
+          state.velset = { x: Number.isFinite(x) ? x : 0, y: Number.isFinite(y) ? y : 0 };
+        }
+        if (section.values['name']) {
+          const name = section.values['name'];
+          if (name) state.name = name;
+        }
+        continue;
+      }
+
+      const stateRef = /^state\s+(-?\d+)/i.exec(section.name);
+      if (stateRef) {
+        const id = Number(stateRef[1]);
+        let state = stateMap.get(id);
+        if (!state) {
+          state = {
+            id, type: 'S', moveType: 'I', physics: 'S', anim: 0, ctrl: false, controllers: [],
+          };
+          stateMap.set(id, state);
+          warnings.push(`Controller for state ${id} appeared before its Statedef.`);
+        }
+        const typeValue = section.values['type'];
+        if (!typeValue) {
+          warnings.push(`State ${id} controller is missing a type.`);
+          continue;
+        }
+        const triggers: string[] = [];
+        const triggerAll: string[] = [];
+        const params: { key: string; value: string }[] = [];
+        for (const entry of section.entries) {
+          if (entry.key.startsWith('trigger') && /^trigger\d+$/i.test(entry.key)) triggers.push(entry.value);
+          else if (entry.key === 'triggerall' || /^triggerall\d+$/i.test(entry.key)) triggerAll.push(entry.value);
+          else if (['type', 'ignorehitpause', 'persistent'].includes(entry.key)) continue;
+          else params.push({ key: entry.key, value: entry.value });
+        }
+        const controller: StateController = {
+          type: canonicalController(typeValue),
+          params,
+          triggerAll,
+          triggers,
+        };
+        state.controllers.push(controller);
+        continue;
+      }
+
+      if (section.key === 'constants') {
+        for (const entry of section.entries) {
+          const n = Number(entry.value);
+          if (Number.isFinite(n)) constants[entry.key] = n;
+        }
+      } else if (section.key === 'data' || section.key === 'movement' || section.key === 'velocity' || section.key === 'size') {
+        for (const entry of section.entries) {
+          const n = Number(entry.value);
+          if (Number.isFinite(n)) constants[`${section.key}.${entry.key}`] = n;
+        }
+      }
+      void currentState;
+    }
+  }
+
+  return { states: Array.from(stateMap.values()), warnings, constants };
+}
+
+/** Adds engine-required common states without overwriting authored ones. */
+export function withFallbackStates(states: FighterState[], animations: { id: number }[]): FighterState[] {
+  const result = [...states];
+  const byId = new Map(result.map((s) => [s.id, s]));
+  const animIds = new Set(animations.map((a) => a.id));
+  const pickAnim = (...ids: number[]) => ids.find((id) => animIds.has(id)) ?? 0;
+  const add = (state: FighterState) => {
+    if (!byId.has(state.id)) {
+      result.push(state);
+      byId.set(state.id, state);
+    }
+  };
+  add({ id: 0, name: 'Engine Stand', type: 'S', moveType: 'I', physics: 'S', anim: pickAnim(0), ctrl: true, controllers: [] });
+  add({ id: 10, name: 'Engine Crouch', type: 'C', moveType: 'I', physics: 'S', anim: pickAnim(11, 10), ctrl: true, controllers: [] });
+  add({ id: 20, name: 'Engine Walk', type: 'S', moveType: 'I', physics: 'S', anim: pickAnim(20), ctrl: true, controllers: [] });
+  add({ id: 21, name: 'Engine Walk Back', type: 'S', moveType: 'I', physics: 'S', anim: pickAnim(21, 20), ctrl: true, controllers: [] });
+  add({ id: 40, name: 'Engine Jump', type: 'A', moveType: 'I', physics: 'A', anim: pickAnim(40), ctrl: false, controllers: [] });
+  add({ id: 41, name: 'Engine Air', type: 'A', moveType: 'I', physics: 'A', anim: pickAnim(41, 40), ctrl: false, controllers: [] });
+  add({ id: 50, name: 'Engine Land', type: 'S', moveType: 'I', physics: 'S', anim: pickAnim(50), ctrl: false, controllers: [] });
+  add({ id: 120, name: 'Engine Guard', type: 'S', moveType: 'I', physics: 'S', anim: pickAnim(120, 130, 0), ctrl: false, controllers: [] });
+  add({ id: 130, name: 'Engine Low Guard', type: 'C', moveType: 'I', physics: 'S', anim: pickAnim(130, 120, 0), ctrl: false, controllers: [] });
+  add({ id: 140, name: 'Engine Air Guard', type: 'A', moveType: 'I', physics: 'A', anim: pickAnim(140, 120, 0), ctrl: false, controllers: [] });
+  add({ id: 5000, name: 'Engine Hit', type: 'S', moveType: 'H', physics: 'S', anim: pickAnim(5000, 5001, 0), ctrl: false, controllers: [] });
+  add({ id: 5010, name: 'Engine Air Hit', type: 'A', moveType: 'H', physics: 'A', anim: pickAnim(5010, 5000, 0), ctrl: false, controllers: [] });
+  add({ id: 5100, name: 'Engine Knockdown', type: 'L', moveType: 'H', physics: 'N', anim: pickAnim(5100, 5110, 5000, 0), ctrl: false, controllers: [] });
+  add({ id: 5120, name: 'Engine Get Up', type: 'L', moveType: 'I', physics: 'N', anim: pickAnim(5120, 5100, 0), ctrl: false, controllers: [] });
+  add({ id: 150, name: 'Engine Victory', type: 'S', moveType: 'I', physics: 'S', anim: pickAnim(150, 0), ctrl: false, controllers: [] });
+  // Ensure there is a state -1 so command routing has a place to live.
+  add({ id: -1, name: 'Engine Commands', type: 'S', moveType: 'I', physics: 'N', anim: pickAnim(0), ctrl: false, controllers: [] });
+  return result;
+}

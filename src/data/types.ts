@@ -1,0 +1,703 @@
+/* =========================================================================
+   RPG Fighting Game Maker - data model
+   The project file is a single portable JSON document. All imported art,
+   audio, fighters and stages are embedded as data URLs so a project can be
+   moved between machines with one file.
+   ========================================================================= */
+
+export type ID = number;
+
+export const SCHEMA_VERSION = 1;
+
+export interface Project {
+  schemaVersion: number;
+  id: string;
+  name: string;
+  createdAt: string;
+  updatedAt: string;
+  thumbnail?: string;
+  system: SystemData;
+  maps: GameMap[];
+  commonEvents: CommonEvent[];
+  switches: NamedEntry[];
+  variables: NamedEntry[];
+  tilesets: Tileset[];
+  actors: Actor[];
+  classes: ClassDef[];
+  skills: Skill[];
+  items: Item[];
+  weapons: EquipItem[];
+  armors: EquipItem[];
+  enemies: Enemy[];
+  troops: Troop[];
+  states: StateEffect[];
+  fighters: Fighter[];
+  stages: FightStage[];
+  assets: Asset[];
+  /** Editor-managed version history metadata (optional). */
+  history?: { savedAt: string; label: string; size: number }[];
+}
+
+export interface NamedEntry {
+  id: number;
+  name: string;
+}
+
+/* ------------------------------- System -------------------------------- */
+
+export interface SystemData {
+  title: string;
+  partyActorIds: number[];
+  startMapId: number;
+  startX: number;
+  startY: number;
+  startingGold: number;
+  currency: string;
+  titleBackgroundAssetId?: string;
+  titleBgm: string;
+  battleBgm: string;
+  victoryBgm: string;
+  gameOverBgm: string;
+  windowColor: string;
+  windowOpacity: number;
+  defaultStageId: string;
+  battleRounds: number;
+  battleTimer: number;
+  fightDifficulty: 'easy' | 'normal' | 'hard';
+  encounterSteps: number;
+  menuEnabled: boolean;
+  saveEnabled: boolean;
+  showFps: boolean;
+  gameOver: 'title' | 'map' | 'event';
+  terms: Terms;
+  versionLabel: string;
+  author: string;
+  description: string;
+}
+
+export interface Terms {
+  level: string;
+  hp: string;
+  mp: string;
+  tp: string;
+  exp: string;
+  gold: string;
+  attack: string;
+  defense: string;
+  magic: string;
+  spirit: string;
+  agility: string;
+  luck: string;
+  items: string;
+  skills: string;
+  equip: string;
+  status: string;
+  save: string;
+  gameEnd: string;
+}
+
+/* -------------------------------- Maps --------------------------------- */
+
+export interface GameMap {
+  id: number;
+  name: string;
+  width: number;
+  height: number;
+  tilesetId: number;
+  /** Tile layers, bottom to top. 0 = empty, otherwise tileIndex + 1. */
+  layers: number[][][];
+  events: MapEvent[];
+  encounters: EncounterEntry[];
+  encounterSteps: number;
+  encounterEnabled: boolean;
+  bgm: string;
+  battleStageId: string;
+  note: string;
+  scrollType: 'none' | 'loop' | 'vertical';
+  parallaxAssetId?: string;
+  parallaxX: number;
+  parallaxY: number;
+}
+
+export interface EncounterEntry {
+  troopId: number;
+  weight: number;
+  regionSet: number[];
+}
+
+export interface MapEvent {
+  id: number;
+  name: string;
+  x: number;
+  y: number;
+  pages: EventPage[];
+}
+
+export interface EventPage {
+  conditions: PageConditions;
+  graphic: PageGraphic;
+  trigger: 'action' | 'touch' | 'autorun' | 'parallel';
+  priority: 'below' | 'same' | 'above';
+  movement: PageMovement;
+  flags: PageFlags;
+  commands: Command[];
+}
+
+export interface PageConditions {
+  switch1?: { id: number; value: boolean };
+  switch2?: { id: number; value: boolean };
+  variable?: { id: number; op: '==' | '>=' | '<=' | '>' | '<' | '!='; value: number };
+  selfSwitch?: 'A' | 'B' | 'C' | 'D';
+  item?: { id: number; has: boolean };
+  actor?: { id: number; inParty: boolean };
+}
+
+export interface PageGraphic {
+  type: 'character' | 'tile' | 'asset' | 'fighter' | 'none';
+  characterId?: string;
+  tileId?: number;
+  assetId?: string;
+  fighterId?: string;
+  index: number;
+  direction: 2 | 4 | 6 | 8;
+  pattern: 0 | 1 | 2;
+  opacity: number;
+}
+
+export interface PageMovement {
+  type: 'fixed' | 'random' | 'route';
+  speed: number;
+  frequency: number;
+  route: MoveCommand[];
+  repeat: boolean;
+  skippable: boolean;
+  wait: boolean;
+}
+
+export interface PageFlags {
+  through: boolean;
+  directionFix: boolean;
+  walkAnime: boolean;
+  stepAnime: boolean;
+  alwaysOnTop: boolean;
+}
+
+export type MoveCommand =
+  | { type: 'move'; dir: 2 | 4 | 6 | 8 | 1 | 3 | 7 | 9 }
+  | { type: 'turn'; dir: 2 | 4 | 6 | 8 }
+  | { type: 'jump'; dx: number; dy: number }
+  | { type: 'wait'; frames: number }
+  | { type: 'speed'; value: number }
+  | { type: 'through'; value: boolean }
+  | { type: 'opacity'; value: number }
+  | { type: 'playSe'; name: string }
+  | { type: 'script'; code: string };
+
+/* ------------------------------ Commands -------------------------------- */
+
+export type Command =
+  | {
+      type: 'text';
+      text: string;
+      speaker: string;
+      faceAssetId?: string;
+      position: 'bottom' | 'middle' | 'top';
+      windowStyle: 'normal' | 'dim' | 'transparent';
+    }
+  | { type: 'choices'; prompt: string; options: ChoiceOption[]; cancelOption: number }
+  | { type: 'conditional'; condition: Condition; then: Command[]; else: Command[] }
+  | { type: 'switch'; id: number; value: boolean }
+  | {
+      type: 'variable';
+      id: number;
+      operation: 'set' | 'add' | 'sub' | 'mul' | 'div' | 'mod';
+      operandKind: 'constant' | 'variable' | 'random';
+      value: number;
+      varId?: number;
+      min?: number;
+      max?: number;
+    }
+  | { type: 'selfSwitch'; letter: 'A' | 'B' | 'C' | 'D'; value: boolean }
+  | { type: 'transfer'; mapId: number; x: number; y: number; direction: 2 | 4 | 6 | 8; fade: boolean }
+  | { type: 'moveRoute'; eventId: number; route: MoveCommand[]; wait: boolean }
+  | { type: 'wait'; frames: number }
+  | { type: 'playBgm'; name: string; volume: number; loop: boolean }
+  | { type: 'playSe'; name: string; volume: number }
+  | { type: 'stopBgm' }
+  | {
+      type: 'battle';
+      troopId: number;
+      stageId?: string;
+      canEscape: boolean;
+      canLose: boolean;
+      victory: Command[];
+      defeat: Command[];
+      escape: Command[];
+    }
+  | { type: 'shop'; goods: ShopGood[]; purchaseOnly: boolean }
+  | { type: 'changeGold'; operation: 'add' | 'sub'; amount: number }
+  | {
+      type: 'changeItem';
+      kind: 'item' | 'weapon' | 'armor';
+      id: number;
+      operation: 'add' | 'sub';
+      amount: number;
+    }
+  | {
+      type: 'changeActorStat';
+      actorId: number;
+      stat: 'level' | 'exp' | 'hp' | 'mp' | 'tp' | 'gold';
+      operation: 'add' | 'sub' | 'set';
+      amount: number;
+    }
+  | { type: 'recoverAll'; actorId: number }
+  | { type: 'changeState'; actorId: number; stateId: number; operation: 'add' | 'remove' }
+  | { type: 'comment'; text: string }
+  | { type: 'loop'; commands: Command[]; breakCondition?: Condition }
+  | { type: 'break' }
+  | { type: 'label'; name: string }
+  | { type: 'jump'; name: string }
+  | { type: 'callCommon'; id: number }
+  | {
+      type: 'showPicture';
+      pictureId: number;
+      assetId: string;
+      x: number;
+      y: number;
+      scale: number;
+      opacity: number;
+    }
+  | { type: 'erasePicture'; pictureId: number }
+  | { type: 'flashScreen'; color: 'white' | 'black' | 'red' | 'gold'; duration: number }
+  | { type: 'shakeScreen'; power: number; duration: number }
+  | { type: 'openMenu' }
+  | { type: 'saveScreen' }
+  | { type: 'gameOver' }
+  | { type: 'eraseEvent' }
+  | { type: 'waitForInput'; key: 'confirm' | 'cancel' | 'any' }
+  | { type: 'script'; code: string };
+
+export interface ChoiceOption {
+  text: string;
+  commands: Command[];
+}
+
+export type Condition =
+  | { kind: 'switch'; id: number; value: boolean }
+  | {
+      kind: 'variable';
+      id: number;
+      op: '==' | '>=' | '<=' | '>' | '<' | '!=';
+      operand: 'constant' | 'variable';
+      value: number;
+      varId?: number;
+    }
+  | { kind: 'selfSwitch'; letter: 'A' | 'B' | 'C' | 'D'; value: boolean }
+  | { kind: 'actor'; id: number; inParty: boolean }
+  | { kind: 'item'; itemType: 'item' | 'weapon' | 'armor'; id: number; has: boolean }
+  | { kind: 'gold'; op: '>=' | '<=' | '>' | '<' | '=='; value: number }
+  | { kind: 'script'; code: string };
+
+export interface ShopGood {
+  kind: 'item' | 'weapon' | 'armor';
+  id: number;
+  priceOverride?: number;
+}
+
+/* ------------------------------ Database -------------------------------- */
+
+export type StatBlock = {
+  mhp: number;
+  mmp: number;
+  atk: number;
+  def: number;
+  mat: number;
+  mdf: number;
+  agi: number;
+  luk: number;
+};
+
+export interface Actor {
+  id: number;
+  name: string;
+  nickname: string;
+  classId: number;
+  characterId: string;
+  fighterId: string;
+  faceAssetId?: string;
+  battlerAssetId?: string;
+  initialLevel: number;
+  maxLevel: number;
+  baseStats: StatBlock;
+  growth: Partial<StatBlock>;
+  equips: { weaponId: number; armorId: number; accessoryId: number };
+  skills: { level: number; skillId: number }[];
+  description: string;
+  note: string;
+}
+
+export interface ClassDef {
+  id: number;
+  name: string;
+  description: string;
+  bonusStats: Partial<StatBlock>;
+  growthBonus: Partial<StatBlock>;
+  expBase: number;
+  expGrowth: number;
+  skills: { level: number; skillId: number }[];
+}
+
+export interface Skill {
+  id: number;
+  name: string;
+  description: string;
+  iconAssetId?: string;
+  mpCost: number;
+  tpCost: number;
+  scope: 'oneEnemy' | 'allEnemies' | 'oneAlly' | 'allAllies' | 'user' | 'none';
+  occasion: 'always' | 'battle' | 'menu';
+  kind: 'damage' | 'heal' | 'revive' | 'buff' | 'escape' | 'special';
+  power: number;
+  variance: number;
+  hitType: 'physical' | 'magical' | 'none';
+  element: string;
+  effects: Effect[];
+  message: string;
+  animation: 'none' | 'flash' | 'sparkle' | 'fire' | 'ice' | 'thunder' | 'heal';
+  /** Optional fighting-game move this skill unlocks on the fighter. */
+  fighterMoveState?: number;
+}
+
+export interface Item {
+  id: number;
+  name: string;
+  description: string;
+  iconAssetId?: string;
+  price: number;
+  consumable: boolean;
+  occasion: 'always' | 'battle' | 'menu';
+  scope: 'oneEnemy' | 'allEnemies' | 'oneAlly' | 'allAllies' | 'user' | 'none';
+  effects: Effect[];
+  animation: 'none' | 'flash' | 'sparkle' | 'fire' | 'ice' | 'thunder' | 'heal';
+}
+
+export type EquipSlot = 'weapon' | 'armor' | 'accessory';
+
+export interface EquipItem {
+  id: number;
+  name: string;
+  description: string;
+  iconAssetId?: string;
+  price: number;
+  slot: EquipSlot;
+  stats: Partial<StatBlock>;
+  traits: EquipTrait[];
+  animation: 'none' | 'flash' | 'sparkle' | 'fire' | 'ice' | 'thunder' | 'heal';
+  twoHanded?: boolean;
+  lockParty?: boolean;
+}
+
+export interface EquipTrait {
+  type: 'resist' | 'boostElement' | 'stateImmunity' | 'special';
+  value: string;
+  amount: number;
+}
+
+export type Effect =
+  | { type: 'hp'; amount: number; percent: boolean }
+  | { type: 'mp'; amount: number; percent: boolean }
+  | { type: 'tp'; amount: number }
+  | { type: 'addState'; stateId: number; chance: number }
+  | { type: 'removeState'; stateId: number }
+  | { type: 'buff'; stat: keyof StatBlock; amount: number; duration: number }
+  | { type: 'revive'; percent: number }
+  | { type: 'escape' }
+  | { type: 'gold'; amount: number };
+
+export interface Enemy {
+  id: number;
+  name: string;
+  description: string;
+  fighterId: string;
+  level: number;
+  stats: StatBlock;
+  exp: number;
+  gold: number;
+  drops: { kind: 'item' | 'weapon' | 'armor'; id: number; chance: number }[];
+  stageId?: string;
+  aiDifficulty: 'easy' | 'normal' | 'hard';
+  paletteTint?: string;
+}
+
+export interface Troop {
+  id: number;
+  name: string;
+  members: { enemyId: number }[];
+  stageId?: string;
+  bgm?: string;
+  victoryText?: string;
+  defeatText?: string;
+}
+
+export interface StateEffect {
+  id: number;
+  name: string;
+  description: string;
+  iconColor: string;
+  duration: number;
+  modifiers: Partial<StatBlock>;
+  hpRegen: number;
+  mpRegen: number;
+  removeOnVictory: boolean;
+  removeByDamage: boolean;
+}
+
+/* ------------------------------- Assets --------------------------------- */
+
+export interface Asset {
+  id: string;
+  name: string;
+  type: 'image' | 'audio';
+  dataUrl: string;
+  width?: number;
+  height?: number;
+  createdAt: string;
+}
+
+export interface Tileset {
+  id: number;
+  name: string;
+  imageAssetId: string;
+  tileSize: number;
+  columns: number;
+  /** One entry per tile. */
+  flags: { passable: boolean; terrain: number; ladder: boolean; bush: boolean }[];
+  note: string;
+}
+
+/* ------------------------------- Fighting ------------------------------- */
+
+export interface Box {
+  x1: number;
+  y1: number;
+  x2: number;
+  y2: number;
+}
+
+export type AnimBlend = 'normal' | 'add' | 'sub';
+
+export interface AnimFrame {
+  /** Key into Fighter.sprites, e.g. "0,0". */
+  sprite: string;
+  offsetX: number;
+  offsetY: number;
+  ticks: number;
+  flipH: boolean;
+  flipV: boolean;
+  blend: AnimBlend;
+  scaleX: number;
+  scaleY: number;
+  alpha: number;
+  clsn1: Box[];
+  clsn2: Box[];
+}
+
+export interface FighterAnimation {
+  id: number;
+  name: string;
+  frames: AnimFrame[];
+  loopStart: number;
+}
+
+export interface FighterSprite {
+  src: string;
+  w: number;
+  h: number;
+  ax: number;
+  ay: number;
+}
+
+export interface StateController {
+  /** MUGEN controller name, e.g. ChangeState, HitDef, VelSet. */
+  type: string;
+  params: { key: string; value: string }[];
+  triggerAll: string[];
+  triggers: string[];
+}
+
+export interface FighterState {
+  id: number;
+  name?: string;
+  type: 'S' | 'C' | 'A' | 'L';
+  moveType: 'I' | 'A' | 'H';
+  physics: 'S' | 'C' | 'A' | 'N';
+  anim: number;
+  ctrl: boolean;
+  velset?: { x: number; y: number };
+  faceP2?: boolean;
+  sprPriority?: number;
+  controllers: StateController[];
+}
+
+export interface FighterCommand {
+  name: string;
+  motion: string;
+  time: number;
+  bufferTime: number;
+}
+
+export interface FighterStats {
+  life: number;
+  attack: number;
+  defence: number;
+  walkFwd: number;
+  walkBack: number;
+  runFwd: number;
+  jumpNeutral: number;
+  jumpBack: number;
+  jumpFwd: number;
+  yaccel: number;
+  standFriction: number;
+  crouchFriction: number;
+  airgethitground: number;
+  airgethitair: number;
+  lieDownTime: number;
+  koEchoTime: number;
+  airjuggle: number;
+}
+
+export interface Fighter {
+  id: string;
+  name: string;
+  displayName: string;
+  author: string;
+  description: string;
+  source: 'native' | 'mugen';
+  sourceInfo?: string;
+  sprites: Record<string, FighterSprite>;
+  animations: FighterAnimation[];
+  states: FighterState[];
+  commands: FighterCommand[];
+  stats: FighterStats;
+  palette: string[];
+  portrait?: string;
+  icon?: string;
+  scale: number;
+  ai: FighterAI;
+  /** MUGEN constants (data section and constants) used by expressions. */
+  constants: Record<string, number>;
+  warnings: string[];
+  createdAt: string;
+  updatedAt: string;
+}
+
+export interface FighterAI {
+  aggression: number;
+  comboChance: number;
+  blockChance: number;
+  jumpChance: number;
+  preferredRange: number;
+  reactionFrames: number;
+}
+
+/* -------------------------------- Stages -------------------------------- */
+
+export interface StageLayer {
+  name: string;
+  frames: { src: string; ticks: number }[];
+  x: number;
+  y: number;
+  deltaX: number;
+  deltaY: number;
+  tileX: boolean;
+  tileY: boolean;
+  opacity: number;
+  blend: AnimBlend;
+  z: number;
+  /** 0 = behind fighters, 1 = in front. */
+  layerNo: 0 | 1;
+}
+
+export interface FightStage {
+  id: string;
+  name: string;
+  author: string;
+  source: 'native' | 'mugen';
+  sourceInfo?: string;
+  /** Virtual stage width used by the camera. */
+  width: number;
+  /** Y coordinate of the floor in 320x240 world space. */
+  floorY: number;
+  leftBound: number;
+  rightBound: number;
+  zoom: number;
+  layers: StageLayer[];
+  bgm: string;
+  warnings: string[];
+  createdAt: string;
+  updatedAt: string;
+}
+
+/* ------------------------------ Common Event ---------------------------- */
+
+export interface CommonEvent {
+  id: number;
+  name: string;
+  trigger: 'none' | 'autorun' | 'parallel';
+  switchId: number;
+  commands: Command[];
+}
+
+/* ----------------------------- Game Save -------------------------------- */
+
+export interface ActorStateSave {
+  actorId: number;
+  level: number;
+  exp: number;
+  hp: number;
+  mp: number;
+  states: { stateId: number; turns: number }[];
+}
+
+export interface GameSave {
+  version: number;
+  projectId: string;
+  projectUpdatedAt: string;
+  slot: number;
+  savedAt: string;
+  playtime: number;
+  mapId: number;
+  playerX: number;
+  playerY: number;
+  playerDirection: 2 | 4 | 6 | 8;
+  gold: number;
+  party: ActorStateSave[];
+  items: Record<string, number>;
+  weapons: Record<string, number>;
+  armors: Record<string, number>;
+  equipment?: Record<string, { weaponId: number; armorId: number; accessoryId: number }>;
+  switches: Record<string, boolean>;
+  variables: Record<string, number>;
+  selfSwitches: Record<string, boolean>;
+  encounters: number;
+  pictureStates?: unknown;
+  systemFlags?: Record<string, number>;
+}
+
+/* -------------------------- Editor-only types --------------------------- */
+
+export type EditorTab =
+  | 'maps'
+  | 'database'
+  | 'commonEvents'
+  | 'fightLab'
+  | 'assets'
+  | 'system'
+  | 'welcome';
+
+export interface FightLabSelection {
+  mode: 'fighters' | 'stages' | 'versus';
+  fighterId?: string;
+  stageId?: string;
+  opponentId?: string;
+}

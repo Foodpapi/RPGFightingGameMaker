@@ -1,0 +1,624 @@
+/* =========================================================================
+   MUGEN / Ikemen GO asset importer.
+   Accepts a folder of files (DEF, AIR, SFF, CNS, CMD, ACT) and produces a
+   complete native fighter or stage record with embedded PNG data URLs.
+   Partial characters receive engine fallback states so they stay playable.
+   ========================================================================= */
+
+import { AnimFrame, Box, Fighter, FighterAnimation, FighterCommand, FighterSprite, FighterState, FightStage, StageLayer } from '../../data/types';
+import { makeFighterStats } from '../nativeArt';
+import { parseAir } from './air';
+import { parseCmd } from './cmd';
+import { parseCns, withFallbackStates } from './cns';
+import { parseIni, readFloat, readInt, splitList } from './ini';
+import { parseSff, SffFile, SffSprite } from './sff';
+import { Pix } from '../../data/png';
+import { uid } from '../../util';
+
+export interface MugenFile {
+  /** Relative path (may contain directories, e.g. "chars/kfm/kfm.def"). */
+  path: string;
+  data: Uint8Array;
+}
+
+export interface MugenImportResult<T> {
+  value: T;
+  warnings: string[];
+}
+
+const decoder = new TextDecoder('windows-1252');
+
+const DEFAULT_FIGHTER_AI = {
+  aggression: 0.55,
+  comboChance: 0.5,
+  blockChance: 0.35,
+  jumpChance: 0.25,
+  preferredRange: 56,
+  reactionFrames: 10,
+};
+
+function normalizePath(path: string): string {
+  return path.replace(/\\/g, '/').toLowerCase();
+}
+
+function basename(path: string): string {
+  const normalized = normalizePath(path);
+  const index = normalized.lastIndexOf('/');
+  return index >= 0 ? normalized.slice(index + 1) : normalized;
+}
+
+function dirname(path: string): string {
+  const normalized = path.replace(/\\/g, '/');
+  const index = normalized.lastIndexOf('/');
+  return index >= 0 ? normalized.slice(0, index) : '';
+}
+
+class FileIndex {
+  private files: MugenFile[];
+  constructor(files: MugenFile[]) {
+    this.files = files;
+  }
+
+  get all(): MugenFile[] {
+    return this.files;
+  }
+
+  find(reference: string | undefined, nearPath = ''): MugenFile | undefined {
+    if (!reference) return undefined;
+    const ref = normalizePath(reference).replace(/^\.\//, '');
+    const refBase = basename(ref);
+    const candidates = this.files.filter((file) => {
+      const path = normalizePath(file.path);
+      return path === ref || path.endsWith('/' + ref) || basename(path) === refBase;
+    });
+    if (candidates.length === 0) return undefined;
+    if (candidates.length === 1) return candidates[0];
+    const dir = normalizePath(dirname(nearPath));
+    const sameDir = candidates.find((file) => normalizePath(dirname(file.path)) === dir);
+    if (sameDir) return sameDir;
+    return candidates.sort((a, b) => a.path.length - b.path.length)[0];
+  }
+
+  findDef(): MugenFile | undefined {
+    const defs = this.files.filter((file) => normalizePath(file.path).endsWith('.def'));
+    const fighterDefs = defs.filter((file) => !normalizePath(file.path).includes('/stages/') && !basename(file.path).startsWith('stage'));
+    const preferred = fighterDefs.find((file) => {
+      const text = decoder.decode(file.data);
+      return /\[files\]/i.test(text) && /sprite\s*=/i.test(text);
+    });
+    return preferred ?? fighterDefs[0] ?? defs[0];
+  }
+}
+
+function textOf(file: MugenFile | undefined): string {
+  return file ? decoder.decode(file.data) : '';
+}
+
+function parseNumberPair(value: string | undefined, fallback: [number, number] = [0, 0]): [number, number] {
+  if (!value) return fallback;
+  const parts = splitList(value);
+  return [readFloat(parts[0], fallback[0]), readFloat(parts[1], fallback[1])];
+}
+
+function placeholderSprite(width: number, height: number): FighterSprite {
+  const pix = new Pix(Math.max(32, width), Math.max(40, height));
+  pix.rect(0, 0, pix.width, pix.height, [38, 44, 58, 255]);
+  pix.rect(2, 2, pix.width - 4, pix.height - 4, [122, 82, 140, 255]);
+  pix.line(2, 2, pix.width - 2, pix.height - 2, [226, 148, 255, 255], 1);
+  pix.line(pix.width - 2, 2, 2, pix.height - 2, [226, 148, 255, 255], 1);
+  return { src: pix.toDataUrl(), w: pix.width, h: pix.height, ax: Math.floor(pix.width / 2), ay: pix.height };
+}
+
+/* ------------------------------- fighter -------------------------------- */
+
+export function importMugenFighter(files: MugenFile[], preferredDef?: string): MugenImportResult<Fighter> {
+  const warnings: string[] = [];
+  const index = new FileIndex(files);
+  const defFile = (preferredDef ? index.find(preferredDef) : undefined) ?? index.findDef();
+  if (!defFile) throw new Error('No MUGEN character .def file was found in the selected files.');
+
+  const defText = textOf(defFile);
+  const def = parseIni(defText);
+  const info = def.getSection('Info');
+  const name = info?.values['name'] ?? 'MUGEN Fighter';
+  const author = info?.values['author'] ?? 'Unknown';
+  const displayName = info?.values['displayname'] ?? def.get('Info', 'name', name);
+
+  // ------------------------- resolve referenced files -------------------
+  const sffFile = index.find(def.get('Files', 'sprite') || def.get('Files', 'spr'), defFile.path);
+  const airFile = index.find(def.get('Files', 'anim'), defFile.path);
+  if (!sffFile) {
+    throw new Error('The character .def does not reference a sprite (.sff) file, or the file is missing.');
+  }
+  if (!airFile) warnings.push('No animation (.air) file was found.');
+
+  let sff: SffFile;
+  try {
+    sff = parseSff(sffFile.data);
+    warnings.push(...sff.warnings);
+  } catch (error) {
+    throw new Error(`Could not read ${sffFile.path}: ${error instanceof Error ? error.message : String(error)}`);
+  }
+
+  const airText = textOf(airFile);
+  const air = parseAir(airText);
+  warnings.push(...air.warnings);
+
+  // ------------------------------ cns -----------------------------------
+  const cnsTexts: string[] = [];
+  const cnsFiles: string[] = [];
+  for (const section of def.sections) {
+    if (section.key !== 'files') continue;
+    for (const entry of section.entries) {
+      if (!/^(cns|st|stcommon|st[0-9])$/i.test(entry.key)) continue;
+      if (!/\.cns$/i.test(entry.value)) continue;
+      const file = index.find(entry.value, defFile.path);
+      if (file) {
+        if (!cnsFiles.includes(file.path)) {
+          cnsFiles.push(file.path);
+          cnsTexts.push(textOf(file));
+        }
+      } else {
+        warnings.push(`State file not found: ${entry.value}`);
+      }
+    }
+  }
+  cnsTexts.push(defText);
+  const cns = parseCns(cnsTexts);
+  warnings.push(...cns.warnings);
+
+  const cmdFile = index.find(def.get('Files', 'cmd'), defFile.path);
+  let commands: FighterCommand[] = [];
+  if (cmdFile) {
+    const parsed = parseCmd(textOf(cmdFile));
+    warnings.push(...parsed.warnings);
+    commands = parsed.commands.map((command) => ({
+      name: command.name,
+      motion: command.motion,
+      time: command.time,
+      bufferTime: command.bufferTime,
+    }));
+  } else {
+    warnings.push('No command (.cmd) file was found; this fighter will have no special moves.');
+  }
+
+  // ---------------------------- sprites ---------------------------------
+  const allSprites: Record<string, FighterSprite> = {};
+  for (const [key, sprite] of sff.sprites) {
+    allSprites[key] = {
+      src: sprite.src,
+      w: sprite.width,
+      h: sprite.height,
+      ax: sprite.axisX,
+      ay: sprite.axisY,
+    };
+  }
+
+  const usedKeys = new Set<string>();
+  const missingKeys = new Set<string>();
+  const placeholderCache = new Map<string, FighterSprite>();
+
+  const resolveSprite = (group: number, image: number): FighterSprite => {
+    const key = `${group},${image}`;
+    let sprite: FighterSprite | undefined = allSprites[key];
+    if (!sprite) {
+      missingKeys.add(key);
+      const cached = placeholderCache.get(key);
+      if (cached) {
+        sprite = cached;
+      } else {
+        sprite = placeholderSprite(48, 88);
+        placeholderCache.set(key, sprite);
+        allSprites[key] = sprite;
+      }
+    }
+    usedKeys.add(key);
+    return sprite;
+  };
+
+  // -------------------------- animations --------------------------------
+  const animations: FighterAnimation[] = [];
+  for (const [id, source] of air.animations) {
+    if (source.frames.length === 0) continue;
+    const frames: AnimFrame[] = source.frames.map((frame) => {
+      const key = `${frame.group},${frame.image}`;
+      resolveSprite(frame.group, frame.image);
+      return {
+        sprite: key,
+        offsetX: frame.offsetX,
+        offsetY: frame.offsetY,
+        ticks: frame.ticks === 0 ? 1 : frame.ticks,
+        flipH: frame.flipH,
+        flipV: frame.flipV,
+        blend: frame.blend,
+        scaleX: frame.scaleX || 1,
+        scaleY: frame.scaleY || 1,
+        alpha: 255,
+        clsn1: frame.clsn1.map((box) => ({ ...box })),
+        clsn2: frame.clsn2.map((box) => ({ ...box })),
+      };
+    });
+    animations.push({
+      id,
+      name: `Animation ${id}`,
+      frames,
+      loopStart: source.holdLast ? -1 : source.loopStart,
+    });
+  }
+  if (animations.length === 0) {
+    warnings.push('No animations were parsed; generated fallback animations were added.');
+    const fallback = placeholderSprite(48, 88);
+    allSprites['0,0'] = fallback;
+    animations.push({
+      id: 0,
+      name: 'Fallback Idle',
+      loopStart: 0,
+      frames: [{
+        sprite: '0,0', offsetX: 0, offsetY: 0, ticks: 10, flipH: false, flipV: false,
+        blend: 'normal', scaleX: 1, scaleY: 1, alpha: 255, clsn1: [], clsn2: [{ x1: -18, y1: -100, x2: 18, y2: -2 }],
+      }],
+    });
+  }
+  const ensureAnimation = (id: number, sourceId: number): void => {
+    if (animations.some((anim) => anim.id === id)) return;
+    const source = animations.find((anim) => anim.id === sourceId) ?? animations[0];
+    if (!source) return;
+    animations.push({ ...source, id, name: `Engine Animation ${id}` });
+  };
+  for (const id of [0, 10, 20, 21, 40, 41, 50, 120, 130, 140, 5000, 5010, 5100, 5120, 150]) {
+    ensureAnimation(id, id === 5000 || id === 5010 ? 5000 : id === 5100 || id === 5120 ? 5000 : id === 120 || id === 130 || id === 140 ? 0 : id);
+  }
+  // Ensure the standard hit animation exists even when the character has no 5000.
+  ensureAnimation(5000, 0);
+  ensureAnimation(5010, 5000);
+  ensureAnimation(5100, 5000);
+  ensureAnimation(5120, 5000);
+
+  // ------------------------------ stats ---------------------------------
+  const dataKeys = ['Data', 'Velocity', 'Movement', 'Size'];
+  const readSource = (section: string, key: string): string | undefined => {
+    for (const parsed of [def]) {
+      const sectionObj = parsed.getSection(section);
+      if (sectionObj?.values[key.toLowerCase()] !== undefined) return sectionObj.values[key.toLowerCase()];
+    }
+    for (const text of cnsTexts) {
+      const parsed = parseIni(text);
+      const sectionObj = parsed.getSection(section);
+      if (sectionObj?.values[key.toLowerCase()] !== undefined) return sectionObj.values[key.toLowerCase()];
+    }
+    return undefined;
+  };
+  const dataNumber = (section: string, key: string, fallback: number): number => readFloat(readSource(section, key), fallback);
+  const stats = makeFighterStats({
+    life: dataNumber('Data', 'life', 1000),
+    attack: dataNumber('Data', 'attack', 100),
+    defence: dataNumber('Data', 'defence', 100),
+    walkFwd: dataNumber('Velocity', 'walk.fwd', 2.4),
+    walkBack: dataNumber('Velocity', 'walk.back', 2.0),
+    runFwd: dataNumber('Velocity', 'run.fwd', 4.6),
+    jumpNeutral: -dataNumber('Velocity', 'jump.neutral', -7.6),
+    jumpBack: -dataNumber('Velocity', 'jump.back', -7.2),
+    jumpFwd: -dataNumber('Velocity', 'jump.fwd', -8.0),
+    yaccel: dataNumber('Movement', 'yaccel', 0.44),
+    standFriction: dataNumber('Movement', 'stand.friction', 0.85),
+    crouchFriction: dataNumber('Movement', 'crouch.friction', 0.82),
+    airgethitground: dataNumber('Movement', 'airgethitground', 0.6),
+    airgethitair: dataNumber('Movement', 'airgethitair', 0.6),
+    lieDownTime: dataNumber('Data', 'liedown.time', 60),
+    airjuggle: dataNumber('Data', 'airjuggle', 15),
+  });
+  // MUGEN jump velocities are negative (up); normalise to positive magnitudes.
+  stats.jumpNeutral = Math.abs(stats.jumpNeutral);
+  stats.jumpBack = Math.abs(stats.jumpBack);
+  stats.jumpFwd = Math.abs(stats.jumpFwd);
+
+  const dataConstants: Record<string, number> = { pi: Math.PI };
+  const constantSources = ['Data', 'Velocity', 'Movement', 'Size', 'Constants'];
+  for (const section of constantSources) {
+    for (const text of [defText, ...cnsTexts]) {
+      const parsed = parseIni(text);
+      const sectionObj = parsed.getSection(section);
+      if (!sectionObj) continue;
+      for (const entry of sectionObj.entries) {
+        const value = Number(entry.value);
+        if (Number.isFinite(value)) {
+          dataConstants[`${section.toLowerCase()}.${entry.key}`] = value;
+        }
+      }
+    }
+  }
+  Object.assign(dataConstants, cns.constants);
+  dataConstants['data.life'] = stats.life;
+  dataConstants['data.attack'] = stats.attack;
+  dataConstants['data.defence'] = stats.defence;
+  dataConstants['data.walk.fwd'] = stats.walkFwd;
+  dataConstants['data.walk.back'] = stats.walkBack;
+  dataConstants['data.jump.neutral'] = stats.jumpNeutral;
+  dataConstants['data.yaccel'] = stats.yaccel;
+
+  // ------------------------------ states --------------------------------
+  let states: FighterState[] = cns.states;
+  if (states.length === 0) {
+    warnings.push('No state definitions were found; the fighter uses only engine defaults.');
+    states = [];
+  }
+  states = withFallbackStates(states, animations);
+  // Make sure command routing has a state -1 even if the character uses -2/-3.
+  if (!states.some((state) => state.id === -1)) {
+    states.push({ id: -1, name: 'Commands', type: 'S', moveType: 'I', physics: 'N', anim: 0, ctrl: false, controllers: [] });
+  }
+
+  // ----------------------------- portrait -------------------------------
+  let portrait: string | undefined;
+  for (const animId of [9000, 9001, 9002, 0]) {
+    const anim = animations.find((candidate) => candidate.id === animId);
+    const frame = anim?.frames[0];
+    const sprite = frame ? allSprites[frame.sprite] : undefined;
+    if (sprite) {
+      portrait = sprite.src;
+      break;
+    }
+  }
+
+  // Keep only sprites that are actually referenced to keep projects small.
+  const sprites: Record<string, FighterSprite> = {};
+  for (const key of usedKeys) {
+    const sprite = allSprites[key];
+    if (sprite) sprites[key] = sprite;
+  }
+  if (portrait) {
+    const portraitSprite = Object.values(allSprites).find((sprite) => sprite.src === portrait);
+    if (portraitSprite) {
+      const key = Object.entries(allSprites).find(([, value]) => value === portraitSprite)?.[0];
+      if (key) sprites[key] = portraitSprite;
+    }
+  }
+
+  if (missingKeys.size > 0) {
+    warnings.push(`${missingKeys.size} referenced sprite(s) were missing from the SFF and were replaced with placeholders.`);
+  }
+  if (!commands.length) {
+    commands = defaultCommands();
+  }
+  const now = new Date().toISOString();
+  const fighter: Fighter = {
+    id: uid('fighter'),
+    name,
+    displayName,
+    author,
+    description: `Imported from ${basename(defFile.path)}.`,
+    source: 'mugen',
+    sourceInfo: defFile.path,
+    sprites,
+    animations,
+    states,
+    commands,
+    stats,
+    palette: ['#3f78d8', '#24488c', '#f3ad3a', '#f0c48f', '#5b3a24'],
+    portrait,
+    icon: portrait,
+    scale: 1,
+    ai: { ...DEFAULT_FIGHTER_AI },
+    constants: dataConstants,
+    warnings,
+    createdAt: now,
+    updatedAt: now,
+  };
+  return { value: fighter, warnings };
+}
+
+function defaultCommands(): FighterCommand[] {
+  return [
+    { name: 'Punch', motion: 'x', time: 1, bufferTime: 1 },
+    { name: 'Kick', motion: 'a', time: 1, bufferTime: 1 },
+  ];
+}
+
+/* -------------------------------- stage --------------------------------- */
+
+export function importMugenStage(files: MugenFile[], preferredDef?: string): MugenImportResult<FightStage> {
+  const warnings: string[] = [];
+  const index = new FileIndex(files);
+  const defs = files.filter((file) => normalizePath(file.path).endsWith('.def'));
+  const defFile =
+    (preferredDef ? index.find(preferredDef) : undefined) ??
+    defs.find((file) => /stage/i.test(basename(file.path))) ??
+    defs[0];
+  if (!defFile) throw new Error('No MUGEN stage .def file was found in the selected files.');
+  const defText = textOf(defFile);
+  const def = parseIni(defText);
+  const info = def.getSection('Info');
+  const name = info?.values['name'] ?? basename(defFile.path).replace(/\.def$/i, '');
+  const author = info?.values['author'] ?? 'Unknown';
+
+  const sffRef = def.get('BGdef', 'spr') || def.get('BGDef', 'spr') || def.get('Files', 'sprite');
+  const sffFile = index.find(sffRef, defFile.path) ?? files.find((file) => normalizePath(file.path).endsWith('.sff'));
+  if (!sffFile) throw new Error('No sprite (.sff) file was found for this stage.');
+  let sff: SffFile;
+  try {
+    sff = parseSff(sffFile.data);
+    warnings.push(...sff.warnings);
+  } catch (error) {
+    throw new Error(`Could not read ${sffFile.path}: ${error instanceof Error ? error.message : String(error)}`);
+  }
+
+  const airTexts = [defText];
+  for (const file of files) {
+    if (normalizePath(file.path).endsWith('.air')) airTexts.push(textOf(file));
+  }
+  const airAnimations = new Map<number, import('./air').AirAnimation>();
+  for (const text of airTexts) {
+    const air = parseAir(text);
+    warnings.push(...air.warnings);
+    for (const [id, anim] of air.animations) if (!airAnimations.has(id)) airAnimations.set(id, anim);
+  }
+
+  const stageInfo = def.getSection('StageInfo');
+  const camera = def.getSection('Camera');
+  const stageCamera = def.getSection('StageInfo');
+  const localcoord = parseNumberPair(stageInfo?.values['localcoord'] ?? camera?.values['localcoord'], [320, 240]);
+  const zoffset = readFloat(stageCamera?.values['zoffset'] ?? stageInfo?.values['zoffset'], 200);
+  const boundLeft = readFloat(camera?.values['boundleft'], -1000);
+  const boundRight = readFloat(camera?.values['boundright'], 1000);
+  const explicitCamera = camera?.values['boundleft'] !== undefined || camera?.values['boundright'] !== undefined;
+  const width = Math.max(640, Math.round(explicitCamera ? 320 + (boundRight - boundLeft) : 960));
+  const floorY = Math.max(150, Math.min(224, zoffset || 200));
+
+  const allSprites = new Map<string, SffSprite>();
+  for (const [key, sprite] of sff.sprites) allSprites.set(key, sprite);
+  const usedKeys = new Set<string>();
+  const placeholder = placeholderSprite(64, 64);
+
+  const layerAnimations = new Map<number, { src: string; ticks: number }[]>();
+  const spriteKeyCache = new Map<number, string[]>();
+
+  const framesForAnimation = (animId: number): { src: string; ticks: number }[] => {
+    const cached = layerAnimations.get(animId);
+    if (cached) return cached;
+    const anim = airAnimations.get(animId);
+    if (!anim) {
+      warnings.push(`Stage animation ${animId} was not found.`);
+      layerAnimations.set(animId, []);
+      return [];
+    }
+    const frames: { src: string; ticks: number }[] = [];
+    const keys: string[] = [];
+    for (const frame of anim.frames) {
+      const key = `${frame.group},${frame.image}`;
+      const sprite = allSprites.get(key);
+      if (!sprite) {
+        warnings.push(`Stage animation ${animId} references missing sprite ${key}.`);
+        continue;
+      }
+      usedKeys.add(key);
+      keys.push(key);
+      frames.push({ src: sprite.src, ticks: Math.max(1, frame.ticks) });
+    }
+    spriteKeyCache.set(animId, keys);
+    layerAnimations.set(animId, frames);
+    return frames;
+  };
+
+  const layers: StageLayer[] = [];
+  let z = 0;
+  const sectionRegex = /\[([^\]]+)\]/g;
+  void sectionRegex;
+  const bgSections = def.sections.filter((section) => /^bg\s+\d+$/i.test(section.name.trim()) || /^bg\s*\d*$/i.test(section.name.trim()));
+  for (const section of bgSections) {
+    const type = (section.values['type'] ?? 'normal').toLowerCase();
+    if (type === 'dummy' || type === 'none') continue;
+    const start = parseNumberPair(section.values['start'], [0, 0]);
+    const delta = parseNumberPair(section.values['delta'], [1, 1]);
+    const tileParts = splitList(section.values['tile'] ?? '0,0');
+    const tileX = (tileParts[0] ?? '0') !== '0';
+    const tileY = (tileParts[1] ?? '0') !== '0';
+    const layerNo: 0 | 1 = readInt(section.values['layerno'], 0) === 1 ? 1 : 0;
+    const animId = readInt(section.values['anim'], -1);
+    let frames: { src: string; ticks: number }[] = [];
+    if (animId >= 0) {
+      frames = framesForAnimation(animId);
+    }
+    if (frames.length === 0) {
+      const spriteNo = parseNumberPair(section.values['spriteno'], [0, 0]);
+      const key = `${Math.round(spriteNo[0])},${Math.round(spriteNo[1])}`;
+      const sprite = allSprites.get(key);
+      if (!sprite) {
+        warnings.push(`Stage layer "${section.name}" references missing sprite ${key}.`);
+        continue;
+      }
+      usedKeys.add(key);
+      frames = [{ src: sprite.src, ticks: 10 }];
+    }
+    if (frames.length === 0) continue;
+    const trans = (section.values['trans'] ?? 'none').toLowerCase();
+    let blend: 'normal' | 'add' | 'sub' = 'normal';
+    let opacity = 1;
+    if (trans.startsWith('add')) {
+      blend = 'add';
+      if (trans === 'addalpha') {
+        const alpha = parseNumberPair(section.values['alpha'], [255, 128]);
+        opacity = Math.max(0, Math.min(1, alpha[1] / 256));
+      }
+    } else if (trans.startsWith('sub')) {
+      blend = 'sub';
+    }
+    const xShift = (width / 2 - 160) * delta[0];
+    layers.push({
+      name: section.name,
+      frames,
+      x: start[0] + xShift,
+      y: start[1],
+      deltaX: delta[0],
+      deltaY: delta[1],
+      tileX,
+      tileY,
+      opacity,
+      blend,
+      z: z++,
+      layerNo,
+    });
+  }
+
+  if (layers.length === 0) {
+    warnings.push('No background layers were parsed; a sky gradient was generated.');
+    const sky = new Pix(320, 180);
+    sky.vgradient(0, 0, 320, 180, [44, 54, 90, 255], [120, 140, 180, 255]);
+    layers.push({
+      name: 'Generated Sky', frames: [{ src: sky.toDataUrl(), ticks: 10 }],
+      x: 0, y: 0, deltaX: 0, deltaY: 0, tileX: false, tileY: false,
+      opacity: 1, blend: 'normal', z: 0, layerNo: 0,
+    });
+    layers.push({
+      name: 'Generated Ground', frames: [{ src: placeholder.src, ticks: 10 }],
+      x: 0, y: floorY, deltaX: 1, deltaY: 0, tileX: true, tileY: false,
+      opacity: 1, blend: 'normal', z: 1, layerNo: 0,
+    });
+  }
+
+  // Ground layer normally uses delta 1; make sure there is a solid strip under
+  // the fighters so they do not appear to float over a transparent gap.
+  const hasGround = layers.some((layer) => layer.layerNo === 0 && layer.y >= floorY - 12 && layer.y <= floorY + 16);
+  if (!hasGround) {
+    const ground = new Pix(640, 40);
+    ground.rect(0, 0, 640, 40, [44, 40, 48, 255]);
+    ground.rect(0, 0, 640, 6, [84, 92, 84, 255]);
+    layers.push({
+      name: 'Generated Ground', frames: [{ src: ground.toDataUrl(), ticks: 10 }],
+      x: -160 + width / 2, y: floorY, deltaX: 1, deltaY: 0, tileX: true, tileY: false,
+      opacity: 1, blend: 'normal', z: 50, layerNo: 0,
+    });
+  }
+  layers.sort((a, b) => a.z - b.z);
+
+  void localcoord;
+  const now = new Date().toISOString();
+  const stage: FightStage = {
+    id: uid('stage'),
+    name,
+    author,
+    source: 'mugen',
+    sourceInfo: defFile.path,
+    width,
+    floorY,
+    leftBound: 24,
+    rightBound: width - 24,
+    zoom: 1,
+    layers,
+    bgm: '',
+    warnings,
+    createdAt: now,
+    updatedAt: now,
+  };
+  return { value: stage, warnings };
+}
+
+/** Turn browser File objects into importer input. */
+export async function filesFromBrowser(fileList: FileList | File[]): Promise<MugenFile[]> {
+  const files = Array.from(fileList);
+  const out: MugenFile[] = [];
+  for (const file of files) {
+    const path = (file as File & { webkitRelativePath?: string }).webkitRelativePath || file.name;
+    out.push({ path, data: new Uint8Array(await file.arrayBuffer()) });
+  }
+  return out;
+}

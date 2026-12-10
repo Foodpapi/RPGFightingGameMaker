@@ -1,0 +1,639 @@
+/* =========================================================================
+   Canvas renderer for the fight engine. Draws parallax stages, fighters,
+   effects, projectiles and a complete fighting-game HUD.
+   ========================================================================= */
+
+import { AnimFrame, FighterAnimation, FighterSprite, StageLayer } from '../data/types';
+import { FightEngine } from './engine';
+import { ExplodInstance, FighterRuntime, ProjectileInstance } from './runtime';
+
+const SCALE = 3;
+const VIEW_TOP = 60;
+const VIEW_WIDTH = 320;
+
+const imageCache = new Map<string, HTMLImageElement>();
+
+function getImage(src: string): HTMLImageElement | null {
+  if (!src) return null;
+  let image = imageCache.get(src);
+  if (!image) {
+    image = new Image();
+    image.decoding = 'async';
+    image.src = src;
+    imageCache.set(src, image);
+  }
+  return image.complete && image.naturalWidth > 0 ? image : null;
+}
+
+function hexToRgba(color: string, alpha: number): string {
+  if (color.startsWith('#')) {
+    const value = color.slice(1);
+    const full = value.length === 3 ? value.split('').map((c) => c + c).join('') : value;
+    const r = parseInt(full.slice(0, 2), 16);
+    const g = parseInt(full.slice(2, 4), 16);
+    const b = parseInt(full.slice(4, 6), 16);
+    return `rgba(${r}, ${g}, ${b}, ${alpha})`;
+  }
+  return color;
+}
+
+export interface FightRenderOptions {
+  debug?: boolean;
+  showControls?: boolean;
+  resultHint?: string;
+}
+
+export class FightRenderer {
+  canvas: HTMLCanvasElement;
+  private ctx: CanvasRenderingContext2D;
+  private trailLife: [number, number] = [1, 1];
+  private trailPower: [number, number] = [0, 0];
+
+  constructor(canvas: HTMLCanvasElement) {
+    this.canvas = canvas;
+    const ctx = canvas.getContext('2d');
+    if (!ctx) throw new Error('Canvas 2D context unavailable.');
+    this.ctx = ctx;
+    canvas.width = 960;
+    canvas.height = 540;
+  }
+
+  render(engine: FightEngine, options: FightRenderOptions = {}): void {
+    const ctx = this.ctx;
+    const { stage } = engine;
+    ctx.save();
+    ctx.clearRect(0, 0, this.canvas.width, this.canvas.height);
+    ctx.fillStyle = '#08090d';
+    ctx.fillRect(0, 0, this.canvas.width, this.canvas.height);
+
+    const shakeX = engine.shake > 0 ? (Math.random() - 0.5) * engine.shake * 26 : 0;
+    const shakeY = engine.shake > 0 ? (Math.random() - 0.5) * engine.shake * 18 : 0;
+    ctx.translate(shakeX, shakeY);
+
+    const layers = [...stage.layers].sort((a, b) => a.z - b.z);
+    for (const layer of layers) if (layer.layerNo === 0) this.drawLayer(layer, engine);
+
+    for (const explod of engine.explods) if (explod.behind) this.drawExplod(explod, engine);
+
+    const fighters = [...engine.fighters].sort((a, b) => {
+      const pa = a.currentState.sprPriority ?? 0;
+      const pb = b.currentState.sprPriority ?? 0;
+      if (pa !== pb) return pa - pb;
+      return a.side - b.side;
+    });
+    for (const fighter of fighters) this.drawFighter(fighter, engine, options.debug);
+    for (const projectile of engine.projectiles) this.drawProjectile(projectile, engine);
+
+    for (const explod of engine.explods) if (!explod.behind) this.drawExplod(explod, engine);
+    for (const layer of layers) if (layer.layerNo === 1) this.drawLayer(layer, engine);
+    for (const spark of engine.sparks) this.drawSpark(spark.x, spark.y, engine, spark.kind, spark.color, spark.life / spark.maxLife, spark.size);
+
+    ctx.restore();
+
+    this.updateTrails(engine);
+    this.drawHud(engine, options);
+    if (options.debug) this.drawDebug(engine);
+  }
+
+  /* ------------------------------ stage -------------------------------- */
+
+  private layerFrame(layer: StageLayer, gameTime: number): { src: string } | null {
+    if (layer.frames.length === 0) return null;
+    let total = 0;
+    for (const frame of layer.frames) total += frame.ticks > 0 ? frame.ticks : 8;
+    if (total <= 0) return layer.frames[0];
+    let t = gameTime % total;
+    for (const frame of layer.frames) {
+      t -= frame.ticks > 0 ? frame.ticks : 8;
+      if (t < 0) return frame;
+    }
+    return layer.frames[layer.frames.length - 1];
+  }
+
+  private drawLayer(layer: StageLayer, engine: FightEngine): void {
+    const frame = this.layerFrame(layer, engine.gameTime);
+    if (!frame) return;
+    const image = getImage(frame.src);
+    if (!image) return;
+    const ctx = this.ctx;
+    const w = image.naturalWidth * SCALE;
+    const h = image.naturalHeight * SCALE;
+    if (w <= 0 || h <= 0) return;
+    const baseX = (layer.x - engine.cameraLeft * layer.deltaX) * SCALE;
+    const baseY = (layer.y - VIEW_TOP - (engine.cameraCenter - VIEW_WIDTH / 2) * layer.deltaY * 0.2) * SCALE;
+
+    ctx.save();
+    ctx.globalAlpha = Math.max(0, Math.min(1, layer.opacity));
+    if (layer.blend === 'add') ctx.globalCompositeOperation = 'lighter';
+    else if (layer.blend === 'sub') ctx.globalCompositeOperation = 'source-over';
+
+    const draw = (x: number, y: number) => ctx.drawImage(image, x, y, w, h);
+    if (layer.tileX) {
+      let startX = baseX % w;
+      if (startX > 0) startX -= w;
+      for (let x = startX; x < this.canvas.width; x += w) {
+        if (layer.tileY) {
+          let startY = baseY % h;
+          if (startY > 0) startY -= h;
+          for (let y = startY; y < this.canvas.height; y += h) draw(x, y);
+        } else {
+          draw(x, baseY);
+        }
+      }
+    } else {
+      draw(baseX, baseY);
+    }
+    ctx.restore();
+  }
+
+  /* ------------------------------ fighters ----------------------------- */
+
+  private screenX(worldX: number, engine: FightEngine): number {
+    return (worldX - engine.cameraLeft) * SCALE;
+  }
+
+  private screenY(worldY: number, engine: FightEngine): number {
+    return (engine.stage.floorY + worldY - VIEW_TOP) * SCALE;
+  }
+
+  private drawFighter(fighter: FighterRuntime, engine: FightEngine, debug?: boolean): void {
+    const ctx = this.ctx;
+    const anim = fighter.currentAnimation();
+    const frame = fighter.currentFrame();
+    if (!anim || !frame) return;
+    const sprite = fighter.fighter.sprites[frame.sprite];
+    if (!sprite) return;
+    const image = getImage(sprite.src);
+    if (!image) return;
+
+    const floorScreenY = this.screenY(0, engine);
+    const cx = this.screenX(fighter.x, engine);
+    // ground shadow
+    ctx.save();
+    ctx.globalAlpha = 0.35;
+    ctx.fillStyle = '#000';
+    ctx.beginPath();
+    const shadowScale = fighter.fighter.scale;
+    ctx.ellipse(cx, floorScreenY, 44 * shadowScale * SCALE, 7 * shadowScale * SCALE, 0, 0, Math.PI * 2);
+    ctx.fill();
+    ctx.restore();
+
+    if (fighter.invisible) return;
+
+    const scale = fighter.fighter.scale;
+    const alpha = Math.max(0, Math.min(1, (frame.alpha ?? 255) / 255));
+    ctx.save();
+    ctx.translate(cx, this.screenY(fighter.y, engine));
+    ctx.scale(SCALE * scale * frame.scaleX * fighter.facing, SCALE * scale * frame.scaleY);
+    if (frame.flipV) ctx.scale(1, -1);
+    if (frame.flipH) ctx.scale(-1, 1);
+    ctx.globalAlpha = alpha;
+    if (frame.blend === 'add') ctx.globalCompositeOperation = 'lighter';
+    else if (frame.blend === 'sub') ctx.globalCompositeOperation = 'source-over';
+    ctx.drawImage(image, -sprite.ax + frame.offsetX, -sprite.ay + frame.offsetY, sprite.w, sprite.h);
+    ctx.restore();
+
+    if (debug) this.drawFighterBoxes(fighter, engine, frame);
+  }
+
+  private drawFighterBoxes(fighter: FighterRuntime, engine: FightEngine, frame: AnimFrame): void {
+    const ctx = this.ctx;
+    const drawBox = (box: { x1: number; y1: number; x2: number; y2: number }, color: string) => {
+      const x1 = this.screenX(box.x1, engine);
+      const x2 = this.screenX(box.x2, engine);
+      const y1 = this.screenY(box.y1, engine);
+      const y2 = this.screenY(box.y2, engine);
+      ctx.strokeStyle = color;
+      ctx.lineWidth = 2;
+      ctx.strokeRect(Math.min(x1, x2), Math.min(y1, y2), Math.abs(x2 - x1), Math.abs(y2 - y1));
+    };
+    for (const box of fighter.hurtBoxes()) drawBox(box, 'rgba(74, 222, 128, 0.9)');
+    for (const box of fighter.attackBoxes()) drawBox(box, 'rgba(248, 113, 113, 0.95)');
+    ctx.save();
+    ctx.font = '12px monospace';
+    ctx.fillStyle = '#9df';
+    ctx.fillText(`${fighter.stateNo} t${fighter.stateTime} ${fighter.statetype}/${fighter.movetype}${fighter.ctrl ? ' ctrl' : ''}`, this.screenX(fighter.x, engine) - 90, this.screenY(-120, engine));
+    ctx.restore();
+    void frame;
+  }
+
+  /* ----------------------------- projectiles --------------------------- */
+
+  private drawLoadedAnimation(
+    owner: FighterRuntime,
+    animNo: number,
+    frameIndex: number,
+    x: number,
+    y: number,
+    engine: FightEngine,
+    scale: number,
+    facing: 1 | -1,
+    alpha = 1,
+    blend: 'normal' | 'add' | 'sub' = 'normal',
+  ): void {
+    const anim = owner.animationFor(animNo);
+    if (!anim || anim.frames.length === 0) return;
+    const frame = anim.frames[Math.max(0, Math.min(anim.frames.length - 1, frameIndex))];
+    const sprite = owner.fighter.sprites[frame.sprite];
+    if (!sprite) return;
+    const image = getImage(sprite.src);
+    if (!image) return;
+    const ctx = this.ctx;
+    ctx.save();
+    ctx.translate(this.screenX(x, engine), this.screenY(y, engine));
+    ctx.scale(SCALE * scale * frame.scaleX * facing, SCALE * scale * frame.scaleY);
+    if (frame.flipV) ctx.scale(1, -1);
+    if (frame.flipH) ctx.scale(-1, 1);
+    ctx.globalAlpha = alpha * Math.max(0, Math.min(1, (frame.alpha ?? 255) / 255));
+    if (blend === 'add' || frame.blend === 'add') ctx.globalCompositeOperation = 'lighter';
+    ctx.drawImage(image, -sprite.ax + frame.offsetX, -sprite.ay + frame.offsetY, sprite.w, sprite.h);
+    ctx.restore();
+  }
+
+  private drawProjectile(projectile: ProjectileInstance, engine: FightEngine): void {
+    this.drawLoadedAnimation(
+      projectile.owner, projectile.animNo, projectile.frameIndex,
+      projectile.x, projectile.y, engine, projectile.scale, projectile.facing, 1, 'add',
+    );
+  }
+
+  private drawExplod(explod: ExplodInstance, engine: FightEngine): void {
+    this.drawLoadedAnimation(
+      explod.owner, explod.animNo, explod.frameIndex,
+      explod.x, explod.y, engine, explod.scale, explod.facing, explod.opacity, explod.blend,
+    );
+  }
+
+  /* ------------------------------- sparks ------------------------------ */
+
+  private drawSpark(x: number, y: number, engine: FightEngine, kind: string, color: string, life: number, size: number): void {
+    const ctx = this.ctx;
+    const sx = this.screenX(x, engine);
+    const sy = this.screenY(y, engine);
+    const clampedLife = Math.max(0, Math.min(1, life));
+    const radius = size * SCALE * (kind === 'ko' ? 0.6 + (1 - clampedLife) * 1.6 : 0.7 + (1 - clampedLife) * 0.9);
+    ctx.save();
+    if (kind === 'block') {
+      ctx.globalCompositeOperation = 'lighter';
+      ctx.strokeStyle = hexToRgba(color, clampedLife * 0.9);
+      ctx.lineWidth = 3;
+      ctx.beginPath();
+      ctx.arc(sx, sy, radius, 0, Math.PI * 2);
+      ctx.stroke();
+    } else if (kind === 'dust') {
+      ctx.fillStyle = hexToRgba(color, clampedLife * 0.5);
+      ctx.beginPath();
+      ctx.ellipse(sx, sy + 8, radius * 1.4, radius * 0.4, 0, 0, Math.PI * 2);
+      ctx.fill();
+    } else {
+      ctx.globalCompositeOperation = 'lighter';
+      const gradient = ctx.createRadialGradient(sx, sy, 0, sx, sy, radius);
+      gradient.addColorStop(0, `rgba(255,255,255,${clampedLife})`);
+      gradient.addColorStop(0.35, hexToRgba(color, clampedLife * 0.95));
+      gradient.addColorStop(1, hexToRgba(color, 0));
+      ctx.fillStyle = gradient;
+      ctx.beginPath();
+      ctx.arc(sx, sy, radius, 0, Math.PI * 2);
+      ctx.fill();
+      const spikes = kind === 'ko' ? 10 : 6;
+      ctx.strokeStyle = `rgba(255,255,255,${clampedLife * 0.9})`;
+      ctx.lineWidth = 2;
+      for (let i = 0; i < spikes; i++) {
+        const angle = (i / spikes) * Math.PI * 2 + clampedLife;
+        ctx.beginPath();
+        ctx.moveTo(sx + Math.cos(angle) * radius * 0.4, sy + Math.sin(angle) * radius * 0.4);
+        ctx.lineTo(sx + Math.cos(angle) * radius * 1.4, sy + Math.sin(angle) * radius * 1.4);
+        ctx.stroke();
+      }
+    }
+    ctx.restore();
+  }
+
+  /* -------------------------------- HUD -------------------------------- */
+
+  private updateTrails(engine: FightEngine): void {
+    for (let i = 0; i < 2; i++) {
+      const fighter = engine.fighters[i];
+      const pct = fighter.life / Math.max(1, fighter.maxLife);
+      if (Math.abs(this.trailLife[i] - pct) < 0.02) this.trailLife[i] = pct;
+      else if (this.trailLife[i] > pct) this.trailLife[i] = Math.max(pct, this.trailLife[i] - 0.008);
+      else this.trailLife[i] = pct;
+      this.trailPower[i] = fighter.power / Math.max(1, fighter.maxPower);
+    }
+  }
+
+  private drawHud(engine: FightEngine, options: FightRenderOptions): void {
+    const ctx = this.ctx;
+    const left = engine.fighters[0];
+    const right = engine.fighters[1];
+    const barWidth = 330;
+    const barHeight = 22;
+    const y = 26;
+
+    // P1
+    this.drawLifeBar(112, y, barWidth, barHeight, left, this.trailLife[0], false, engine);
+    // P2
+    this.drawLifeBar(518, y, barWidth, barHeight, right, this.trailLife[1], true, engine);
+
+    // timer
+    this.drawTimer(engine);
+
+    // round wins
+    this.drawRoundPips(engine, 112, y + barHeight + 26, false);
+    this.drawRoundPips(engine, 518 + barWidth, y + barHeight + 26, true);
+
+    // power bars
+    this.drawPowerBar(112, y + barHeight + 8, 300, 10, this.trailPower[0], false);
+    this.drawPowerBar(518 + barWidth - 300, y + barHeight + 8, 300, 10, this.trailPower[1], true);
+
+    // names
+    ctx.save();
+    ctx.font = '700 19px "Trebuchet MS", "Segoe UI", sans-serif';
+    ctx.textBaseline = 'alphabetic';
+    ctx.fillStyle = '#f4f6fb';
+    ctx.shadowColor = 'rgba(0,0,0,0.75)';
+    ctx.shadowBlur = 4;
+    ctx.textAlign = 'left';
+    ctx.fillText(left.name.toUpperCase(), 116, y + barHeight + 47);
+    ctx.textAlign = 'right';
+    ctx.fillText(right.name.toUpperCase(), 844, y + barHeight + 47);
+    ctx.restore();
+
+    // combo counters
+    if (left.comboReceived >= 2) this.drawCombo(left.comboReceived, 260, 150, false);
+    if (right.comboReceived >= 2) this.drawCombo(right.comboReceived, 700, 150, true);
+
+    // banner
+    const banner = engine.roundState === 1 ? engine.introMessage : engine.roundMessage;
+    if (banner) this.drawBanner(banner, engine, engine.roundState === 1 ? '#ffe9a8' : engine.result?.winner === 1 || engine.roundWinner === 1 ? '#ff9b9b' : '#a8ffcf');
+
+    // controls
+    if (options.showControls && engine.roundState !== 4) {
+      ctx.save();
+      ctx.globalAlpha = 0.55;
+      ctx.font = '600 13px "Segoe UI", sans-serif';
+      ctx.fillStyle = '#e7ecf7';
+      ctx.textAlign = 'center';
+      ctx.fillText('Arrows move · J K L punch · U I O kick · hold BACK to guard', 480, 526);
+      ctx.restore();
+    }
+
+    if (engine.roundState === 4) {
+      ctx.save();
+      ctx.fillStyle = 'rgba(6, 8, 14, 0.45)';
+      ctx.fillRect(0, 0, this.canvas.width, this.canvas.height);
+      ctx.restore();
+      if (options.resultHint) {
+        ctx.save();
+        ctx.font = '700 18px "Segoe UI", sans-serif';
+        ctx.fillStyle = 'rgba(240, 245, 255, 0.85)';
+        ctx.textAlign = 'center';
+        ctx.fillText(options.resultHint, 480, 400);
+        ctx.restore();
+      }
+    }
+  }
+
+  private drawLifeBar(
+    x: number, y: number, width: number, height: number,
+    fighter: FighterRuntime, trail: number, mirrored: boolean, engine: FightEngine,
+  ): void {
+    const ctx = this.ctx;
+    const pct = Math.max(0, Math.min(1, fighter.life / Math.max(1, fighter.maxLife)));
+    const trailPct = Math.max(0, Math.min(1, trail));
+
+    ctx.save();
+    // frame
+    ctx.fillStyle = 'rgba(8, 11, 20, 0.82)';
+    this.roundRect(x - 4, y - 4, width + 8, height + 8, 6);
+    ctx.fill();
+    ctx.strokeStyle = 'rgba(160, 180, 220, 0.5)';
+    ctx.lineWidth = 2;
+    this.roundRect(x - 3, y - 3, width + 6, height + 6, 6);
+    ctx.stroke();
+
+    if (!mirrored) {
+      ctx.fillStyle = '#611b22';
+      ctx.fillRect(x, y, width, height);
+      ctx.fillStyle = '#d8493f';
+      ctx.fillRect(x, y, width * trailPct, height);
+      const gradient = ctx.createLinearGradient(x, y, x, y + height);
+      gradient.addColorStop(0, '#ffe98a');
+      gradient.addColorStop(0.45, '#f5c945');
+      gradient.addColorStop(1, '#c9971f');
+      ctx.fillStyle = gradient;
+      ctx.fillRect(x, y, width * pct, height);
+      ctx.fillStyle = 'rgba(255,255,255,0.28)';
+      ctx.fillRect(x, y + 2, width * pct, 4);
+    } else {
+      ctx.fillStyle = '#611b22';
+      ctx.fillRect(x, y, width, height);
+      ctx.fillStyle = '#d8493f';
+      ctx.fillRect(x + width * (1 - trailPct), y, width * trailPct, height);
+      const gradient = ctx.createLinearGradient(x, y, x, y + height);
+      gradient.addColorStop(0, '#ffe98a');
+      gradient.addColorStop(0.45, '#f5c945');
+      gradient.addColorStop(1, '#c9971f');
+      ctx.fillStyle = gradient;
+      ctx.fillRect(x + width * (1 - pct), y, width * pct, height);
+      ctx.fillStyle = 'rgba(255,255,255,0.28)';
+      ctx.fillRect(x + width * (1 - pct), y + 2, width * pct, 4);
+    }
+
+    // portrait
+    const portraitX = mirrored ? x + width + 8 : x - 56;
+    ctx.fillStyle = 'rgba(10, 13, 22, 0.9)';
+    this.roundRect(portraitX, y - 6, 48, 48, 8);
+    ctx.fill();
+    ctx.strokeStyle = 'rgba(200, 215, 245, 0.4)';
+    ctx.lineWidth = 2;
+    this.roundRect(portraitX, y - 6, 48, 48, 8);
+    ctx.stroke();
+    const portrait = fighter.portrait();
+    const image = portrait ? getImage(portrait) : null;
+    if (image) {
+      ctx.save();
+      this.roundRect(portraitX + 2, y - 4, 44, 44, 7);
+      ctx.clip();
+      ctx.drawImage(image, portraitX + 2, y - 4, 44, 44);
+      ctx.restore();
+    } else {
+      ctx.fillStyle = fighter.fighter.palette[0] ?? '#567';
+      this.roundRect(portraitX + 2, y - 4, 44, 44, 7);
+      ctx.fill();
+      ctx.fillStyle = '#fff';
+      ctx.font = '700 22px "Segoe UI", sans-serif';
+      ctx.textAlign = 'center';
+      ctx.fillText(fighter.name.slice(0, 1).toUpperCase(), portraitX + 24, y + 28);
+    }
+
+    void engine;
+    ctx.restore();
+  }
+
+  private drawPowerBar(x: number, y: number, width: number, height: number, pct: number, mirrored: boolean): void {
+    const ctx = this.ctx;
+    ctx.save();
+    ctx.fillStyle = 'rgba(6, 9, 16, 0.8)';
+    this.roundRect(x - 2, y - 2, width + 4, height + 4, 4);
+    ctx.fill();
+    const gradient = ctx.createLinearGradient(x, y, x + width, y);
+    gradient.addColorStop(0, '#3e88ff');
+    gradient.addColorStop(0.5, '#68d8ff');
+    gradient.addColorStop(1, '#b18cff');
+    ctx.fillStyle = gradient;
+    if (!mirrored) {
+      ctx.fillRect(x, y, width * Math.max(0, Math.min(1, pct)), height);
+      ctx.strokeStyle = 'rgba(255,255,255,0.6)';
+      ctx.lineWidth = 1;
+      ctx.beginPath();
+      ctx.moveTo(x + width * 0.5, y - 1);
+      ctx.lineTo(x + width * 0.5, y + height + 1);
+      ctx.stroke();
+    } else {
+      ctx.fillRect(x + width * (1 - Math.max(0, Math.min(1, pct))), y, width * Math.max(0, Math.min(1, pct)), height);
+      ctx.strokeStyle = 'rgba(255,255,255,0.6)';
+      ctx.lineWidth = 1;
+      ctx.beginPath();
+      ctx.moveTo(x + width * 0.5, y - 1);
+      ctx.lineTo(x + width * 0.5, y + height + 1);
+      ctx.stroke();
+    }
+    ctx.restore();
+  }
+
+  private drawRoundPips(engine: FightEngine, x: number, y: number, mirrored: boolean): void {
+    const ctx = this.ctx;
+    const wins = engine.winsRecord;
+    const side = mirrored ? 1 : 0;
+    const needed = engine.roundsNeeded;
+    ctx.save();
+    for (let i = 0; i < Math.max(needed, 2); i++) {
+      const px = mirrored ? x - i * 20 : x + i * 20;
+      ctx.beginPath();
+      ctx.arc(px, y, 6, 0, Math.PI * 2);
+      ctx.fillStyle = i < wins[side] ? '#ffd166' : 'rgba(200, 210, 230, 0.25)';
+      ctx.fill();
+      ctx.strokeStyle = 'rgba(255,255,255,0.35)';
+      ctx.lineWidth = 1;
+      ctx.stroke();
+    }
+    ctx.restore();
+  }
+
+  private drawTimer(engine: FightEngine): void {
+    const ctx = this.ctx;
+    ctx.save();
+    ctx.fillStyle = 'rgba(7, 10, 18, 0.9)';
+    this.roundRect(448, 16, 64, 58, 8);
+    ctx.fill();
+    ctx.strokeStyle = 'rgba(180, 200, 235, 0.55)';
+    ctx.lineWidth = 2;
+    this.roundRect(448, 16, 64, 58, 8);
+    ctx.stroke();
+    const time = engine.roundState === 1 ? Math.ceil(engine.timeRemaining) : engine.timeRemaining;
+    ctx.font = '700 38px "Trebuchet MS", "Segoe UI", sans-serif';
+    ctx.textAlign = 'center';
+    ctx.textBaseline = 'middle';
+    ctx.fillStyle = time <= 10 && engine.roundState === 2 ? '#ff7b72' : '#f5f7ff';
+    ctx.fillText(String(Math.max(0, Math.ceil(time))), 480, 46);
+    ctx.restore();
+  }
+
+  private drawCombo(count: number, x: number, y: number, mirrored: boolean): void {
+    const ctx = this.ctx;
+    ctx.save();
+    ctx.translate(x, y);
+    const pop = 1 + Math.max(0, 0.18 - Math.random() * 0.08);
+    ctx.scale(pop, pop);
+    ctx.font = '900 40px "Trebuchet MS", "Segoe UI", sans-serif';
+    ctx.textAlign = mirrored ? 'right' : 'left';
+    ctx.lineWidth = 6;
+    ctx.strokeStyle = 'rgba(8, 10, 18, 0.9)';
+    ctx.strokeText(`${count} HITS`, 0, 0);
+    const gradient = ctx.createLinearGradient(0, -34, 0, 6);
+    gradient.addColorStop(0, '#fff0a8');
+    gradient.addColorStop(1, '#ff8f4d');
+    ctx.fillStyle = gradient;
+    ctx.fillText(`${count} HITS`, 0, 0);
+    ctx.restore();
+  }
+
+  private drawBanner(text: string, engine: FightEngine, color: string): void {
+    const ctx = this.ctx;
+    const pulse = 1 + Math.sin(engine.gameTime * 0.18) * 0.025;
+    ctx.save();
+    ctx.translate(480, 300);
+    ctx.scale(pulse, pulse);
+    ctx.textAlign = 'center';
+    ctx.textBaseline = 'middle';
+    ctx.font = '900 64px "Trebuchet MS", "Segoe UI", sans-serif';
+    ctx.lineWidth = 12;
+    ctx.strokeStyle = 'rgba(6, 8, 14, 0.92)';
+    ctx.strokeText(text, 0, 0);
+    const gradient = ctx.createLinearGradient(0, -40, 0, 40);
+    gradient.addColorStop(0, '#ffffff');
+    gradient.addColorStop(0.45, color);
+    gradient.addColorStop(1, hexToRgba(color, 0.7));
+    ctx.fillStyle = gradient;
+    ctx.fillText(text, 0, 0);
+    ctx.restore();
+  }
+
+  private drawDebug(engine: FightEngine): void {
+    const ctx = this.ctx;
+    ctx.save();
+    ctx.font = '12px monospace';
+    ctx.fillStyle = 'rgba(180, 240, 255, 0.85)';
+    ctx.fillText(`tick ${engine.gameTime}  state ${engine.roundState}  camera ${engine.cameraLeft.toFixed(1)}`, 16, 536);
+    engine.fighters.forEach((fighter, index) => {
+      ctx.fillText(
+        `P${index + 1}: ${fighter.stateNo} time=${fighter.stateTime} life=${fighter.life.toFixed(0)} power=${fighter.power.toFixed(0)} x=${fighter.x.toFixed(1)} y=${fighter.y.toFixed(1)} vx=${fighter.vx.toFixed(2)} vy=${fighter.vy.toFixed(2)}`,
+        16, 496 + index * 16,
+      );
+    });
+    ctx.restore();
+  }
+
+  private roundRect(x: number, y: number, width: number, height: number, radius: number): void {
+    const ctx = this.ctx;
+    const r = Math.min(radius, width / 2, height / 2);
+    ctx.beginPath();
+    ctx.moveTo(x + r, y);
+    ctx.arcTo(x + width, y, x + width, y + height, r);
+    ctx.arcTo(x + width, y + height, x, y + height, r);
+    ctx.arcTo(x, y + height, x, y, r);
+    ctx.arcTo(x, y, x + width, y, r);
+    ctx.closePath();
+  }
+}
+
+/** Exposed for fighter-preview widgets. */
+export function drawFighterPreview(
+  canvas: HTMLCanvasElement,
+  fighter: FighterRuntimeOptionsLike,
+  animationId: number,
+  frameIndex: number,
+): void {
+  const ctx = canvas.getContext('2d');
+  if (!ctx) return;
+  const anim = fighter.fighter.animations.find((a) => a.id === animationId) ?? fighter.fighter.animations[0];
+  if (!anim || anim.frames.length === 0) return;
+  const frame = anim.frames[Math.max(0, Math.min(anim.frames.length - 1, frameIndex))];
+  const sprite: FighterSprite | undefined = fighter.fighter.sprites[frame.sprite];
+  if (!sprite) return;
+  const image = getImage(sprite.src);
+  if (!image) return;
+  ctx.clearRect(0, 0, canvas.width, canvas.height);
+  const scale = Math.min(canvas.width / (sprite.w * 1.35), canvas.height / (sprite.h * 1.15)) * (fighter.fighter.scale || 1);
+  ctx.save();
+  ctx.translate(canvas.width / 2, canvas.height - 8);
+  ctx.scale(scale, scale);
+  ctx.globalAlpha = Math.max(0, Math.min(1, (frame.alpha ?? 255) / 255));
+  ctx.drawImage(image, -sprite.ax + frame.offsetX, -sprite.ay + frame.offsetY, sprite.w, sprite.h);
+  ctx.restore();
+}
+
+interface FighterRuntimeOptionsLike {
+  fighter: { animations: FighterAnimation[]; sprites: Record<string, FighterSprite>; scale: number };
+}

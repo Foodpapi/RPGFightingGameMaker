@@ -1,0 +1,753 @@
+/* =========================================================================
+   Fight engine. A fixed-tick 2D fighting game core: rounds, timer, camera,
+   input mapping, AI opponents, projectiles, hit resolution and knockouts.
+   Pure logic with no DOM, so it can run headless in tests.
+   ========================================================================= */
+
+import { Fighter, FightStage } from '../data/types';
+import { evalNumber, splitMugenList } from './expression';
+import { TriggerContext } from './expression';
+import { relativeDirection } from './mugen/cmd';
+import {
+  ExplodInstance, FighterRuntime, FightSound, FightWorld, InputSnapshot,
+  ProjectileInstance, ResolvedHitDef, SparkInstance, SparkKind,
+  boxesOverlap, resolveHitDef,
+} from './runtime';
+
+/* --------------------------------- input --------------------------------- */
+
+export interface FightInput {
+  up: boolean;
+  down: boolean;
+  left: boolean;
+  right: boolean;
+  buttons: string[];
+}
+
+export function neutralFightInput(): FightInput {
+  return { up: false, down: false, left: false, right: false, buttons: [] };
+}
+
+export interface FightSideConfig {
+  fighter: Fighter;
+  name?: string;
+  life?: number;
+  attackScale?: number;
+  defenceScale?: number;
+  ai?: boolean;
+  aiLevel?: number;
+  startPower?: number;
+}
+
+export interface FightEngineOptions {
+  stage: FightStage;
+  sides: [FightSideConfig, FightSideConfig];
+  /** Round wins needed to take the match. */
+  rounds?: number;
+  timerSeconds?: number;
+  difficulty?: 'easy' | 'normal' | 'hard';
+  autoStart?: boolean;
+}
+
+export interface FightResult {
+  /** 0 = left, 1 = right, -1 = draw. */
+  winner: 0 | 1 | -1;
+  reason: 'ko' | 'time' | 'double-ko';
+  rounds: [number, number];
+}
+
+interface AiState {
+  decisionTimer: number;
+  commandTimer: number;
+  command: string | null;
+  upTimer: number;
+  backTimer: number;
+  plan: FightInput;
+}
+
+interface SoundEvent {
+  name: FightSound;
+  at: number;
+}
+
+const BUTTON_ORDER = ['x', 'y', 'z', 'a', 'b', 'c'];
+
+export class FightEngine implements FightWorld {
+  stage: FightStage;
+  fighters: FighterRuntime[];
+  projectiles: ProjectileInstance[] = [];
+  explods: ExplodInstance[] = [];
+  sparks: SparkInstance[] = [];
+  cameraLeft = 0;
+  cameraCenter = 160;
+  zoom = 1;
+  gameTime = 0;
+  roundNo = 1;
+  timeRemaining = 99;
+  shake = 0;
+  shakeTime = 0;
+  /** 1 = intro, 2 = fight, 3 = round over, 4 = match over. */
+  roundState = 1;
+  result: FightResult | null = null;
+
+  private wins: [number, number] = [0, 0];
+  private winsNeeded: number;
+  private timerFrames: number;
+  private timerMaxFrames: number;
+  private introTimer = 110;
+  private roundOverTimer = 0;
+  roundWinner: 0 | 1 | -1 = -1;
+  private roundReason: FightResult['reason'] = 'ko';
+  private soundQueue: SoundEvent[] = [];
+  private aiStates: [AiState, AiState];
+  private previousButtons: [Set<string>, Set<string>] = [new Set(), new Set()];
+  private difficulty: 'easy' | 'normal' | 'hard';
+  private lastHitSide: number | null = null;
+  private slowMotion = 0;
+
+  constructor(options: FightEngineOptions) {
+    this.stage = options.stage;
+    this.zoom = options.stage.zoom || 1;
+    this.winsNeeded = Math.max(1, Math.round(options.rounds ?? 1));
+    this.difficulty = options.difficulty ?? 'normal';
+    const seconds = Math.max(10, Math.round(options.timerSeconds ?? 99));
+    this.timerMaxFrames = seconds * 60;
+    this.timerFrames = this.timerMaxFrames;
+    this.timeRemaining = seconds;
+
+    this.fighters = [];
+    const baseAiLevel = this.difficulty === 'easy' ? 0.32 : this.difficulty === 'hard' ? 0.82 : 0.55;
+    for (let i = 0; i < 2; i++) {
+      const side = options.sides[i];
+      const runtime = new FighterRuntime({
+        fighter: side.fighter,
+        side: i as 0 | 1,
+        world: this,
+        name: side.name,
+        life: side.life,
+        attackScale: side.attackScale,
+        defenceScale: side.defenceScale,
+        ai: side.ai ?? i === 1,
+        aiLevel: Math.min(1, Math.max(0, (side.aiLevel ?? 1) * baseAiLevel)),
+        startPower: side.startPower,
+      });
+      this.fighters.push(runtime);
+    }
+    this.aiStates = [
+      this.makeAiState(),
+      this.makeAiState(),
+    ];
+    this.startRound(true);
+    if (options.autoStart === false) this.roundState = 1;
+  }
+
+  get left(): FighterRuntime {
+    return this.fighters[0];
+  }
+
+  get right(): FighterRuntime {
+    return this.fighters[1];
+  }
+
+  opponentOf(fighter: FighterRuntime): FighterRuntime {
+    return fighter === this.fighters[0] ? this.fighters[1] : this.fighters[0];
+  }
+
+  /* -------------------------------- world API --------------------------- */
+
+  addSpark(x: number, y: number, kind: SparkKind, color = '#ffe8a3'): void {
+    const count = kind === 'ko' ? 3 : kind === 'special' ? 2 : 1;
+    for (let i = 0; i < count; i++) {
+      const maxLife = kind === 'ko' ? 46 : kind === 'special' ? 26 : 18;
+      this.sparks.push({
+        x: x + (Math.random() - 0.5) * 12,
+        y: y + (Math.random() - 0.5) * 12,
+        vx: (Math.random() - 0.5) * 2.4,
+        vy: -Math.random() * 1.5,
+        life: maxLife,
+        maxLife,
+        kind,
+        color,
+        size: kind === 'ko' ? 18 + Math.random() * 12 : kind === 'special' ? 12 : 7 + Math.random() * 4,
+      });
+    }
+    if (this.sparks.length > 80) this.sparks.splice(0, this.sparks.length - 80);
+  }
+
+  queueSound(name: FightSound): void {
+    this.soundQueue.push({ name, at: this.gameTime });
+    if (this.soundQueue.length > 20) this.soundQueue.shift();
+  }
+
+  drainSounds(): FightSound[] {
+    const out = this.soundQueue.map((s) => s.name);
+    this.soundQueue = [];
+    return out;
+  }
+
+  addShake(power: number, time: number): void {
+    this.shake = Math.max(this.shake, power * 0.05);
+    this.shakeTime = Math.max(this.shakeTime, time);
+  }
+
+  addProjectileFrom(owner: FighterRuntime, params: Map<string, string>, context: TriggerContext): void {
+    const get = (...keys: string[]): string | undefined => {
+      for (const key of keys) {
+        const value = params.get(key);
+        if (value !== undefined) return value;
+      }
+      return undefined;
+    };
+    const animNo = Math.round(evalNumber(get('projanim') ?? get('anim') ?? '1010', context, 1010));
+    const hitDef = resolveHitDef(params, owner.fighter, context);
+    const velocity = splitMugenList(get('velocity') ?? '4, 0').map((v) => evalNumber(v, context, 0));
+    const startX = evalNumber(get('pos.x') ?? get('startx') ?? '24', context, 24);
+    const startY = evalNumber(get('pos.y') ?? get('starty') ?? '-56', context, -56);
+    const scale = evalNumber(get('projscale') ?? get('scale') ?? '1', context, 1);
+    const life = evalNumber(get('removetime') ?? get('projremovetime') ?? '300', context, 300);
+    const gravity = evalNumber(get('projgravity') ?? get('gravity') ?? '0', context, 0);
+    this.projectiles.push({
+      owner,
+      x: owner.x + startX * owner.facing,
+      y: owner.y + startY,
+      vx: (velocity[0] ?? 4) * owner.facing,
+      vy: velocity[1] ?? 0,
+      facing: owner.facing,
+      animNo,
+      frameIndex: 0,
+      frameTime: 0,
+      animElapsed: 0,
+      hitDef,
+      life,
+      scale,
+      removeOnHit: true,
+      dead: false,
+      hitTargets: new Set(),
+      gravity,
+      followOwner: false,
+    });
+    owner.power = Math.min(owner.maxPower, owner.power + 2);
+    this.queueSound('fireball');
+  }
+
+  addExplodFrom(owner: FighterRuntime, params: Map<string, string>, context: TriggerContext, helper: boolean): void {
+    const get = (...keys: string[]): string | undefined => {
+      for (const key of keys) {
+        const value = params.get(key);
+        if (value !== undefined) return value;
+      }
+      return undefined;
+    };
+    const animNo = Math.round(evalNumber(get('anim') ?? get('projanim') ?? '0', context, 0));
+    const px = evalNumber(get('pos.x') ?? get('postype.x') ?? '0', context, 0);
+    const py = evalNumber(get('pos.y') ?? '0', context, 0);
+    const vx = evalNumber(get('vel.x') ?? get('velocity.x') ?? '0', context, 0);
+    const vy = evalNumber(get('vel.y') ?? get('velocity.y') ?? '0', context, 0);
+    const life = evalNumber(get('removetime') ?? get('time') ?? (helper ? '120' : '60'), context, helper ? 120 : 60);
+    const scale = evalNumber(get('scale') ?? '1', context, 1);
+    const opacity = evalNumber(get('trans') ? '1' : (get('opacity') ?? '1'), context, 1);
+    this.explods.push({
+      owner,
+      animNo,
+      x: owner.x + px * owner.facing,
+      y: owner.y + py,
+      vx: vx * owner.facing,
+      vy,
+      frameIndex: 0,
+      frameTime: 0,
+      life,
+      scale,
+      opacity: Math.max(0, Math.min(1, opacity)),
+      blend: (get('blend') as 'normal' | 'add' | 'sub') ?? 'add',
+      behind: evalNumber(get('behind') ?? '0', context, 0) !== 0,
+      dead: false,
+      facing: owner.facing,
+      gravity: evalNumber(get('gravity') ?? '0', context, 0),
+    });
+    this.queueSound(helper ? 'select' : 'hit');
+  }
+
+  /* -------------------------------- AI ---------------------------------- */
+
+  private makeAiState(): AiState {
+    return {
+      decisionTimer: 0,
+      commandTimer: 0,
+      command: null,
+      upTimer: 0,
+      backTimer: 0,
+      plan: neutralFightInput(),
+    };
+  }
+
+  private aiInput(index: 0 | 1): FightInput {
+    const f = this.fighters[index];
+    const opp = this.fighters[index === 0 ? 1 : 0];
+    const ai = this.aiStates[index];
+    const personality = f.fighter.ai;
+    const level = f.aiLevel;
+
+    if (ai.commandTimer > 0) {
+      ai.commandTimer--;
+      f.setAiCommand(ai.command);
+      if (ai.commandTimer === 0) {
+        ai.command = null;
+        f.setAiCommand(null);
+      }
+    } else {
+      f.setAiCommand(null);
+    }
+    if (!f.ctrl) {
+      f.setAiCommand(null);
+      ai.commandTimer = 0;
+      ai.command = null;
+      return neutralFightInput();
+    }
+
+    const distance = Math.abs(opp.x - f.x);
+    const towardRight = opp.x > f.x;
+    const moveToward = towardRight ? 'right' : 'left';
+    const moveAway = towardRight ? 'left' : 'right';
+
+    ai.decisionTimer--;
+    if (ai.decisionTimer <= 0) {
+      ai.decisionTimer = Math.max(3, Math.round(personality.reactionFrames * (0.7 + Math.random() * 0.6) * (1.2 - level * 0.4)));
+      const plan = neutralFightInput();
+      const underPressure = opp.isAttacking() && distance < 120;
+      const blockChance = personality.blockChance * (0.5 + level * 0.8);
+
+      if (underPressure && Math.random() < blockChance) {
+        ai.backTimer = 10 + Math.random() * 14;
+        plan[moveAway as 'left' | 'right'] = true;
+      } else if (distance > (personality.preferredRange + 34)) {
+        plan[moveToward as 'left' | 'right'] = true;
+        if (Math.random() < personality.jumpChance * 0.35 && distance > 150) ai.upTimer = 2;
+        if (Math.random() < 0.12) ai.decisionTimer = 6;
+      } else if (distance < personality.preferredRange - 26) {
+        plan[moveAway as 'left' | 'right'] = true;
+        if (Math.random() < personality.jumpChance * 0.2) ai.upTimer = 2;
+      } else if (Math.random() < 0.12 + personality.jumpChance * 0.15) {
+        ai.upTimer = 2;
+        if (Math.random() < 0.6) plan[moveToward as 'left' | 'right'] = true;
+      } else {
+        const attack = this.chooseAiAttack(f, distance);
+        if (attack) {
+          ai.command = attack;
+          ai.commandTimer = 2 + Math.floor(Math.random() * 2);
+          ai.decisionTimer = 8 + Math.floor(Math.random() * 8);
+          plan[moveToward as 'left' | 'right'] = Math.random() < personality.aggression * 0.5;
+        } else {
+          plan[moveToward as 'left' | 'right'] = true;
+        }
+      }
+      // Aggressive opponents press forward more often.
+      if (!plan.left && !plan.right && Math.random() < personality.aggression * 0.4) {
+        plan[moveToward as 'left' | 'right'] = true;
+      }
+      if (distance > 260 && Math.random() < 0.25 * personality.aggression) {
+        plan[moveToward as 'left' | 'right'] = true;
+      }
+      ai.plan = plan;
+    }
+
+    if (ai.backTimer > 0) ai.backTimer--;
+    const input = { ...ai.plan, buttons: [] as string[] };
+    if (ai.upTimer > 0) {
+      input.up = true;
+      ai.upTimer--;
+      ai.plan.up = false;
+    }
+    if (ai.backTimer > 0) {
+      input[towardRight ? 'left' : 'right'] = true;
+      input[towardRight ? 'right' : 'left'] = false;
+    }
+    // AI sometimes walks in even while attacking to stay in range.
+    if (distance > personality.preferredRange + 60 && !input.left && !input.right) {
+      input[towardRight ? 'right' : 'left'] = true;
+    }
+    return input;
+  }
+
+  private chooseAiAttack(f: FighterRuntime, distance: number): string | null {
+    const normals: string[] = [];
+    const specials: string[] = [];
+    const supers: string[] = [];
+    for (const command of f.commands) {
+      if (!command.alternatives.some((alt) => alt.length > 0)) continue;
+      const isMotion = command.alternatives.some((alt) => alt.length > 2);
+      if (isMotion) {
+        if (command.name.toLowerCase().includes('super') || command.time >= 20) supers.push(command.name);
+        else specials.push(command.name);
+      } else {
+        normals.push(command.name);
+      }
+    }
+    const pool = f.fighter.ai;
+    if (distance > 110 && specials.length > 0 && Math.random() < 0.3 + pool.aggression * 0.25) {
+      return specials[Math.floor(Math.random() * specials.length)];
+    }
+    if (f.power >= 500 && supers.length > 0 && Math.random() < 0.24 + pool.aggression * 0.2) {
+      return supers[Math.floor(Math.random() * supers.length)];
+    }
+    if (distance < 110 && specials.length > 0 && Math.random() < 0.18 + pool.comboChance * 0.15) {
+      return specials[Math.floor(Math.random() * specials.length)];
+    }
+    const choices = normals.length ? normals : specials.length ? specials : f.commands.map((c) => c.name);
+    if (choices.length === 0) return null;
+    return choices[Math.floor(Math.random() * choices.length)];
+  }
+
+  /* -------------------------------- round flow -------------------------- */
+
+  private centerX(): number {
+    return Math.max(160, this.stage.width / 2);
+  }
+
+  private startRound(first = false): void {
+    const center = this.centerX();
+    const gap = 70;
+    this.roundState = 1;
+    this.introTimer = first ? 120 : 95;
+    this.timerFrames = this.timerMaxFrames;
+    this.timeRemaining = Math.round(this.timerMaxFrames / 60);
+    this.slowMotion = 0;
+    this.roundWinner = -1;
+    this.fighters[0].resetForRound(center - gap, 1);
+    this.fighters[1].resetForRound(center + gap, -1);
+    this.fighters[0].life = this.fighters[0].maxLife;
+    this.fighters[1].life = this.fighters[1].maxLife;
+    this.fighters[0].facing = 1;
+    this.fighters[1].facing = -1;
+    this.previousButtons = [new Set(), new Set()];
+    this.aiStates = [this.makeAiState(), this.makeAiState()];
+    this.projectiles = [];
+    this.explods = [];
+    this.sparks = [];
+    this.updateCamera();
+  }
+
+  private endRound(winner: 0 | 1 | -1, reason: FightResult['reason']): void {
+    if (this.roundState !== 2) return;
+    this.roundWinner = winner;
+    this.roundReason = reason;
+    this.wins[0] += winner === 0 ? 1 : 0;
+    this.wins[1] += winner === 1 ? 1 : 0;
+    this.roundState = 3;
+    this.roundOverTimer = 150;
+    this.slowMotion = 40;
+    this.addShake(8, 24);
+    if (winner >= 0) {
+      const victor = this.fighters[winner];
+      if (victor.life > 0) victor.setState(150);
+    }
+    this.queueSound(winner >= 0 ? 'ko' : 'select');
+  }
+
+  private finishMatch(winner: 0 | 1 | -1): void {
+    this.roundState = 4;
+    this.result = { winner, reason: this.roundReason, rounds: [this.wins[0], this.wins[1]] };
+    if (winner >= 0) {
+      const victor = this.fighters[winner];
+      victor.setState(150);
+      victor.vx = 0;
+    }
+    this.queueSound(winner === 0 ? 'super' : 'ko');
+    this.addShake(10, 40);
+  }
+
+  /* -------------------------------- update ------------------------------ */
+
+  update(input0: FightInput, input1: FightInput | null): void {
+    this.gameTime++;
+    const inputs: [FightInput, FightInput] = [
+      input0,
+      input1 ?? this.aiInput(1),
+    ];
+    // Player 0 is never AI by default; if configured as AI, use the brain.
+    if (this.fighters[0].aiControlled) inputs[0] = this.aiInput(0);
+
+    if (this.shakeTime > 0) this.shakeTime--;
+    else this.shake = 0;
+
+    this.updateSparks();
+    this.updateExplods();
+    this.updateProjectiles();
+
+    if (this.roundState === 4) {
+      this.fighters[0].tick(this.snapshotFor(0, neutralFightInput()));
+      this.fighters[1].tick(this.snapshotFor(1, neutralFightInput()));
+      this.updateCamera();
+      return;
+    }
+
+    if (this.roundState === 1) {
+      this.introTimer--;
+      const neutral = neutralFightInput();
+      this.fighters[0].tick(this.snapshotFor(0, neutral));
+      this.fighters[1].tick(this.snapshotFor(1, neutral));
+      this.pushApart();
+      this.updateCamera();
+      if (this.introTimer <= 0) {
+        this.roundState = 2;
+        this.queueSound('select');
+      }
+      return;
+    }
+
+    if (this.roundState === 3) {
+      this.roundOverTimer--;
+      const slow = this.slowMotion > 0;
+      if (slow) this.slowMotion--;
+      if (!slow || this.gameTime % 2 === 0) {
+        const neutral = neutralFightInput();
+        this.fighters[0].tick(this.snapshotFor(0, neutral));
+        this.fighters[1].tick(this.snapshotFor(1, neutral));
+        this.updateCamera();
+      }
+      if (this.roundOverTimer <= 0) {
+        const winner = this.wins[0] > this.wins[1] ? 0 : this.wins[1] > this.wins[0] ? 1 : -1;
+        if (this.wins[0] >= this.winsNeeded) this.finishMatch(0);
+        else if (this.wins[1] >= this.winsNeeded) this.finishMatch(1);
+        else if (this.wins[0] + this.wins[1] >= this.winsNeeded * 2 - 1 && this.wins[0] === this.wins[1]) {
+          this.finishMatch(-1);
+        } else {
+          this.roundNo++;
+          this.startRound();
+          this.roundState = 1;
+        }
+      }
+      return;
+    }
+
+    // Fight in progress.
+    this.timerFrames--;
+    this.timeRemaining = Math.max(0, Math.ceil(this.timerFrames / 60));
+    this.fighters[0].tick(this.snapshotFor(0, inputs[0]));
+    this.fighters[1].tick(this.snapshotFor(1, inputs[1]));
+    this.pushApart();
+    this.resolveHits();
+    this.resolveProjectileHits();
+    this.updateCamera();
+
+    if (this.fighters[0].life <= 0 && this.fighters[1].life <= 0) {
+      this.endRound(-1, 'double-ko');
+    } else if (this.fighters[0].life <= 0) {
+      this.endRound(1, 'ko');
+    } else if (this.fighters[1].life <= 0) {
+      this.endRound(0, 'ko');
+    } else if (this.timerFrames <= 0) {
+      const leftPct = this.fighters[0].life / this.fighters[0].maxLife;
+      const rightPct = this.fighters[1].life / this.fighters[1].maxLife;
+      if (Math.abs(leftPct - rightPct) < 0.001) this.endRound(-1, 'time');
+      else this.endRound(leftPct > rightPct ? 0 : 1, 'time');
+    }
+  }
+
+  private snapshotFor(index: 0 | 1, input: FightInput): InputSnapshot {
+    const fighter = this.fighters[index];
+    const buttons = new Set(input.buttons.map((b) => b.toLowerCase()));
+    const prev = this.previousButtons[index];
+    const pressed = new Set<string>();
+    for (const button of buttons) if (!prev.has(button)) pressed.add(button);
+    this.previousButtons[index] = new Set(buttons);
+    const dir = relativeDirection(input.up, input.down, input.left, input.right, fighter.facing);
+    return { dir, pressed, held: buttons };
+  }
+
+  /* ------------------------------ collisions ---------------------------- */
+
+  private pushApart(): void {
+    const [a, b] = this.fighters;
+    if (!a.grounded || !b.grounded) return;
+    if (a.statetype === 'A' || b.statetype === 'A') return;
+    const dist = b.x - a.x;
+    const minDistance = 34;
+    if (Math.abs(dist) >= minDistance || dist === 0) return;
+    const overlap = minDistance - Math.abs(dist);
+    const dir = Math.sign(dist) || 1;
+    a.x -= (overlap / 2) * dir;
+    b.x += (overlap / 2) * dir;
+    const left = this.stage.leftBound;
+    const right = this.stage.rightBound;
+    a.x = Math.max(left, Math.min(right, a.x));
+    b.x = Math.max(left, Math.min(right, b.x));
+  }
+
+  private resolveHits(): void {
+    for (const attacker of this.fighters) {
+      const defender = this.opponentOf(attacker);
+      if (!attacker.hitDef || !attacker.canHit(defender)) continue;
+      const attackBoxes = attacker.attackBoxes();
+      if (attackBoxes.length === 0) continue;
+      const hurtBoxes = defender.hurtBoxes();
+      let hit = false;
+      for (const attack of attackBoxes) {
+        for (const hurt of hurtBoxes) {
+          if (boxesOverlap(attack, hurt)) {
+            hit = true;
+            break;
+          }
+        }
+        if (hit) break;
+      }
+      if (!hit) continue;
+      const hitDef = attacker.hitDef;
+      attacker.registerHit(defender);
+      this.lastHitSide = attacker.side;
+      defender.applyHit(attacker, hitDef);
+    }
+  }
+
+  private resolveProjectileHits(): void {
+    for (const projectile of this.projectiles) {
+      if (projectile.dead) continue;
+      const target = this.opponentOf(projectile.owner);
+      if (projectile.hitTargets.has(target)) continue;
+      const w = 26 * projectile.scale;
+      const h = 26 * projectile.scale;
+      const box = {
+        x1: projectile.x - w / 2,
+        y1: projectile.y - h / 2,
+        x2: projectile.x + w / 2,
+        y2: projectile.y + h / 2,
+      };
+      const hurt = target.hurtBoxes();
+      if (!hurt.some((b) => boxesOverlap(box, b))) continue;
+      projectile.hitTargets.add(target);
+      target.applyHit(projectile.owner, projectile.hitDef);
+      this.addSpark(projectile.x, projectile.y, 'special', '#ffd166');
+      if (projectile.removeOnHit) projectile.dead = true;
+    }
+  }
+
+  /* ------------------------------ projectiles --------------------------- */
+
+  private updateProjectiles(): void {
+    for (const projectile of this.projectiles) {
+      if (projectile.dead) continue;
+      projectile.x += projectile.vx;
+      projectile.y += projectile.vy;
+      projectile.vy += projectile.gravity;
+      projectile.life--;
+      if (projectile.life <= 0) {
+        projectile.dead = true;
+        continue;
+      }
+      const anim = projectile.owner.animationFor(projectile.animNo);
+      if (anim && anim.frames.length > 0) {
+        projectile.frameTime++;
+        const frame = anim.frames[Math.min(projectile.frameIndex, anim.frames.length - 1)];
+        const ticks = frame.ticks <= 0 ? 1 : frame.ticks;
+        if (projectile.frameTime >= ticks) {
+          projectile.frameTime = 0;
+          projectile.frameIndex++;
+          if (projectile.frameIndex >= anim.frames.length) {
+            projectile.frameIndex = anim.loopStart >= 0 ? anim.loopStart : anim.frames.length - 1;
+          }
+        }
+        projectile.animElapsed++;
+      }
+      if (projectile.x < this.stage.leftBound - 120 || projectile.x > this.stage.rightBound + 120) {
+        projectile.dead = true;
+      }
+    }
+    this.projectiles = this.projectiles.filter((p) => !p.dead);
+  }
+
+  private updateExplods(): void {
+    for (const explod of this.explods) {
+      if (explod.dead) continue;
+      explod.x += explod.vx;
+      explod.y += explod.vy;
+      explod.vy += explod.gravity;
+      explod.life--;
+      if (explod.life <= 0) {
+        explod.dead = true;
+        continue;
+      }
+      const anim = explod.owner.animationFor(explod.animNo);
+      if (!anim || anim.frames.length === 0) continue;
+      explod.frameTime++;
+      const frame = anim.frames[Math.min(explod.frameIndex, anim.frames.length - 1)];
+      const ticks = frame.ticks <= 0 ? 1 : frame.ticks;
+      if (explod.frameTime >= ticks) {
+        explod.frameTime = 0;
+        explod.frameIndex++;
+        if (explod.frameIndex >= anim.frames.length) {
+          if (anim.loopStart >= 0) explod.frameIndex = anim.loopStart;
+          else {
+            explod.frameIndex = anim.frames.length - 1;
+            explod.dead = explod.life <= 0;
+          }
+        }
+      }
+    }
+    this.explods = this.explods.filter((e) => !e.dead);
+  }
+
+  private updateSparks(): void {
+    for (const spark of this.sparks) {
+      spark.life--;
+      spark.x += spark.vx;
+      spark.y += spark.vy;
+      spark.vy += 0.08;
+      spark.vx *= 0.97;
+    }
+    this.sparks = this.sparks.filter((s) => s.life > 0);
+  }
+
+  /* -------------------------------- camera ------------------------------ */
+
+  private updateCamera(): void {
+    const mid = (this.fighters[0].x + this.fighters[1].x) / 2;
+    const viewWidth = 320;
+    const maxLeft = Math.max(0, this.stage.width - viewWidth);
+    let left = mid - viewWidth / 2;
+    left = Math.max(0, Math.min(maxLeft, left));
+    // Bias the camera so both fighters stay comfortably framed.
+    const gap = Math.abs(this.fighters[0].x - this.fighters[1].x);
+    if (gap > 240) {
+      left = Math.max(0, Math.min(maxLeft, left + (this.fighters[0].x < this.fighters[1].x ? -20 : 20)));
+    }
+    this.cameraLeft = left;
+    this.cameraCenter = left + viewWidth / 2;
+  }
+
+  /* -------------------------------- helpers ----------------------------- */
+
+  get introMessage(): string {
+    if (this.roundState !== 1) return '';
+    if (this.introTimer > 55) return this.roundNo <= this.winsNeeded ? `ROUND ${this.roundNo}` : `FINAL ROUND`;
+    return 'FIGHT!';
+  }
+
+  get roundMessage(): string {
+    if (this.roundState === 3) {
+      if (this.roundWinner < 0) return 'DRAW';
+      return this.roundWinner === 0 ? 'PLAYER WINS' : 'OPPONENT WINS';
+    }
+    if (this.roundState === 4 && this.result) {
+      if (this.result.winner < 0) return 'DRAW';
+      return this.result.winner === 0 ? 'VICTORY' : 'DEFEAT';
+    }
+    return '';
+  }
+
+  get winsRecord(): [number, number] {
+    return [this.wins[0], this.wins[1]];
+  }
+
+  get roundsNeeded(): number {
+    return this.winsNeeded;
+  }
+
+  get isComplete(): boolean {
+    return this.result !== null;
+  }
+
+  dispose(): void {
+    this.projectiles = [];
+    this.explods = [];
+    this.sparks = [];
+  }
+}

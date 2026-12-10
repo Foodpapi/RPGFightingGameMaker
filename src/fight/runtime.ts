@@ -1,0 +1,1311 @@
+/* =========================================================================
+   Fighter runtime. Turns a Fighter definition (native or imported MUGEN)
+   into a live, state-driven combatant: animations, CNS controllers, MUGEN
+   trigger expressions, physics, guarding, hit reactions and combos.
+   ========================================================================= */
+
+import {
+  AnimFrame, Box, Fighter, FighterAnimation, FighterState, StateController,
+} from '../data/types';
+import { evalNumber, evalTrigger, splitMugenList, toNumber, truthy, TriggerContext, TriggerValue } from './expression';
+import { CommandMatcher, InputSnapshot, ParsedCommand, relativeDirection } from './mugen/cmd';
+
+/* ------------------------------- world types ---------------------------- */
+
+export interface FightWorld {
+  stage: import('../data/types').FightStage;
+  fighters: FighterRuntime[];
+  projectiles: ProjectileInstance[];
+  explods: ExplodInstance[];
+  sparks: SparkInstance[];
+  cameraLeft: number;
+  cameraCenter: number;
+  zoom: number;
+  gameTime: number;
+  roundNo: number;
+  timeRemaining: number;
+  shake: number;
+  roundState: number;
+  opponentOf(fighter: FighterRuntime): FighterRuntime;
+  addSpark(x: number, y: number, kind: SparkKind, color?: string): void;
+  queueSound(name: FightSound): void;
+  addShake(power: number, time: number): void;
+  addProjectileFrom(owner: FighterRuntime, params: Map<string, string>, context: TriggerContext): void;
+  addExplodFrom(owner: FighterRuntime, params: Map<string, string>, context: TriggerContext, helper: boolean): void;
+}
+
+export type SparkKind = 'hit' | 'block' | 'ko' | 'special' | 'dust' | 'charge';
+export type FightSound = 'hit' | 'block' | 'ko' | 'whoosh' | 'fireball' | 'super' | 'select';
+
+export interface SparkInstance {
+  x: number;
+  y: number;
+  vx: number;
+  vy: number;
+  life: number;
+  maxLife: number;
+  kind: SparkKind;
+  color: string;
+  size: number;
+}
+
+export interface ProjectileInstance {
+  owner: FighterRuntime;
+  x: number;
+  y: number;
+  vx: number;
+  vy: number;
+  facing: 1 | -1;
+  animNo: number;
+  frameIndex: number;
+  frameTime: number;
+  animElapsed: number;
+  hitDef: ResolvedHitDef;
+  life: number;
+  scale: number;
+  removeOnHit: boolean;
+  dead: boolean;
+  hitTargets: Set<FighterRuntime>;
+  gravity: number;
+  /** position offset relative to owner, used while projpos is set */
+  followOwner: boolean;
+}
+
+export interface ExplodInstance {
+  owner: FighterRuntime;
+  animNo: number;
+  x: number;
+  y: number;
+  vx: number;
+  vy: number;
+  frameIndex: number;
+  frameTime: number;
+  life: number;
+  scale: number;
+  opacity: number;
+  blend: 'normal' | 'add' | 'sub';
+  behind: boolean;
+  dead: boolean;
+  facing: 1 | -1;
+  gravity: number;
+}
+
+/* ------------------------------- hit defs -------------------------------- */
+
+export interface ResolvedHitDef {
+  attr: string;
+  guardFlags: string;
+  damage: number;
+  guardDamage: number;
+  pauseAttacker: number;
+  pauseDefender: number;
+  groundType: string;
+  groundHittime: number;
+  airHittime: number;
+  groundVelocity: [number, number];
+  airVelocity: [number, number];
+  guardVelocity: [number, number];
+  yaccel: number;
+  fall: boolean;
+  fallRecover: boolean;
+  fallRecoverTime: number;
+  getPower: [number, number];
+  givePower: [number, number];
+  hitSound: number;
+  guardSound: number;
+  sparkNo: number;
+  airGuard: boolean;
+}
+
+/* --------------------------------- input --------------------------------- */
+
+export function emptyInput(): InputSnapshot {
+  return { dir: 'N', pressed: new Set(), held: new Set() };
+}
+
+/* --------------------------- default fallback states --------------------- */
+
+const ENGINE_STATES: Record<number, Omit<FighterState, 'id'>> = {
+  0: { name: 'Stand', type: 'S', moveType: 'I', physics: 'S', anim: 0, ctrl: true, controllers: [] },
+  10: { name: 'Crouch', type: 'C', moveType: 'I', physics: 'S', anim: 10, ctrl: true, controllers: [] },
+  20: { name: 'Walk', type: 'S', moveType: 'I', physics: 'S', anim: 20, ctrl: true, controllers: [] },
+  21: { name: 'Walk Back', type: 'S', moveType: 'I', physics: 'S', anim: 21, ctrl: true, controllers: [] },
+  40: { name: 'Jump Start', type: 'A', moveType: 'I', physics: 'A', anim: 40, ctrl: false, controllers: [] },
+  41: { name: 'Air', type: 'A', moveType: 'I', physics: 'A', anim: 41, ctrl: false, controllers: [] },
+  50: { name: 'Land', type: 'S', moveType: 'I', physics: 'S', anim: 50, ctrl: false, controllers: [] },
+  120: { name: 'Guard', type: 'S', moveType: 'I', physics: 'S', anim: 120, ctrl: false, controllers: [] },
+  130: { name: 'Low Guard', type: 'C', moveType: 'I', physics: 'S', anim: 130, ctrl: false, controllers: [] },
+  140: { name: 'Air Guard', type: 'A', moveType: 'I', physics: 'A', anim: 140, ctrl: false, controllers: [] },
+  5000: { name: 'Hit', type: 'S', moveType: 'H', physics: 'S', anim: 5000, ctrl: false, controllers: [] },
+  5001: { name: 'Hit Crouch', type: 'C', moveType: 'H', physics: 'S', anim: 5000, ctrl: false, controllers: [] },
+  5010: { name: 'Air Hit', type: 'A', moveType: 'H', physics: 'A', anim: 5010, ctrl: false, controllers: [] },
+  5020: { name: 'Air Fall', type: 'A', moveType: 'H', physics: 'A', anim: 5010, ctrl: false, controllers: [] },
+  5100: { name: 'Knockdown', type: 'L', moveType: 'H', physics: 'N', anim: 5100, ctrl: false, controllers: [] },
+  5110: { name: 'Down', type: 'L', moveType: 'H', physics: 'N', anim: 5100, ctrl: false, controllers: [] },
+  5120: { name: 'Get Up', type: 'L', moveType: 'I', physics: 'N', anim: 5120, ctrl: false, controllers: [] },
+  150: { name: 'Victory', type: 'S', moveType: 'I', physics: 'S', anim: 150, ctrl: false, controllers: [] },
+  '-1': { name: 'Commands', type: 'S', moveType: 'I', physics: 'N', anim: 0, ctrl: false, controllers: [] },
+  '-2': { name: 'Commands', type: 'S', moveType: 'I', physics: 'N', anim: 0, ctrl: false, controllers: [] },
+  '-3': { name: 'Commands', type: 'S', moveType: 'I', physics: 'N', anim: 0, ctrl: false, controllers: [] },
+};
+
+/* ------------------------------- options -------------------------------- */
+
+export interface FighterRuntimeOptions {
+  fighter: Fighter;
+  side: 0 | 1;
+  world: FightWorld;
+  name?: string;
+  life?: number;
+  attackScale?: number;
+  defenceScale?: number;
+  ai?: boolean;
+  aiLevel?: number;
+  startPower?: number;
+}
+
+/* ------------------------------- helpers -------------------------------- */
+
+const BUTTONS = ['x', 'y', 'z', 'a', 'b', 'c'];
+
+function parseNumberList(source: string, context: TriggerContext, fallback: number[]): number[] {
+  const parts = splitMugenList(source);
+  const out = parts.map((part) => evalNumber(part, context, 0));
+  return out.length ? out : fallback;
+}
+
+function pairOf(values: number[], a: number, b = 0): [number, number] {
+  return [values[0] ?? a, values[1] ?? b];
+}
+
+function controllerParams(controller: StateController): Map<string, string> {
+  const map = new Map<string, string>();
+  for (const p of controller.params) {
+    map.set(p.key.toLowerCase().replace(/_/g, '.'), p.value);
+  }
+  return map;
+}
+
+export function boxesOverlap(a: Box, b: Box): boolean {
+  return a.x1 < b.x2 && a.x2 > b.x1 && a.y1 < b.y2 && a.y2 > b.y1;
+}
+
+/* ------------------------- controller param helpers ---------------------- */
+
+export function resolveHitDef(params: Map<string, string>, fighter: Fighter, context: TriggerContext): ResolvedHitDef {
+  const get = (...keys: string[]): string | undefined => {
+    for (const key of keys) {
+      const value = params.get(key);
+      if (value !== undefined) return value;
+    }
+    return undefined;
+  };
+  const damage = get('damage') ?? '20';
+  const pause = get('pausetime') ?? '2, 2';
+  const damageValues = splitMugenList(damage).map((v) => evalNumber(v, context, 0));
+  const pauseValues = splitMugenList(pause).map((v) => evalNumber(v, context, 0));
+  const groundVel = parseNumberList(get('ground.velocity') ?? '0, 0', context, [0, 0]);
+  const airVel = parseNumberList(get('air.velocity') ?? '0, 0', context, [0, 0]);
+  const guardVel = parseNumberList(get('guard.velocity') ?? '-2, 0', context, [-2, 0]);
+  const getPower = parseNumberList(get('getpower') ?? '0, 0', context, [0, 0]);
+  const givePower = parseNumberList(get('givepower') ?? '0, 0', context, [0, 0]);
+  const groundType = (get('ground.type') ?? 'High').toUpperCase();
+  const attr = (get('attr') ?? 'S, NA').toUpperCase();
+  const guardFlags = (get('guardflag') ?? 'MA').toUpperCase();
+  const fall = evalNumber(get('fall') ?? '0', context, 0) !== 0;
+  return {
+    attr,
+    guardFlags,
+    damage: damageValues[0] ?? 20,
+    guardDamage: damageValues[1] ?? 0,
+    pauseAttacker: pauseValues[0] ?? 2,
+    pauseDefender: pauseValues[1] ?? 2,
+    groundType,
+    groundHittime: evalNumber(get('ground.hittime') ?? '12', context, 12),
+    airHittime: evalNumber(get('air.hittime') ?? get('ground.hittime') ?? '12', context, 12),
+    groundVelocity: pairOf(groundVel, 0),
+    airVelocity: pairOf(airVel, 0),
+    guardVelocity: pairOf(guardVel, -2),
+    yaccel: evalNumber(get('yaccel') ?? String(fighter.stats.yaccel), context, fighter.stats.yaccel),
+    fall,
+    fallRecover: evalNumber(get('fall.recover') ?? '1', context, 1) !== 0,
+    fallRecoverTime: evalNumber(get('fall.recovertime') ?? '60', context, 60),
+    getPower: pairOf(getPower, 0),
+    givePower: pairOf(givePower, 0),
+    hitSound: evalNumber(get('hitsound') ?? '0', context, 0),
+    guardSound: evalNumber(get('guardsound') ?? '0', context, 0),
+    sparkNo: evalNumber(get('sparkno') ?? '0', context, 0),
+    airGuard: guardFlags.includes('A'),
+  };
+}
+
+/* ------------------------------ the runtime ------------------------------ */
+
+export class FighterRuntime {
+  world: FightWorld;
+  fighter: Fighter;
+  side: 0 | 1;
+  name: string;
+  private stateMap = new Map<number, FighterState>();
+  private animMap = new Map<number, FighterAnimation>();
+  readonly commands: ParsedCommand[];
+  matcher = new CommandMatcher();
+
+  x = 0;
+  y = 0;
+  vx = 0;
+  vy = 0;
+  facing: 1 | -1;
+  life = 1000;
+  maxLife = 1000;
+  power = 0;
+  maxPower = 1000;
+
+  stateNo = 0;
+  stateTime = -1;
+  statetype: 'S' | 'C' | 'A' | 'L' = 'S';
+  movetype: 'I' | 'A' | 'H' = 'I';
+  physics: 'S' | 'C' | 'A' | 'N' = 'S';
+  ctrl = true;
+
+  animNo = 0;
+  frameIndex = 0;
+  frameTime = 0;
+  animElapsed = 0;
+  animTime = 0;
+  animEnded = false;
+  private animTotal = 0;
+  private animStarts: number[] = [];
+
+  hitDef: ResolvedHitDef | null = null;
+  private hitDefHits = new Set<FighterRuntime>();
+  private lastHitDefTime = -999;
+  private stateSerial = 0;
+
+  hitStun = 0;
+  falling = false;
+  downTimer = 0;
+  hitstop = 0;
+  invisible = false;
+  aiControlled: boolean;
+  aiLevel = 0.5;
+  aiCommand: string | null = null;
+
+  input: InputSnapshot = emptyInput();
+  private prevDirUp = false;
+
+  vars: Record<number, number> = {};
+  fvars: Record<number, number> = {};
+  lastHitVars: Record<string, number> = {};
+  private lastHitBy: FighterRuntime | null = null;
+
+  hitCount = 0;
+  moveHit = false;
+  moveContact = false;
+  comboReceived = 0;
+  comboTimer = 0;
+
+  attackScale: number;
+  defenceScale: number;
+  private automoveState = false;
+  private stateAnimNo = 0;
+  lastStateNo = 0;
+  private pendingControllerState = 0;
+
+  constructor(options: FighterRuntimeOptions) {
+    this.world = options.world;
+    this.fighter = options.fighter;
+    this.side = options.side;
+    this.name = options.name ?? (options.fighter.displayName || options.fighter.name);
+    this.facing = options.side === 0 ? 1 : -1;
+    this.aiControlled = options.ai ?? false;
+    this.aiLevel = options.aiLevel ?? 0.5;
+    this.attackScale = options.attackScale ?? 1;
+    this.defenceScale = options.defenceScale ?? 1;
+    this.commands = fighterCommandsToParsed(options.fighter.commands);
+    for (const state of options.fighter.states) {
+      if (!this.stateMap.has(state.id)) this.stateMap.set(state.id, state);
+    }
+    for (const anim of options.fighter.animations) {
+      if (!this.animMap.has(anim.id)) this.animMap.set(anim.id, anim);
+    }
+    this.maxLife = Math.max(1, Math.round(options.life ?? options.fighter.stats.life));
+    this.life = this.maxLife;
+    this.power = Math.max(0, Math.min(1000, options.startPower ?? 0));
+    this.setState(0, true);
+    this.stateTime = -1;
+  }
+
+  /* ------------------------------ lifecycle ----------------------------- */
+
+  resetForRound(x: number, facing: 1 | -1, life?: number): void {
+    this.x = x;
+    this.y = 0;
+    this.vx = 0;
+    this.vy = 0;
+    this.facing = facing;
+    this.life = Math.max(1, Math.round(life ?? this.maxLife));
+    this.maxLife = Math.max(this.maxLife, this.life);
+    this.power = 0;
+    this.hitDef = null;
+    this.hitDefHits.clear();
+    this.hitstunReset();
+    this.matcher.clear();
+    this.aiCommand = null;
+    this.invisible = false;
+    this.falling = false;
+    this.downTimer = 0;
+    this.setState(0, true);
+    this.stateTime = -1;
+  }
+
+  private hitstunReset(): void {
+    this.hitStun = 0;
+    this.hitstop = 0;
+    this.comboReceived = 0;
+    this.comboTimer = 0;
+    this.lastHitBy = null;
+    this.vars = {};
+    this.moveHit = false;
+    this.moveContact = false;
+  }
+
+  get grounded(): boolean {
+    return this.y >= 0 && this.vy >= 0;
+  }
+
+  get currentState(): FighterState {
+    return this.resolveState(this.stateNo);
+  }
+
+  resolveState(id: number): FighterState {
+    const existing = this.stateMap.get(id);
+    if (existing) return existing;
+    const template = ENGINE_STATES[id] ?? ENGINE_STATES[0];
+    const state: FighterState = { id, ...template };
+    this.stateMap.set(id, state);
+    return state;
+  }
+
+  currentAnimation(): FighterAnimation | undefined {
+    return this.animMap.get(this.animNo);
+  }
+
+  animationFor(id: number): FighterAnimation | undefined {
+    return this.animMap.get(id);
+  }
+
+  currentFrame(): AnimFrame | undefined {
+    const anim = this.animMap.get(this.animNo);
+    if (!anim || anim.frames.length === 0) return undefined;
+    return anim.frames[Math.max(0, Math.min(anim.frames.length - 1, this.frameIndex))];
+  }
+
+  /* ------------------------------ state/anim ---------------------------- */
+
+  setState(id: number, byEngine = false, keepVelocity = false): void {
+    const state = this.resolveState(id);
+    this.lastStateNo = this.stateNo;
+    this.stateNo = id;
+    this.stateTime = -1;
+    this.stateSerial++;
+    this.statetype = state.type;
+    this.movetype = state.moveType;
+    this.physics = state.physics;
+    this.ctrl = state.ctrl;
+    this.hitDef = null;
+    this.hitDefHits.clear();
+    this.lastHitDefTime = -999;
+    this.automoveState = byEngine && (id === 40 || id === 41 || id === 50);
+    if (!keepVelocity) {
+      this.vx = 0;
+      this.vy = 0;
+    }
+    if (state.velset) {
+      this.vx = state.velset.x;
+      this.vy = state.velset.y;
+    }
+    if (state.faceP2) {
+      const opp = this.world.opponentOf(this);
+      this.facing = opp.x >= this.x ? 1 : -1;
+    }
+    if (id >= 5000 && id < 5100) {
+      // preserve upward launch velocity when entering hit states
+    } else if (id >= 5100 && id <= 5120) {
+      this.vx = 0;
+      this.vy = 0;
+    }
+    this.startAnim(state.anim);
+  }
+
+  startAnim(id: number): void {
+    let anim = this.animMap.get(id);
+    if (!anim || anim.frames.length === 0) {
+      anim = this.animMap.get(0);
+    }
+    if (!anim || anim.frames.length === 0) {
+      anim = this.animMap.values().next().value;
+    }
+    this.animNo = anim?.id ?? id;
+    this.stateAnimNo = id;
+    this.frameIndex = 0;
+    this.frameTime = 0;
+    this.animElapsed = 0;
+    this.animEnded = false;
+    this.animTotal = 0;
+    this.animStarts = [];
+    if (anim && anim.frames.length > 0) {
+      for (const frame of anim.frames) {
+        this.animStarts.push(this.animTotal);
+        this.animTotal += frame.ticks > 0 ? frame.ticks : frame.ticks === -1 ? 1 : 0;
+      }
+      if (this.animTotal <= 0) this.animTotal = 1;
+      this.animTime = this.animTotal;
+    } else {
+      this.animTime = 0;
+      this.animEnded = true;
+    }
+  }
+
+  updateAnimation(): void {
+    const anim = this.animMap.get(this.animNo);
+    if (!anim || anim.frames.length === 0) {
+      this.animEnded = true;
+      this.animTime = 0;
+      return;
+    }
+    if (this.animEnded) {
+      this.animTime = 0;
+      return;
+    }
+    const frame = anim.frames[Math.min(this.frameIndex, anim.frames.length - 1)];
+    const ticks = frame.ticks <= 0 ? 1 : frame.ticks;
+    this.frameTime++;
+    this.animElapsed++;
+    if (this.frameTime >= ticks && frame.ticks !== -1) {
+      this.frameTime = 0;
+      this.frameIndex++;
+      if (this.frameIndex >= anim.frames.length) {
+        if (anim.loopStart >= 0 && anim.loopStart < anim.frames.length) {
+          this.frameIndex = anim.loopStart;
+          this.animElapsed = this.animStarts[anim.loopStart] ?? 0;
+        } else {
+          this.frameIndex = anim.frames.length - 1;
+          this.animEnded = true;
+          this.animElapsed = this.animTotal;
+        }
+      }
+    } else if (this.frameIndex >= anim.frames.length - 1 && frame.ticks === -1) {
+      this.animEnded = true;
+    }
+    if (this.animEnded) this.animTime = 0;
+    else this.animTime = Math.max(0, this.animTotal - this.animElapsed);
+  }
+
+  animelemTime(elem: number): number {
+    const start = this.animStarts[Math.max(0, elem - 1)] ?? 0;
+    return this.animElapsed - start;
+  }
+
+  /* ------------------------------ trigger context ----------------------- */
+
+  createTriggerContext(): TriggerContext {
+    const constants: Record<string, number> = {
+      pi: Math.PI,
+      'data.life': this.fighter.stats.life,
+      'data.attack': this.fighter.stats.attack,
+      'data.defence': this.fighter.stats.defence,
+      'data.walk.fwd': this.fighter.stats.walkFwd,
+      'data.walk.back': this.fighter.stats.walkBack,
+      'data.jump.neutral': this.fighter.stats.jumpNeutral,
+      'data.jump.back': this.fighter.stats.jumpBack,
+      'data.jump.fwd': this.fighter.stats.jumpFwd,
+      'data.yaccel': this.fighter.stats.yaccel,
+      'data.airjuggle': this.fighter.stats.airjuggle,
+      'data.run.fwd': this.fighter.stats.runFwd,
+      'data.liedown.time': this.fighter.stats.lieDownTime,
+      ...this.fighter.constants,
+    };
+    const context: TriggerContext = {
+      constants,
+      call: (name, args) => this.callTrigger(name.toLowerCase(), args as TriggerValue[]),
+    };
+    return context;
+  }
+
+  private callTrigger(name: string, args: TriggerValue[]): TriggerValue | undefined {
+    const opp = this.world.opponentOf(this);
+    const num = (index: number, fallback = 0) => (args[index] === undefined ? fallback : toNumber(args[index]));
+    const axis = (index = 0) => String(args[index] ?? '').toLowerCase();
+    switch (name) {
+      case 'time':
+      case 'statetime':
+        return this.stateTime;
+      case 'stateno':
+        return this.stateNo;
+      case 'prevstateno':
+        return this.lastStateNo;
+      case 'anim':
+        return Number(this.stateAnimNo);
+      case 'animelem':
+        return this.frameIndex + 1;
+      case 'animelemtime':
+        return this.animelemTime(num(0, 1));
+      case 'animtime':
+        return this.animTime;
+      case 'animend':
+        return this.animEnded ? 1 : 0;
+      case 'statetype':
+        return this.statetype;
+      case 'movetype':
+        return this.movetype;
+      case 'physics':
+        return this.physics;
+      case 'ctrl':
+        return this.ctrl ? 1 : 0;
+      case 'life':
+        return this.life;
+      case 'power':
+        return this.power;
+      case 'facing':
+        return this.facing === 1 ? 1 : -1;
+      case 'pos':
+        return axis() === 'x' ? this.x : this.y;
+      case 'vel':
+        return axis() === 'x' ? this.vx : this.vy;
+      case 'gametime':
+        return this.world.gameTime;
+      case 'roundno':
+        return this.world.roundNo;
+      case 'roundstate':
+        return this.world.roundState;
+      case 'matchover':
+        return this.world.roundState >= 4 ? 1 : 0;
+      case 'hitcount':
+        return this.hitCount;
+      case 'uniqhitcount':
+        return this.hitCount;
+      case 'movehit':
+        return this.moveHit ? 1 : 0;
+      case 'movecontact':
+        return this.moveContact ? 1 : 0;
+      case 'moveguarded':
+        return 0;
+      case 'movehitreset':
+        this.moveHit = false;
+        return 1;
+      case 'command':
+        if (args.length === 0) return 0;
+        return this.matcher.isCommandActive(String(args[0]), this.commands, this.aiCommand) ? 1 : 0;
+      case 'ai':
+        return this.aiControlled ? 1 : 0;
+      case 'ailevel':
+        return this.aiControlled ? Math.max(1, Math.round(this.aiLevel * 5)) : 0;
+      case 'p2life':
+        return opp.life;
+      case 'p2stateno':
+        return opp.stateNo;
+      case 'p2statetype':
+        return opp.statetype;
+      case 'p2movetype':
+        return opp.movetype;
+      case 'p2facing':
+        return opp.facing;
+      case 'p2power':
+        return opp.power;
+      case 'p2dist':
+        if (axis() === 'x') return (opp.x - this.x) * this.facing;
+        return opp.y - this.y;
+      case 'p2bodydist': {
+        const dx = Math.abs(opp.x - this.x) - 24;
+        const dy = Math.abs(opp.y - this.y);
+        return axis() === 'x' ? Math.max(0, dx) : dy;
+      }
+      case 'frontedgebodydist': {
+        const bound = this.facing === 1 ? this.world.stage.rightBound : this.world.stage.leftBound;
+        return Math.max(0, (bound - this.x) * this.facing);
+      }
+      case 'backedgebodydist': {
+        const bound = this.facing === 1 ? this.world.stage.leftBound : this.world.stage.rightBound;
+        return Math.max(0, (this.x - bound) * this.facing);
+      }
+      case 'p2frontedgebodydist': {
+        const bound = opp.facing === 1 ? this.world.stage.rightBound : this.world.stage.leftBound;
+        return Math.max(0, (bound - opp.x) * opp.facing);
+      }
+      case 'p2backedgebodydist': {
+        const bound = opp.facing === 1 ? this.world.stage.leftBound : this.world.stage.rightBound;
+        return Math.max(0, (opp.x - bound) * opp.facing);
+      }
+      case 'screenpos':
+        return axis() === 'x' ? this.x - this.world.cameraLeft : this.y;
+      case 'animelemno':
+        return this.frameIndex + 1;
+      case 'inguarddist':
+        return Math.abs(opp.x - this.x) < 90 && opp.hitDef ? 1 : 0;
+      case 'p2bodydistx':
+        return this.callTrigger('p2bodydist', ['x']) as number;
+      case 'p2distx':
+        return (opp.x - this.x) * this.facing;
+      case 'numenemy':
+        return 1;
+      case 'numpartner':
+        return 0;
+      case 'numproj':
+        return this.world.projectiles.filter((p) => p.owner === this).length;
+      case 'numexplod':
+        return this.world.explods.filter((p) => p.owner === this).length;
+      case 'gethitvar':
+        return this.lastHitVars[String(args[0] ?? '').toLowerCase()] ?? 0;
+      case 'var':
+        return this.vars[num(0)] ?? 0;
+      case 'fvar':
+        return this.fvars[num(0)] ?? 0;
+      case 'hitpausetime':
+        return this.hitstop;
+      case 'loseko':
+      case 'win':
+      case 'lose':
+        return 0;
+      case 'random':
+        return Math.floor(Math.random() * 1000);
+      case 'const':
+        return this.fighter.constants[String(args[0] ?? '').toLowerCase()] ?? this.fighter.constants[String(args[0] ?? '')] ?? 0;
+      case 'ifelse':
+        return truthy(args[0] ?? 0) ? (args[1] ?? 0) : (args[2] ?? 0);
+      case 'cond':
+        return truthy(args[0] ?? 0) ? (args[1] ?? 0) : (args[2] ?? 0);
+      case 'abs':
+        return Math.abs(num(0));
+      case 'ceil':
+        return Math.ceil(num(0));
+      case 'floor':
+        return Math.floor(num(0));
+      case 'sin':
+        return Math.sin((num(0) * Math.PI) / 180);
+      case 'cos':
+        return Math.cos((num(0) * Math.PI) / 180);
+      case 'tan':
+        return Math.tan((num(0) * Math.PI) / 180);
+      case 'sqrt':
+        return Math.sqrt(Math.max(0, num(0)));
+      case 'exp':
+        return Math.exp(num(0));
+      case 'ln':
+        return Math.log(Math.max(1e-9, num(0)));
+      case 'log':
+        return Math.log(Math.max(1e-9, num(0)));
+      case 'min':
+        return Math.min(num(0), num(1));
+      case 'max':
+        return Math.max(num(0), num(1));
+      case 'mod':
+        return num(1) === 0 ? 0 : num(0) % num(1);
+      case 'numhelper':
+      case 'helper':
+        return 0;
+      case 'rootdist':
+        return 0;
+      case 'ishelper':
+        return 0;
+      case 'hitdefattr': {
+        if (args.length === 0) return 0;
+        const target = String(args[0]).toUpperCase().replace(/\s+/g, '');
+        const active = this.hitDef?.attr.toUpperCase().replace(/\s+/g, '') ?? '';
+        return active.includes(target.split(',')[0] ?? '') ? 1 : 0;
+      }
+      default:
+        return undefined;
+    }
+  }
+
+  /* ------------------------------ controllers --------------------------- */
+
+  private triggersPass(controller: StateController, context: TriggerContext): boolean {
+    for (const trigger of controller.triggerAll) {
+      if (!truthy(evalTrigger(trigger, context))) return false;
+    }
+    if (controller.triggers.length === 0) return true;
+    for (const trigger of controller.triggers) {
+      if (truthy(evalTrigger(trigger, context))) return true;
+    }
+    return false;
+  }
+
+  private runControllers(state: FighterState | undefined, context: TriggerContext): void {
+    if (!state) return;
+    for (const controller of state.controllers) {
+      if (!this.triggersPass(controller, context)) continue;
+      const changed = this.executeController(controller, context);
+      if (changed) break;
+    }
+  }
+
+  private executeController(controller: StateController, context: TriggerContext): boolean {
+    const type = controller.type.toLowerCase();
+    const params = controllerParams(controller);
+    const get = (...keys: string[]): string | undefined => {
+      for (const key of keys) {
+        const value = params.get(key);
+        if (value !== undefined) return value;
+      }
+      return undefined;
+    };
+    const number = (key: string, fallback = 0) => {
+      const value = get(key);
+      return value === undefined ? fallback : evalNumber(value, context, fallback);
+    };
+    const numbers = (key: string, fallback: number[] = [0, 0]) => {
+      const value = get(key);
+      return value === undefined ? fallback : parseNumberList(value, context, fallback);
+    };
+    switch (type) {
+      case 'changestate': {
+        const value = Math.round(evalNumber(get('value', 'stateno') ?? '0', context, 0));
+        this.setState(value);
+        return true;
+      }
+      case 'changeanim': {
+        const value = Math.round(evalNumber(get('value', 'anim') ?? '0', context, 0));
+        this.startAnim(value);
+        return false;
+      }
+      case 'velset':
+        if (get('x') !== undefined) this.vx = number('x');
+        if (get('y') !== undefined) this.vy = number('y');
+        if (get('value') !== undefined) {
+          const values = numbers('value');
+          this.vx = values[0] ?? 0;
+          this.vy = values[1] ?? 0;
+        }
+        return false;
+      case 'veladd':
+        this.vx += number('x');
+        this.vy += number('y');
+        return false;
+      case 'velmul':
+        this.vx *= number('x', 1);
+        this.vy *= number('y', 1);
+        return false;
+      case 'posset':
+        if (get('x') !== undefined) this.x = number('x');
+        if (get('y') !== undefined) this.y = number('y');
+        return false;
+      case 'posadd':
+        this.x += number('x');
+        this.y += number('y');
+        return false;
+      case 'posfreeze':
+        return false;
+      case 'ctrlset':
+        this.ctrl = number('value', 1) !== 0;
+        return false;
+      case 'turn':
+        this.facing = (this.facing * -1) as 1 | -1;
+        return false;
+      case 'statetypeset':
+        if (get('statetype')) this.statetype = (get('statetype') ?? 'S').toUpperCase() as typeof this.statetype;
+        if (get('movetype')) this.movetype = (get('movetype') ?? 'I').toUpperCase() as typeof this.movetype;
+        if (get('physics')) this.physics = (get('physics') ?? 'S').toUpperCase() as typeof this.physics;
+        return false;
+      case 'lifeadd': {
+        const value = number('value', 0);
+        this.life = Math.max(0, Math.min(this.maxLife, this.life + value));
+        return false;
+      }
+      case 'lifemul':
+        this.life = Math.max(0, Math.min(this.maxLife, this.life * number('value', 1)));
+        return false;
+      case 'poweradd':
+        this.power = Math.max(0, Math.min(this.maxPower, this.power + number('value', 0)));
+        return false;
+      case 'powerset':
+        this.power = Math.max(0, Math.min(this.maxPower, number('value', 0)));
+        return false;
+      case 'hitdef':
+        this.activateHitDef(params, context);
+        return false;
+      case 'projectile':
+        this.world.addProjectileFrom(this, params, context);
+        return false;
+      case 'helper':
+        this.world.addExplodFrom(this, params, context, true);
+        return false;
+      case 'explod':
+      case 'modifyexplod':
+        this.world.addExplodFrom(this, params, context, false);
+        return false;
+      case 'envshake':
+        this.world.addShake(number('time', 20), number('freq', 60));
+        return false;
+      case 'fallenvshake':
+        this.world.addShake(30, 40);
+        return false;
+      case 'playsnd':
+        this.world.queueSound('select');
+        return false;
+      case 'playse':
+        this.world.queueSound('select');
+        return false;
+      case 'assertspecial':
+        if (get('flag') === 'invisible' || get('flag2') === 'invisible') this.invisible = true;
+        return false;
+      case 'varset':
+        this.vars[number('v', number('index', 0))] = number('value', 0);
+        return false;
+      case 'varadd':
+        this.vars[number('v', number('index', 0))] = (this.vars[number('v', number('index', 0))] ?? 0) + number('value', 0);
+        return false;
+      case 'varrangeset': {
+        const index = number('v', number('index', 0));
+        this.vars[index] = Math.floor(Math.random() * 1001);
+        return false;
+      }
+      case 'varrandom': {
+        const index = number('v', number('index', 0));
+        this.vars[index] = Math.floor(Math.random() * 1001);
+        return false;
+      }
+      case 'fvarset':
+        this.fvars[number('fv', number('index', 0))] = number('value', 0);
+        return false;
+      case 'fvaradd':
+        this.fvars[number('fv', number('index', 0))] = (this.fvars[number('fv', number('index', 0))] ?? 0) + number('value', 0);
+        return false;
+      case 'angleset':
+      case 'angledraw':
+      case 'angleadd':
+      case 'anglemul':
+      case 'palfx':
+      case 'trans':
+      case 'afterimage':
+      case 'width':
+      case 'playerpush':
+      case 'screenbound':
+      case 'nothitby':
+      case 'hitby':
+      case 'superpause':
+      case 'pause':
+      case 'bindtotarget':
+      case 'bindtoparent':
+      case 'targetstate':
+      case 'targetlifeadd':
+      case 'targetveladd':
+      case 'targetvelset':
+      case 'movehitreset':
+        if (type === 'movehitreset') this.moveHit = false;
+        return false;
+      case 'destroyself':
+        return false;
+      default:
+        return false;
+    }
+  }
+
+  private activateHitDef(params: Map<string, string>, context: TriggerContext): void {
+    this.hitDef = resolveHitDef(params, this.fighter, context);
+    if (this.hitDefHits.size > 0 && this.stateTime - this.lastHitDefTime > 1) {
+      this.hitDefHits.clear();
+    }
+    this.lastHitDefTime = this.stateTime;
+    this.hitCount = 0;
+    this.moveHit = false;
+    this.moveContact = false;
+  }
+
+  /* ------------------------------- ticking ------------------------------ */
+
+  tick(input: InputSnapshot): void {
+    if (this.hitstop > 0) {
+      this.hitstop--;
+      this.prevDirUp = input.dir.includes('U');
+      return;
+    }
+    this.input = input;
+    this.matcher.push(input);
+    if (this.stateNo === -1) {
+      // common accidental state; recover rather than freezing forever
+      this.setState(0);
+    }
+    this.stateTime++;
+    this.updateAnimation();
+    const context = this.createTriggerContext();
+
+    const serialBefore = this.stateSerial;
+    this.runControllers(this.resolveState(-1), context);
+    if (this.stateSerial === serialBefore) {
+      this.runControllers(this.currentState, context);
+    }
+
+    if (this.hitstop > 0) {
+      this.prevDirUp = input.dir.includes('U');
+      return;
+    }
+
+    this.handleEngineMovement(input);
+
+    if (this.hitstop > 0) {
+      this.prevDirUp = input.dir.includes('U');
+      return;
+    }
+
+    this.applyPhysics();
+    this.handleAutomaticTransitions();
+    this.faceOpponent();
+
+    if (this.comboTimer > 0) {
+      this.comboTimer--;
+      if (this.comboTimer === 0) this.comboReceived = 0;
+    }
+    if (this.invisible) this.invisible = false;
+    this.prevDirUp = input.dir.includes('U');
+  }
+
+  private handleEngineMovement(input: InputSnapshot): void {
+    if (!this.ctrl || this.movetype !== 'I' || this.statetype === 'A' || !this.grounded) return;
+    if (this.stateNo !== 0 && this.stateNo !== 10 && this.stateNo !== 20 && this.stateNo !== 21) return;
+
+    const down = input.dir.includes('D');
+    const forward = input.dir.includes('F');
+    const back = input.dir.includes('B');
+    const up = input.dir.includes('U');
+
+    if (up && !this.prevDirUp) {
+      let vx = 0;
+      if (forward) vx = this.fighter.stats.jumpFwd * this.facing;
+      else if (back) vx = -this.fighter.stats.jumpBack * this.facing;
+      this.vx = vx;
+      this.vy = -this.fighter.stats.jumpNeutral;
+      this.y = -0.01;
+      this.setState(40, true);
+      return;
+    }
+
+    if (down) {
+      if (this.stateNo !== 10) this.setState(10, true);
+      this.vx = 0;
+      return;
+    }
+
+    if (this.stateNo === 10 && !down) {
+      this.setState(0, true);
+    }
+
+    if (forward && !back) {
+      if (this.stateNo !== 20) this.setState(20, true);
+      this.vx = this.fighter.stats.walkFwd * this.facing;
+    } else if (back && !forward) {
+      if (this.stateNo !== 21) this.setState(21, true);
+      this.vx = -this.fighter.stats.walkBack * this.facing;
+    } else {
+      if (this.stateNo === 20 || this.stateNo === 21) this.setState(0, true);
+      if (this.stateNo === 0 || this.stateNo === 10) this.vx = 0;
+    }
+  }
+
+  private applyPhysics(): void {
+    if (this.stateNo >= 5100 && this.stateNo < 5120) {
+      this.vx = 0;
+      this.vy = 0;
+      this.y = 0;
+      return;
+    }
+    const airborne = this.y < 0 || this.vy < 0 || this.statetype === 'A' || this.physics === 'A';
+    if (airborne && this.physics !== 'N') {
+      this.vy += this.fighter.stats.yaccel;
+    }
+    if (this.grounded && this.physics === 'S' && this.movetype === 'H') {
+      this.vx *= this.fighter.stats.standFriction;
+      if (Math.abs(this.vx) < 0.05) this.vx = 0;
+    }
+    this.x += this.vx;
+    this.y += this.vy;
+
+    const left = this.world.stage.leftBound;
+    const right = this.world.stage.rightBound;
+    if (this.x < left) {
+      this.x = left;
+      this.vx = Math.max(0, this.vx);
+    } else if (this.x > right) {
+      this.x = right;
+      this.vx = Math.min(0, this.vx);
+    }
+
+    if (this.y >= 0) {
+      const wasAir = this.statetype === 'A' || this.vy < 0;
+      this.y = 0;
+      if (this.vy > 0) this.vy = 0;
+      if (wasAir || this.falling) this.onLand();
+    }
+  }
+
+  private onLand(): void {
+    if (this.falling || this.stateNo === 5010 || this.stateNo === 5020) {
+      if (this.stateNo === 5010 || this.stateNo === 5020 || this.falling) {
+        if (this.hitStun > 0) {
+          this.falling = false;
+          this.setState(5100);
+          this.downTimer = this.fighter.stats.lieDownTime;
+          this.vx = 0;
+          this.vy = 0;
+          this.world.addSpark(this.x, this.y - 4, 'dust', '#d8c9a8');
+          this.world.queueSound('hit');
+          return;
+        }
+        this.setState(0);
+        this.falling = false;
+        return;
+      }
+    }
+    if (this.automoveState || this.stateNo === 40 || this.stateNo === 41) {
+      this.setState(50, true);
+      return;
+    }
+    if (this.stateNo === 5000 || this.stateNo === 5001) {
+      this.hitStun = Math.max(this.hitStun, 8);
+      return;
+    }
+    if (this.stateNo === 0 || this.stateNo === 20 || this.stateNo === 21) return;
+    if (this.statetype === 'A') this.setState(0);
+  }
+
+  private handleAutomaticTransitions(): void {
+    if (this.automoveState) {
+      if (this.stateNo === 40 && (this.animEnded || this.stateTime >= 8)) {
+        this.setState(41, true);
+      } else if (this.stateNo === 41 && this.grounded) {
+        this.setState(50, true);
+      } else if (this.stateNo === 50 && (this.animEnded || this.stateTime >= 12)) {
+        this.setState(0, true);
+      }
+    }
+    if (this.stateNo >= 5000 && this.stateNo < 5100 && this.hitStun > 0) {
+      if (this.statetype !== 'A') {
+        this.hitStun--;
+        if (this.hitStun <= 0) this.setState(0);
+      }
+    }
+    if (this.stateNo === 120 || this.stateNo === 130 || this.stateNo === 140) {
+      this.hitStun--;
+      if (this.hitStun <= 0) this.setState(0);
+    }
+    if (this.stateNo === 5100) {
+      this.downTimer--;
+      if (this.downTimer <= 0) {
+        this.setState(5120);
+      }
+    }
+    if (this.stateNo === 5120 && (this.animEnded || this.stateTime >= 40)) {
+      this.setState(0);
+    }
+  }
+
+  private faceOpponent(): void {
+    if (!this.ctrl || this.movetype !== 'I' || this.statetype === 'A') return;
+    if (!this.grounded) return;
+    const opp = this.world.opponentOf(this);
+    if (Math.abs(opp.x - this.x) < 2) return;
+    const desired: 1 | -1 = opp.x >= this.x ? 1 : -1;
+    if (desired !== this.facing) this.facing = desired;
+  }
+
+  /* ------------------------------- boxes -------------------------------- */
+
+  private transformBox(box: Box): Box {
+    const x1 = this.facing === 1 ? box.x1 : -box.x2;
+    const x2 = this.facing === 1 ? box.x2 : -box.x1;
+    return {
+      x1: this.x + Math.min(x1, x2),
+      y1: this.y + Math.min(box.y1, box.y2),
+      x2: this.x + Math.max(x1, x2),
+      y2: this.y + Math.max(box.y1, box.y2),
+    };
+  }
+
+  attackBoxes(): Box[] {
+    if (!this.hitDef) return [];
+    const frame = this.currentFrame();
+    let boxes = frame?.clsn1 ?? [];
+    if (boxes.length === 0) {
+      boxes = [this.defaultAttackBox()];
+    }
+    return boxes.map((b) => this.transformBox(b));
+  }
+
+  hurtBoxes(): Box[] {
+    const frame = this.currentFrame();
+    let boxes = frame?.clsn2 ?? [];
+    if (boxes.length === 0) {
+      boxes = [this.defaultHurtBox()];
+    }
+    return boxes.map((b) => this.transformBox(b));
+  }
+
+  private defaultAttackBox(): Box {
+    if (this.statetype === 'C') return { x1: 12, y1: -48, x2: 52, y2: -6 };
+    if (this.statetype === 'A') return { x1: 10, y1: -78, x2: 50, y2: -24 };
+    return { x1: 14, y1: -88, x2: 58, y2: -34 };
+  }
+
+  private defaultHurtBox(): Box {
+    if (this.statetype === 'L') return { x1: -38, y1: -32, x2: 32, y2: -2 };
+    if (this.statetype === 'C') return { x1: -20, y1: -76, x2: 20, y2: -2 };
+    if (this.statetype === 'A') return { x1: -20, y1: -102, x2: 20, y2: -8 };
+    return { x1: -18, y1: -104, x2: 18, y2: -2 };
+  }
+
+  canHit(target: FighterRuntime): boolean {
+    if (!this.hitDef) return false;
+    if (this.hitDefHits.has(target)) return false;
+    if (target.invisible) return false;
+    return true;
+  }
+
+  registerHit(target: FighterRuntime): void {
+    this.hitDefHits.add(target);
+    this.hitCount++;
+    this.moveHit = true;
+    this.moveContact = true;
+  }
+
+  /* ----------------------------- taking hits ---------------------------- */
+
+  wantsToGuard(): boolean {
+    if (!this.input.dir.includes('B')) return false;
+    if (this.statetype === 'A') return this.currentState.id === 140 || this.statetype === 'A';
+    if (this.movetype === 'H') return false;
+    if (this.movetype === 'A') return false;
+    return this.grounded;
+  }
+
+  applyHit(attacker: FighterRuntime, hit: ResolvedHitDef): void {
+    const attackingInAir = this.statetype === 'A';
+    let blocked = this.wantsToGuard() && (attackingInAir ? hit.airGuard : true);
+    if (this.stateNo >= 5000) blocked = false;
+    if (this.stateNo === 120 || this.stateNo === 130 || this.stateNo === 140) blocked = true;
+    const damageScale = (attacker.attackScale ?? 1) / Math.max(0.25, this.defenceScale ?? 1);
+    const snd: FightSound = blocked ? 'block' : 'hit';
+    this.lastHitBy = attacker;
+    this.comboReceived = attacker.side === this.side ? 0 : this.comboReceived + 1;
+    this.comboTimer = 100;
+
+    if (blocked) {
+      const chip = Math.max(0, hit.guardDamage) + Math.max(0, hit.damage * 0.02);
+      this.life = Math.max(1, this.life - chip * damageScale);
+      this.gainHitPower(attacker, hit, true);
+      this.hitstop = Math.max(3, hit.pauseDefender);
+      attacker.hitstop = Math.max(3, hit.pauseAttacker);
+      this.hitStun = Math.max(8, Math.round(hit.groundHittime * 0.6));
+      if (this.statetype === 'C') this.setState(130);
+      else if (this.statetype === 'A') this.setState(140);
+      else this.setState(120);
+      this.ctrl = false;
+      this.vx = -hit.guardVelocity[0] * this.facing;
+      this.vy = 0;
+      this.world.addSpark(this.x + this.facing * 22, this.y - 68, 'block', '#9fd7ff');
+      this.world.queueSound(snd);
+      this.lastHitVars = { damage: chip, guardcount: 1, hitter: attacker.side };
+      return;
+    }
+
+    this.life = Math.max(0, this.life - Math.max(1, hit.damage) * damageScale);
+    this.gainHitPower(attacker, hit, false);
+    this.hitstop = Math.max(3, hit.pauseDefender);
+    attacker.hitstop = Math.max(3, hit.pauseAttacker);
+    this.hitStun = Math.max(8, Math.round(hit.groundHittime));
+    this.moveHit = false;
+    this.ctrl = false;
+    this.hitDef = null;
+    this.hitDefHits.clear();
+    this.matcher.clear();
+
+    const launchUp = hit.fall || this.statetype === 'A' || hit.airVelocity[1] !== 0;
+    if (launchUp) {
+      this.falling = hit.fall;
+      this.setState(5010);
+      this.statetype = 'A';
+      this.movetype = 'H';
+      this.physics = 'A';
+      this.vx = hit.airVelocity[0] * attacker.facing;
+      this.vy = hit.airVelocity[1];
+      if (this.vy > -1) this.vy = -3;
+      this.y = Math.min(this.y, -0.01);
+    } else {
+      this.setState(5000);
+      this.vx = hit.groundVelocity[0] * attacker.facing;
+      this.vy = 0;
+      this.y = 0;
+    }
+    const hitX = this.x + this.facing * -10;
+    const hitY = this.y - (this.statetype === 'C' ? 48 : 74);
+    this.world.addSpark(hitX, hitY, hit.fall ? 'special' : 'hit', '#ffe8a3');
+    this.world.queueSound(snd);
+    if (this.life <= 0) {
+      this.world.addSpark(this.x, this.y - 70, 'ko', '#ffd166');
+      this.world.queueSound('ko');
+    }
+    this.lastHitVars = {
+      damage: hit.damage,
+      hitcount: this.comboReceived,
+      fall: hit.fall ? 1 : 0,
+      hitter: attacker.side,
+      groundtype: hit.groundType === 'LOW' ? 1 : 0,
+    };
+  }
+
+  private gainHitPower(attacker: FighterRuntime, hit: ResolvedHitDef, blocked: boolean): void {
+    const attackerGain = blocked ? hit.getPower[1] : hit.getPower[0];
+    const victimGain = blocked ? hit.givePower[1] : hit.givePower[0];
+    attacker.power = Math.max(0, Math.min(attacker.maxPower, attacker.power + attackerGain));
+    this.power = Math.max(0, Math.min(this.maxPower, this.power + victimGain));
+  }
+
+  /* ------------------------------- AI support --------------------------- */
+
+  setAiCommand(name: string | null): void {
+    this.aiCommand = name;
+  }
+
+  /* ------------------------------- utilities ---------------------------- */
+
+  distanceTo(other: FighterRuntime): number {
+    return Math.abs(other.x - this.x);
+  }
+
+  isAttacking(): boolean {
+    return this.movetype === 'A' && this.hitDef !== null;
+  }
+
+  portrait(): string | undefined {
+    return this.fighter.portrait;
+  }
+}
+
+/* ------------------------- command conversion --------------------------- */
+
+export function fighterCommandsToParsed(commands: FighterCommandLike[]): ParsedCommand[] {
+  return commands.map((command) => {
+    const alternatives = splitMugenList(command.motion.replace(/[,\s]+/g, (m) => (m.includes(',') ? ',' : ' ')))
+      .flatMap((part) => part.split(/[\s,]+/))
+      .filter(Boolean)
+      .reduce<string[][]>((acc, token) => {
+        if (acc.length === 0) acc.push([]);
+        acc[acc.length - 1].push(token);
+        return acc;
+      }, []);
+    return {
+      ...command,
+      alternatives: alternatives.length ? alternatives : [[]],
+    };
+  });
+}
+
+interface FighterCommandLike {
+  name: string;
+  motion: string;
+  time: number;
+  bufferTime: number;
+}
+
+export { relativeDirection };
+export type { InputSnapshot } from './mugen/cmd';
