@@ -253,6 +253,15 @@ export class EditorApp {
     }
   }
 
+  /** Save and wait for any in-flight save to finish (used before leaving). */
+  private async saveAndWait(): Promise<void> {
+    await this.saveNow();
+    for (let spins = 0; spins < 40 && this.saving; spins++) {
+      await new Promise((resolve) => window.setTimeout(resolve, 25));
+    }
+    if (this.dirty) await this.saveNow();
+  }
+
   private undo(): void {
     const previous = this.history.pop();
     if (!previous) return;
@@ -469,8 +478,9 @@ export class EditorApp {
         }
       })();
     });
-    bind('menu:new-project', () => { this.dispose(); this.onExit(); });
-    bind('menu:open-project', () => { this.dispose(); this.onExit(); });
+    // New/Open both return to the project browser, which owns those dialogs.
+    bind('menu:new-project', () => this.returnToBrowser(true));
+    bind('menu:open-project', () => this.returnToBrowser(false));
     bind('menu:help-mugen', () => {
       openModal({
         title: 'Importing MUGEN Fighters',
@@ -486,6 +496,21 @@ export class EditorApp {
     bind('menu:stop-playtest', () => this.stopPlaytest());
   }
 
+  /** Leave the editor (optionally to open the "New Project" dialog). */
+  private async returnToBrowser(newProject: boolean): Promise<void> {
+    if (this.dirty) {
+      const leave = await confirmDialog(
+        'Save changes before leaving this project?',
+        { title: 'Unsaved Changes', confirmLabel: 'Save and Leave' },
+      );
+      if (leave) await this.saveAndWait();
+      else if (!(await confirmDialog('Discard unsaved changes?', { title: 'Leave Project', confirmLabel: 'Discard', danger: true }))) return;
+    }
+    this.dispose();
+    if (newProject) window.__rfgmPendingNewProject = true;
+    this.onExit();
+  }
+
   /* ------------------------------- lifecycle ------------------------------- */
 
   dispose(): void {
@@ -493,7 +518,12 @@ export class EditorApp {
       this.game.dispose();
       this.game = null;
     }
-    if (this.saveTimer !== null) window.clearTimeout(this.saveTimer);
+    // Flush a scheduled autosave so closing the editor never drops edits.
+    if (this.saveTimer !== null) {
+      window.clearTimeout(this.saveTimer);
+      this.saveTimer = null;
+      if (this.dirty) void this.saveNow();
+    }
     for (const cleanup of this.menuCleanup) cleanup();
     this.menuCleanup = [];
     this.page?.destroy?.();
