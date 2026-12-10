@@ -4,6 +4,7 @@
    ========================================================================= */
 
 import './styles.css';
+import './styles-game.css';
 import { Project } from './data/types';
 import { WelcomeScreen } from './editor/welcome';
 import { EditorApp } from './editor/editor';

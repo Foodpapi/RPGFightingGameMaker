@@ -50,6 +50,7 @@ export class EditorApp {
   private undoButton: HTMLButtonElement;
   private redoButton: HTMLButtonElement;
   private page: EditorPage | null = null;
+  private game: import('../game/game').GameApp | null = null;
   private history: Project[] = [];
   private future: Project[] = [];
   private saveTimer: number | null = null;
@@ -346,21 +347,39 @@ export class EditorApp {
   /* -------------------------------- playtest ------------------------------ */
 
   private async playtest(mapId?: number): Promise<void> {
+    if (this.game) {
+      toast('A playtest is already running.');
+      return;
+    }
     await this.saveNow();
     try {
       const { GameApp } = await import('../game/game');
+      const exiting = mapId !== undefined;
       const game = new GameApp(this.project, {
-        onExit: () => {
-          game.dispose();
-          this.root.style.display = '';
-        },
+        onExit: () => this.stopPlaytest(),
         startMapId: mapId,
+        // "Playtest from current map" drops straight into the map; a normal
+        // playtest starts from the title screen like a real player would.
+        skipTitle: exiting,
       });
+      this.game = game;
       game.mount();
       this.root.style.display = 'none';
+      this.setStatus(exiting ? 'Playtesting from the current map…' : 'Playtest running…');
     } catch (error) {
       toast(error instanceof Error ? error.message : 'Playtest failed to start.', 'error');
     }
+  }
+
+  /** Stop the playtest and return to the editor. */
+  private stopPlaytest(): void {
+    if (!this.game) return;
+    const game = this.game;
+    this.game = null;
+    game.dispose();
+    this.root.style.display = '';
+    this.setStatus('Returned to the editor.');
+    toast('Playtest stopped.', 'info');
   }
 
   private async testFight(options: { fighterId?: string; opponentId?: string; stageId?: string }): Promise<void> {
@@ -402,6 +421,9 @@ export class EditorApp {
         event.preventDefault();
         const mapId = this.currentMapId();
         void this.playtest(mapId);
+      } else if (event.key === 'F5' && event.shiftKey) {
+        event.preventDefault();
+        this.stopPlaytest();
       }
     };
     window.addEventListener('keydown', handler);
@@ -461,14 +483,16 @@ export class EditorApp {
         actions: [],
       });
     });
-    bind('menu:stop-playtest', () => {
-      // Playtest closure removes its own overlay; nothing to do here.
-    });
+    bind('menu:stop-playtest', () => this.stopPlaytest());
   }
 
   /* ------------------------------- lifecycle ------------------------------- */
 
   dispose(): void {
+    if (this.game) {
+      this.game.dispose();
+      this.game = null;
+    }
     if (this.saveTimer !== null) window.clearTimeout(this.saveTimer);
     for (const cleanup of this.menuCleanup) cleanup();
     this.menuCleanup = [];

@@ -474,9 +474,10 @@ export class PauseMenu {
     const store = getSaveStore();
     const saves = store.list(this.project.id);
     this.body.append(h('p', { class: 'menu-hint', text: this.project.system.saveEnabled ? 'Choose a slot to record your journey.' : 'Saving is disabled in this project.' }));
+    const body = this.body;
     saves.forEach((save, index) => {
       const slot = index + 1;
-      this.body.append(h('div', { class: 'save-slot', style: { marginBottom: '8px' } },
+      body.append(h('div', { class: 'save-slot', style: { marginBottom: '8px' } },
         h('div', { class: 'slot-no', text: String(slot) }),
         h('div', { class: 'slot-meta' },
           h('strong', { text: save ? `${this.project.name}` : 'Empty Slot' }),
