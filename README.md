@@ -99,6 +99,7 @@ src/game/            playtest runtime: session/state, map scene, interpreter,
 src/styles*.css      editor and game styling
 samples/mugen/       complete MUGEN character folders shipped as import samples
 tests/               fight engine, MUGEN import, editor smoke, playtest e2e
+CONTEXXT_LOG.MD      handoff notes: architecture, MUGEN semantics, next steps
 ```
 
 ## The bundled sample
