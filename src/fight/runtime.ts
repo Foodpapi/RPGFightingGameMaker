@@ -930,6 +930,91 @@ export class FighterRuntime {
         const gap = dxWorld - ownFront - oppFront;
         return Math.max(0, gap) / this.unitScale;
       }
+      // Screen-edge and camera-space triggers. Ikemen's `backedge`/`frontedge`
+      // are the stage bounds (not the screen), and the `*dist` variants are the
+      // distance to them, which is what AI and corner logic read.
+      case 'backedge':
+        return this.facing === 1 ? this.world.stage.leftBound : this.world.stage.rightBound;
+      case 'frontedge':
+        return this.facing === 1 ? this.world.stage.rightBound : this.world.stage.leftBound;
+      case 'leftedge':
+        return this.world.stage.leftBound;
+      case 'rightedge':
+        return this.world.stage.rightBound;
+      case 'backedgedist':
+        return Math.max(0, ((this.facing === 1 ? this.world.stage.leftBound : this.world.stage.rightBound) - this.x) * -this.facing) / this.unitScale;
+      case 'frontedgedist':
+        return Math.max(0, ((this.facing === 1 ? this.world.stage.rightBound : this.world.stage.leftBound) - this.x) * this.facing) / this.unitScale;
+      case 'topedge':
+        return 0;
+      case 'bottomedge':
+        return 0;
+      case 'screenwidth':
+        return 320;
+      case 'screenheight':
+        return 240;
+      case 'gamewidth':
+        return 320;
+      case 'gameheight':
+        return 240;
+      case 'camera':
+        return axis() === 'x'
+          ? this.world.cameraLeft
+          : axis() === 'y'
+            ? 0
+            : this.world.zoom;
+      case 'zoom':
+        return this.world.zoom;
+      // Identity and match bookkeeping.
+      case 'id':
+        return this.side + 1;
+      case 'playerno':
+      case 'playerindex':
+        return this.side;
+      case 'teamside':
+        return this.side + 1;
+      case 'matchno':
+        return 1;
+      case 'roundsexisted':
+        return this.world.roundNo;
+      case 'losetime':
+      case 'wintime':
+        return 0;
+      case 'winhyper':
+      case 'winperfect':
+        return 0;
+      case 'ishometeam':
+        return 0;
+      case 'drawgame':
+        return 0;
+      case 'ticks':
+        return this.world.gameTime;
+      case 'timeremaining':
+        return this.world.timeRemaining;
+      case 'lifemax':
+        return this.maxLife;
+      case 'p2life':
+        return opp.life;
+      // Whether a given animation exists, used to pick alternate art.
+      case 'selfanimexist':
+        return this.animationFor(Math.round(num(0))) ? 1 : 0;
+      case 'animelemexist': {
+        const anim = this.animationFor(Math.round(num(0)));
+        const elem = Math.round(num(1) ?? 0);
+        return anim && elem >= 1 && elem <= anim.frames.length ? 1 : 0;
+      }
+      case 'actionafterimage':
+        return this.afterImageTime > 0 ? 1 : 0;
+      case 'prevmovetype':
+        return this.movetype;
+      case 'const240p':
+      case 'const480p':
+      case 'const720p': {
+        // MUGEN resolution branches: this engine's world is 320x240.
+        const scale = name === 'const240p' ? 1 : name === 'const480p' ? 2 : 3;
+        const value = Number(args[0] ?? 0);
+        return value * scale;
+      }
       case 'frontedgebodydist': {
         const bound = this.facing === 1 ? this.world.stage.rightBound : this.world.stage.leftBound;
         return Math.max(0, (bound - this.x) * this.facing) / this.unitScale;
@@ -937,6 +1022,24 @@ export class FighterRuntime {
       case 'backedgebodydist': {
         const bound = this.facing === 1 ? this.world.stage.leftBound : this.world.stage.rightBound;
         return Math.max(0, (this.x - bound) * this.facing) / this.unitScale;
+      }
+      case 'p2backedge':
+        return (opp.facing === 1 ? this.world.stage.leftBound : this.world.stage.rightBound);
+      case 'p2frontedge':
+        return (opp.facing === 1 ? this.world.stage.rightBound : this.world.stage.leftBound);
+      case 'p2name':
+        return 0;
+      // `e` is the mathematical constant, used by procedural motion.
+      case 'e':
+        return Math.E;
+      // Time remaining on an earlier animation element (Ikemen extension).
+      case 'animelemtime2': {
+        const anim = this.animationFor(Math.round(num(0)));
+        const elem = Math.round(num(1) ?? 0);
+        if (!anim || elem < 1 || elem > anim.frames.length) return -1;
+        const elapsed = this.animElapsed;
+        const start = this.animStarts[elem - 1] ?? 0;
+        return this.animNo === anim.id ? elapsed - start : -1;
       }
       case 'p2frontedgebodydist': {
         const bound = opp.facing === 1 ? this.world.stage.rightBound : this.world.stage.leftBound;
@@ -966,10 +1069,46 @@ export class FighterRuntime {
         return this.world.explods.filter((p) => p.owner === this).length;
       case 'gethitvar':
         return this.lastHitVars[String(args[0] ?? '').toLowerCase()] ?? 0;
+      /* Get-hit progress triggers, used by data/common1.cns and by every
+         character that ships custom get-hit states. `hitover` is
+         `hittime < 0` and `hitshakeover` is `hitshaketime <= 0` in Ikemen
+         (char.go hitOver/hitShakeOver), so they are driven by the timers the
+         engine already runs rather than by state numbers. */
+      case 'hitover':
+        return this.hitStun <= 0 ? 1 : 0;
+      case 'hitshakeover':
+        return this.hitShakeTime <= 0 ? 1 : 0;
+      case 'hitfall':
+        return this.falling ? 1 : 0;
+      case 'hitbyattr':
+        // No slot-based HitBy tracking yet; report "not excluded".
+        return 0;
+      case 'hitdefvar': {
+        const key = String(args[0] ?? '').toLowerCase();
+        if (!this.hitDef) return 0;
+        if (key === 'attr') return 0;
+        if (key === 'guardflag') return 0;
+        const numeric: Record<string, number> = {
+          damage: this.hitDef.damage,
+          hitdamage: this.hitDef.damage,
+          guarddamage: this.hitDef.guardDamage,
+          hittime: this.hitDef.groundHittime,
+          airhittime: this.hitDef.airHittime,
+          pausetime: this.hitDef.pauseAttacker,
+          groundtype: this.hitDef.groundType === 'LOW' ? 1 : this.hitDef.groundType === 'TRIP' ? 2 : 0,
+        };
+        return numeric[key] ?? 0;
+      }
+      case 'hitvel':
+        if (axis() === 'x') return (this.lastHitVars.xvel ?? 0) / this.unitScale;
+        if (axis() === 'z') return 0;
+        return (this.lastHitVars.yvel ?? 0) / this.unitScale;
       case 'var':
         return this.vars[num(0)] ?? 0;
       case 'fvar':
         return this.fvars[num(0)] ?? 0;
+      case 'fvaradd':
+        return (this.fvars[num(0)] ?? 0) + (num(1) ?? 0);
       case 'hitpausetime':
         return this.hitstop;
       case 'loseko':

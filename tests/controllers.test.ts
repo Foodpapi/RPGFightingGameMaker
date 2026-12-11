@@ -61,3 +61,40 @@ describe('state controller coverage', () => {
     }
   });
 });
+
+/** Every trigger documented for MUGEN / Ikemen GO characters. */
+const DOCUMENTED_TRIGGERS = `
+  abs actionafterimage anim animelem animelemno animelemtime animelemtime2 animelemexist animend animtime
+  backedge backedgebodydist backedgedist bottomedge camera zoom command cond const cos ctrl
+  drawgame e exp facing floor frontedge frontedgebodydist frontedgedist fvar gethitvar
+  gameheight gametime gamewidth hitbyattr hitcount hitdefattr hitdefvar hitfall hitover hitpausetime
+  hitshakeover hitvel id ifelse inguarddist ishelper ishometeam leftedge life lifemax ln lose loseko
+  losetime matchno matchover max min mod movecontact moveguarded movehit movetype numenemy numexplod numhelper
+  numpartner numproj p2backedge p2backedgebodydist p2dist p2bodydist p2facing p2frontedge p2life p2movetype
+  p2power p2stateno p2statetype physics playerindex playerno pos power prevstateno prevmovetype random
+  rootdist roundno roundsexisted roundstate screenheight screenwidth screenpos selfanimexist sin sqrt
+  stateno statetime statetype tan teamside ticks time timeremaining topedge uniqhitcount var vel win winhyper
+  winperfect wintime const240p const480p const720p
+`.trim().split(/\s+/);
+
+describe('state trigger coverage', () => {
+  const callTrigger = readFileSync('src/fight/runtime.ts', 'utf8');
+  const start = callTrigger.indexOf('private callTrigger(');
+  const body = callTrigger.slice(start, callTrigger.indexOf('\n  private ', start + 30));
+  const implemented = new Set(
+    Array.from(body.matchAll(/case '([a-z0-9_.]+)'/g)).map((match) => match[1]),
+  );
+
+  it('evaluates every documented trigger', () => {
+    const missing = DOCUMENTED_TRIGGERS.filter((name) => !implemented.has(name));
+    expect(missing, `unhandled triggers: ${missing.join(', ')}`).toHaveLength(0);
+  });
+
+  it('drives get-hit progress from the timers common1.cns expects', () => {
+    // `hitover` is `hittime < 0` and `hitshakeover` is `hitshaketime <= 0`
+    // (char.go hitOver/hitShakeOver), so both must be reported from the timers
+    // rather than guessed from the state number.
+    expect(body).toMatch(/case 'hitover':[\s\S]{0,120}hitStun <= 0/);
+    expect(body).toMatch(/case 'hitshakeover':[\s\S]{0,120}hitShakeTime <= 0/);
+  });
+});
