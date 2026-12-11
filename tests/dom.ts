@@ -95,3 +95,60 @@ export function installDom(): JSDOM {
   return dom;
 }
 
+
+/* -------------------------------------------------------------------------
+   Web Audio for tests. `installDom` above installs a silent stub, which is
+   enough for the procedural cues. Character samples go through
+   `decodeAudioData` + `fetch(dataURL)`, so the stub is extended with both:
+   jsdom's fetch does not understand data URLs, and decoding is asynchronous.
+   ------------------------------------------------------------------------- */
+
+interface FakeBuffer { duration: number; sampleRate: number; length: number }
+
+/** Give the window a `fetch` that resolves data URLs into bytes. */
+export function stubFetch(dom: JSDOM): { requests: string[] } {
+  const win = dom.window as unknown as Window & typeof globalThis;
+  const requests: string[] = [];
+  const fetchImpl = async (input: RequestInfo | URL): Promise<Response> => {
+    const url = String(input);
+    requests.push(url);
+    const comma = url.indexOf(',');
+    if (url.startsWith('data:') && comma > 0) {
+      const binary = Buffer.from(url.slice(comma + 1), 'base64');
+      return {
+        ok: true,
+        status: 200,
+        arrayBuffer: async () => binary.buffer.slice(binary.byteOffset, binary.byteOffset + binary.byteLength),
+      } as unknown as Response;
+    }
+    return { ok: false, status: 404, arrayBuffer: async () => new ArrayBuffer(0) } as unknown as Response;
+  };
+  Object.defineProperty(win, 'fetch', { value: fetchImpl, writable: true, configurable: true });
+  Object.defineProperty(globalThis, 'fetch', { value: fetchImpl, writable: true, configurable: true });
+  return { requests };
+}
+
+/** Record every buffer source that gets started. */
+export function stubSamplePlayback(dom: JSDOM): { played: FakeBuffer[] } {
+  const win = dom.window as unknown as Window & typeof globalThis;
+  const played: FakeBuffer[] = [];
+  const Ctor = (win as unknown as { AudioContext: { prototype: Record<string, unknown> } }).AudioContext;
+  const proto = Ctor.prototype as unknown as Record<string, unknown>;
+  proto.decodeAudioData = (bytes: ArrayBuffer) => Promise.resolve({
+    duration: bytes.byteLength / 16000,
+    sampleRate: 8000,
+    length: bytes.byteLength,
+  } as unknown as AudioBuffer);
+  const original = proto.createBufferSource as () => Record<string, unknown>;
+  proto.createBufferSource = function createBufferSource(this: unknown) {
+    const source = original.call(this) as Record<string, unknown> & { buffer: FakeBuffer | null };
+    source.buffer = null;
+    return {
+      ...source,
+      get buffer() { return source.buffer; },
+      set buffer(value: FakeBuffer | null) { source.buffer = value; },
+      start() { if (source.buffer) played.push(source.buffer); },
+    };
+  };
+  return { played };
+}

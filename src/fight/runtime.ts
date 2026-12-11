@@ -29,6 +29,13 @@ export interface FightWorld {
   opponentOf(fighter: FighterRuntime): FighterRuntime;
   addSpark(x: number, y: number, kind: SparkKind, color?: string): void;
   queueSound(name: FightSound): void;
+  /**
+   * Play a sample owned by a fighter. `src` comes from the sound bank that
+   * shipped with the character, so imported fighters use their real voices
+   * instead of the synthesized fallbacks. `volume` follows MUGEN's semantics:
+   * 0..100, 100 = unchanged gain.
+   */
+  queueSample(src: string, volume?: number): void;
   addShake(power: number, time: number): void;
   addProjectileFrom(owner: FighterRuntime, params: Map<string, string>, context: TriggerContext): void;
   addExplodFrom(owner: FighterRuntime, params: Map<string, string>, context: TriggerContext, helper: boolean): void;
@@ -112,7 +119,9 @@ export interface ResolvedHitDef {
   getPower: [number, number];
   givePower: [number, number];
   hitSound: number;
+  hitSoundIndex: number;
   guardSound: number;
+  guardSoundIndex: number;
   sparkNo: number;
   /** Hit spark offset in world units (already scaled from localcoord). */
   sparkOffset: [number, number];
@@ -194,6 +203,29 @@ function pairOf(values: number[], a: number, b = 0): [number, number] {
   return [values[0] ?? a, values[1] ?? b];
 }
 
+/** A resolved sound reference: a raw "group,index" pair plus its bank. */
+export interface SoundRef {
+  group: number;
+  index: number;
+  /** Which bank the pair belongs to. */
+  bank: 'F' | 'S';
+}
+
+/**
+ * MUGEN writes sound references as `group, index`. The `F` and `S` prefixes
+ * are the legacy MUGEN 1.0 syntax for "fighter's own bank" and "system bank";
+ * both resolve through the character's sound file in this engine, because the
+ * maker ships no global sound bank.
+ */
+export function parseSoundRef(value: string | undefined): SoundRef | null {
+  if (!value) return null;
+  const text = value.trim();
+  const bank = /^F/i.test(text) ? 'F' : /^S/i.test(text) ? 'S' : 'F';
+  const numbers = text.replace(/^[FS]\s*/i, '').match(/-?\d+/g);
+  if (!numbers || numbers.length < 2) return null;
+  return { group: Number(numbers[0]), index: Number(numbers[1]), bank };
+}
+
 function controllerParams(controller: StateController): Map<string, string> {
   const map = new Map<string, string>();
   for (const p of controller.params) {
@@ -242,6 +274,8 @@ export function resolveHitDef(
   const attr = (get('attr') ?? 'S, NA').toUpperCase();
   const guardFlags = (get('guardflag') ?? 'MA').toUpperCase();
   const fall = evalNumber(get('fall') ?? '0', context, 0) !== 0;
+  const hitSoundPair = pairOf(parseNumberList(get('hitsound') ?? '0,0', context, [0, 0]), 0, 0);
+  const guardSoundPair = pairOf(parseNumberList(get('guardsound') ?? '0,0', context, [0, 0]), 0, 0);
   return {
     attr,
     guardFlags,
@@ -261,8 +295,11 @@ export function resolveHitDef(
     fallRecoverTime: evalNumber(get('fall.recovertime') ?? '60', context, 60),
     getPower: pairOf(getPower, 0),
     givePower: pairOf(givePower, 0),
-    hitSound: evalNumber(get('hitsound') ?? '0', context, 0),
-    guardSound: evalNumber(get('guardsound') ?? '0', context, 0),
+    // `hitsound = 5,3` is a (group, index) pair into the attacker's own bank.
+    hitSound: hitSoundPair[0],
+    hitSoundIndex: hitSoundPair[1],
+    guardSound: guardSoundPair[0],
+    guardSoundIndex: guardSoundPair[1],
     sparkNo: evalNumber(get('sparkno') ?? '0', context, 0),
     airGuard: guardFlags.includes('A'),
     sparkOffset: (() => {
@@ -941,7 +978,10 @@ export class FighterRuntime {
         this.world.addShake(30, 40);
         return false;
       case 'playsnd':
-        this.world.queueSound('select');
+        // PlaySnd plays a sample from the character's own (or system) sound
+        // bank: `value = 0, 1`. Only fall back to a synthesized cue when the
+        // bank has nothing at that slot, so imported fighters are not silent.
+        this.playBankedSound(get('value', 'snd'));
         return false;
       case 'playse':
         this.world.queueSound('select');
@@ -999,6 +1039,22 @@ export class FighterRuntime {
       default:
         return false;
     }
+  }
+
+  /* ------------------------------- sounds ------------------------------- */
+
+  /**
+   * Look a (group,index) pair up in the fighter's sound bank and play it.
+   * Returns false when the bank has no such sample, so callers can substitute
+   * an engine cue. `volume` is MUGEN's 0..100 scale (100 = unity gain).
+   */
+  playBankedSound(value: string | undefined, volume = 100): boolean {
+    const ref = parseSoundRef(value);
+    if (!ref) return false;
+    const sample = this.fighter.sounds?.[`${ref.group},${ref.index}`];
+    if (!sample) return false;
+    this.world.queueSample(sample.src, volume);
+    return true;
   }
 
   private activateHitDef(params: Map<string, string>, context: TriggerContext): void {
@@ -1387,7 +1443,10 @@ export class FighterRuntime {
       this.vx = -hit.guardVelocity[0] * this.facing;
       this.vy = 0;
       this.world.addSpark(this.x + this.facing * 22, this.y - 68, 'block', '#9fd7ff');
-      this.world.queueSound(snd);
+      // `guardsound = 6,0` is read from the *attacker's* sound file, the same
+      // way MUGEN resolves it; the synthesized cue is the fallback for
+      // characters that ship no bank.
+      if (!attacker.playBankedSound(`${hit.guardSound},${hit.guardSoundIndex}`)) this.world.queueSound(snd);
       this.lastHitVars = { damage: chip, guardcount: 1, hitter: attacker.side };
       return;
     }
@@ -1426,7 +1485,7 @@ export class FighterRuntime {
     const hitX = this.x + this.facing * sparkX;
     const hitY = this.y + sparkY;
     this.world.addSpark(hitX, hitY, hit.fall ? 'special' : 'hit', '#ffe8a3');
-    this.world.queueSound(snd);
+    if (!attacker.playBankedSound(`${hit.hitSound},${hit.hitSoundIndex}`)) this.world.queueSound(snd);
     if (this.life <= 0) {
       this.world.addSpark(this.x, this.y - 70, 'ko', '#ffd166');
       this.world.queueSound('ko');

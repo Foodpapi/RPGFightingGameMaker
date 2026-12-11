@@ -5,6 +5,9 @@ import { FightSound } from './runtime';
 export class FightAudio {
   private ctx: AudioContext | null = null;
   private master: GainNode | null = null;
+  /** Decoded character samples, keyed by their data URL. */
+  private samples = new Map<string, AudioBuffer | null>();
+  private pending = new Map<string, Promise<AudioBuffer | null>>();
   enabled = true;
   volume = 0.35;
 
@@ -57,6 +60,67 @@ export class FightAudio {
         this.tone(ctx, now, 0.07, 660, 'square', 0.12, 990);
         break;
     }
+  }
+
+  /**
+   * Play one sample from an imported character's sound bank.
+   *
+   * Browsers decode `audio/wav` natively, so the source data URL goes
+   * straight into `decodeAudioData`. Decoding is asynchronous and the fight
+   * loop is not: the first time a slot plays there is nothing to hear yet, so
+   * the file is decoded for the next time it fires. Every later swing, hit and
+   * voice is then sample accurate.
+   */
+  playSample(src: string, volume = 100): void {
+    const ctx = this.ensure();
+    if (!ctx || !this.master) return;
+    const gain = Math.max(0, Math.min(1, volume / 100));
+    if (gain <= 0) return;
+    const buffer = this.samples.get(src);
+    if (buffer === undefined) {
+      // Start decoding now and remember the slot so the next hit is audible.
+      void this.decode(src);
+      return;
+    }
+    if (!buffer) return;
+    const source = ctx.createBufferSource();
+    source.buffer = buffer;
+    const env = ctx.createGain();
+    env.gain.value = gain;
+    source.connect(env);
+    env.connect(this.master);
+    source.start(ctx.currentTime);
+  }
+
+  /** Kick off decoding for every sample of a fighter that just entered the ring. */
+  preload(sources: Iterable<string>): void {
+    if (!this.enabled) return;
+    for (const src of sources) void this.decode(src);
+  }
+
+  private decode(src: string): Promise<AudioBuffer | null> {
+    if (!this.enabled) return Promise.resolve(null);
+    const existing = this.pending.get(src);
+    if (existing) return existing;
+    const ctx = this.ensure();
+    if (!ctx) return Promise.resolve(null);
+    const task = (async (): Promise<AudioBuffer | null> => {
+      try {
+        const bytes = await fetch(src).then((response) => response.arrayBuffer());
+        const buffer = await ctx.decodeAudioData(bytes);
+        this.samples.set(src, buffer);
+        return buffer;
+      } catch {
+        // A malformed sample must never break the fight; remember the failure
+        // so it is not retried every frame.
+        this.samples.set(src, null);
+        return null;
+      } finally {
+        this.pending.delete(src);
+      }
+    })();
+    this.pending.set(src, task);
+    return task;
   }
 
   private tone(

@@ -23,6 +23,13 @@ export function launchFightTest(
 ): FightTestHandle {
   const audio = new FightAudio();
   audio.resume();
+  // Decoding is asynchronous, so warm every sample of both fighters while the
+  // round intro plays: the first punch then already has its real voice.
+  const preloadSamples = (): void => {
+    const sources = [...Object.values(p1.sounds ?? {}), ...Object.values(p2.sounds ?? {})];
+    audio.preload(sources.map((sample) => sample.src));
+  };
+  preloadSamples();
   const keyboard = new FightKeyboard();
   keyboard.attach();
   let closed = false;
@@ -139,6 +146,7 @@ export function launchFightTest(
       const input1 = cpu ? null : keyboard.getInput(1);
       engine.update(input0, input1);
       for (const sound of engine.drainSounds()) audio.play(sound);
+      for (const sample of engine.drainSamples()) audio.playSample(sample.src, sample.volume);
       accumulator -= 1 / 60;
       steps++;
     }

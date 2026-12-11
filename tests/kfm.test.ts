@@ -7,6 +7,7 @@ import { FightEngine } from '../src/fight/engine';
 import { createNativeFighter } from '../src/fight/nativeArt';
 import { importMugenFighter, MugenFile } from '../src/fight/mugen/import';
 import { CommandMatcher, parseCmd } from '../src/fight/mugen/cmd';
+import { parseSnd, wavInfo } from '../src/fight/mugen/snd';
 
 /* Exercises the shipped Kung Fu Man (720p MUGEN 1.0 re-release) end to end. */
 
@@ -206,6 +207,119 @@ describe.skipIf(!existsSync(KFM_DIR))('Kung Fu Man 720 sample', () => {
       tapped.add(f.stateNo);
     }
     expect(tapped.has(100)).toBe(true);
+  });
+
+  it('reads the character sound bank so imported fighters are not silent', () => {
+    const { value: fighter, warnings } = importFile();
+    const sounds = fighter.sounds ?? {};
+    // kfm.snd holds twelve WAVs: the voices, the wood block, the hits and
+    // guards that HitDef names, plus the system stingers at 100 and 800.
+    expect(Object.keys(sounds)).toHaveLength(12);
+    expect(warnings.some((warning) => /sound/i.test(warning))).toBe(false);
+    const first = sounds['0,0'];
+    expect(first).toBeTruthy();
+    expect(first.src.startsWith('data:audio/wav;base64,UklGR')).toBe(true);
+    expect(first.sampleRate).toBe(8000);
+    expect(first.duration).toBeGreaterThan(0.02);
+    expect(first.duration).toBeLessThan(1);
+    // The samples his HitDefs name are all present, so no hit is silent.
+    for (const key of ['5,0', '6,0', '0,1', '0,2']) expect(sounds[key]).toBeTruthy();
+  });
+
+  it('resolves PlaySnd F-prefixed pairs through the character bank', () => {
+    const kfm = importFile().value;
+    const dummy = createNativeFighter({ name: 'Dummy', palette: 'crimson' });
+    const engine = new FightEngine({
+      stage: stage(),
+      sides: [{ fighter: kfm, ai: false }, { fighter: dummy, ai: false }],
+      rounds: 1,
+      timerSeconds: 90,
+    });
+    for (let i = 0; i < 130; i++) engine.update(neutral(), neutral());
+    engine.fighters[0].x = 460;
+    engine.fighters[1].x = 500;
+    engine.drainSamples();
+    // `[State 200, 2] PlaySnd value = 0, 0` fires on the first active frame.
+    engine.update({ ...neutral(), buttons: ['x'] }, neutral());
+    const played: string[] = [];
+    for (let i = 0; i < 40; i++) {
+      engine.update(neutral(), neutral());
+      for (const sample of engine.drainSamples()) played.push(sample.src);
+      engine.drainSounds();
+    }
+    // The punch voice is the bank's 0,0 sample, not a synthesized cue.
+    expect(played).toContain(kfm.sounds!['0,0'].src);
+  });
+
+  it('plays the HitDef hit and guard samples from the bank', () => {
+    const kfm = importFile().value;
+    const dummy = createNativeFighter({ name: 'Dummy', palette: 'crimson' });
+    const engine = new FightEngine({
+      stage: stage(),
+      sides: [{ fighter: kfm, ai: false }, { fighter: dummy, ai: false }],
+      rounds: 1,
+      timerSeconds: 90,
+    });
+    for (let i = 0; i < 130; i++) engine.update(neutral(), neutral());
+    engine.fighters[0].x = 460;
+    engine.fighters[1].x = 500;
+    engine.update({ ...neutral(), buttons: ['x'] }, neutral());
+    const played: string[] = [];
+    for (let i = 0; i < 40; i++) {
+      engine.update(neutral(), neutral());
+      for (const sample of engine.drainSamples()) played.push(sample.src);
+      engine.drainSounds();
+    }
+    // `hitsound = 5,0` on the light punch: the sample rank and file use.
+    expect(played).toContain(kfm.sounds!['5,0'].src);
+  });
+
+  it('plays the attacker guard sound when the defender blocks', () => {
+    const kfm = importFile().value;
+    const dummy = createNativeFighter({ name: 'Dummy', palette: 'crimson' });
+    const engine = new FightEngine({
+      stage: stage(),
+      sides: [{ fighter: kfm, ai: false }, { fighter: dummy, ai: false }],
+      rounds: 1,
+      timerSeconds: 90,
+    });
+    for (let i = 0; i < 130; i++) engine.update(neutral(), neutral());
+    engine.fighters[0].x = 460;
+    engine.fighters[1].x = 500;
+    // The dummy stands on the right and faces left, so holding right is back.
+    const guard = { ...neutral(), right: true };
+    for (let i = 0; i < 6; i++) engine.update(neutral(), guard);
+    expect(engine.fighters[1].wantsToGuard()).toBe(true);
+    engine.update({ ...neutral(), buttons: ['x'] }, guard);
+    const played: string[] = [];
+    for (let i = 0; i < 30; i++) {
+      engine.update(neutral(), guard);
+      for (const sample of engine.drainSamples()) played.push(sample.src);
+      engine.drainSounds();
+    }
+    // `guardsound = 6,0` lives in the attacker's bank, not the defender's.
+    expect(played).toContain(kfm.sounds!['6,0'].src);
+    // A blocked punch is chip damage only, and it puts him in guard stun.
+    expect(engine.fighters[1].life).toBeGreaterThan(900);
+    expect(engine.fighters[1].life).toBeLessThan(1000);
+  });
+
+  it('parses the SND container the way MUGEN stores it', () => {
+    const bytes = new Uint8Array(readFileSync(`${KFM_DIR}/kfm.snd`));
+    const bank = parseSnd(bytes);
+    expect(bank.version).toBe(4);
+    expect(bank.warnings).toEqual([]);
+    expect([...bank.sounds.keys()].sort()).toEqual(
+      ['0,0', '0,1', '0,2', '0,3', '0,4', '1,1', '100,0', '11,0', '40,0', '5,0', '6,0', '800,0'].sort(),
+    );
+    const total = [...bank.sounds.values()].reduce((sum, sound) => sum + sound.duration, 0);
+    expect(total).toBeGreaterThan(3);
+    expect(total).toBeLessThan(20);
+  });
+
+  it('rejects a file that is not a sound bank', () => {
+    expect(() => parseSnd(new Uint8Array(32))).toThrow(/ElecbyteSnd/);
+    expect(wavInfo(new Uint8Array(16))).toBeNull();
   });
 
   it('does not let a knocked-down fighter be juggled on the floor', () => {

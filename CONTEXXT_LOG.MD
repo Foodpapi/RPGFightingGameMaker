@@ -35,15 +35,18 @@ app via Electron (`electron/main.cjs`, `electron/preload.cjs`). Tests use Vitest
 
 ## 2. Current status (one screen)
 
-* **28/28 tests pass**, `tsc --noEmit` is clean, `vite build` succeeds and
-  fingerprints the bundled MUGEN sample.
+* **37/37 tests pass**, `tsc --noEmit` is clean, `vite build` succeeds and
+  fingerprints the bundled MUGEN sample (`.sff` and `.snd`).
 * The real MUGEN character **Kung Fu Man (720p)** now imports and genuinely
   fights: he walks, runs (double-tap), jumps with a correct arc, punches,
   kicks, blocks, gets hit, is knocked down, gets up, and can win or lose a
   round against the AI or a native fighter.
 * He also works end-to-end **inside an RPG battle** (imported → assigned as an
   enemy → fought in the playtest runtime) with no console errors.
-* He is still **silent**: `.snd` import does not exist yet.
+* He now **sounds** like himself: `kfm.snd` is imported (12 WAVs), `PlaySnd`
+  resolves `F`-prefixed (group,index) pairs through his bank, and HitDef
+  `hitsound`/`guardsound` play the authored samples from the attacker's bank.
+  Characters without a bank keep the synthesized cues.
 * Throw/command-grab states are parsed but not simulated (see §7).
 
 Branch state:
@@ -52,7 +55,7 @@ Branch state:
 | --- | --- |
 | Branch | `arena/cd7912f3-rpgfightinggamemaker` (do not rename/switch) |
 | Base | `main` @ `0da8a44` |
-| HEAD | `de8ac36` |
+| HEAD | see `git log -1` (this doc lands with the SND import commit) |
 | Open PR | #1 (`Arena/cd7912f3 rpgfightinggamemaker`) |
 | Dev server | Vite on `0.0.0.0:5199`, live preview |
 
@@ -115,12 +118,17 @@ in this order:
 1. Info/Files resolution via `FileIndex` (path/basename tolerant, DEF picker).
 2. **Coordinate space** — reads `localcoord` from `[Info]` and derives
    `coordScale = 240 / localcoord.height` (1 for native 320×240).
-3. **CNS collection** — every `cns`/`st`/`stcommon`/`stN` file from `[Files]`,
+2. **CNS collection** — every `cns`/`st`/`stcommon`/`stN` file from `[Files]`,
    **plus the `.cmd` file when it contains `[Statedef ...]`**. This is
    essential: MUGEN stores the command router in the `.cmd`.
 4. Sprites from SFF (v1 and v2, linked palettes, RLE5/RLE8/LZ5, raw 8/24/32-bit).
    Group `-1` is MUGEN's "draw nothing" sprite and gets a transparent 1×1 PNG.
 5. Animations from AIR, with boxes scaled by `coordScale`.
+5b. **Sounds** from `[Files] sound = *.snd` (`parseSnd` in `mugen/snd.ts`):
+   a linked list of 16-byte sub-headers (`next`, `length`, 32-bit `group`,
+   32-bit `index`) each followed by a complete RIFF/WAVE payload. Payloads
+   are kept byte-for-byte as `audio/wav` data URLs on
+   `Fighter.sounds["group,index"]`; WAV timings come from the chunk headers.
 6. Stats from `[Data]`/`[Velocity]`/`[Movement]`/`[Size]`, with signs
    normalised (jumps/`walk.back` become positive magnitudes) and scaled by
    `coordScale`. Jump entries are x,y **pairs** (`jump.neu = 0,-33.6`), and
@@ -152,6 +160,8 @@ success. **Do not regress them**; `tests/mugenSemantics.test.ts` guards most.
 | `-1,0` sprite | Draw nothing, not "missing asset". |
 | Common states | `common1.cns` ships with MUGEN, not with the character. States 100/105 (run) are engine-driven; anything unauthored must recover instead of freezing. |
 | Knockdown | 5100/5110 are invulnerable and have no pushbox. |
+| PlaySnd | `value = group, index`; `F5,2` / `S0,0` carry a bank prefix, not a number. Both banks resolve to the character's own sound file here (the maker ships no global bank). Volume is 0..100 with 100 = unity gain. |
+| HitDef sounds | `hitsound` / `guardsound` are (group,index) pairs read from the **attacker's** bank, not the defender's. |
 
 ---
 
@@ -182,6 +192,30 @@ Commit `de8ac36` — *Fix jumping for imported characters*:
 Measured after the fix: KFM jump peak ≈ 101 world units over ~36 airborne
 frames; a native fighter peaks ≈ 65. Both land in state 0.
 
+Commit *Add MUGEN sound import* (this doc's commit):
+
+1. New `src/fight/mugen/snd.ts`: `parseSnd` walks the `ElecbyteSnd` linked
+   list, validates each RIFF/WAVE payload, and reports duplicates, truncation
+   and FLAC payloads as warnings instead of failing the import.
+2. `Fighter.sounds` (`FighterSound { src, duration, sampleRate }`) keyed
+   `"group,index"`; the importer fills it from `[Files] sound`.
+3. Runtime: `parseSoundRef` understands `F`/`S` prefixes; `PlaySnd` resolves
+   through the bank (`playBankedSound`) and only falls back to the synthesized
+   `'select'` cue when the slot is empty. HitDef `hitsound`/`guardsound` now
+   play real samples from the attacker's bank.
+4. `FightWorld.queueSample` → `FightEngine.queueSample`/`drainSamples`, wired
+   into both the Fight Lab overlay and the RPG battle loop.
+5. `FightAudio.playSample`/`preload`: data URL → `decodeAudioData`, cached per
+   data URL; both call sites preload during the round intro so the first hit
+   is already audible. Failure is remembered as `null` and never retried.
+6. Tests: +6 in `tests/kfm.test.ts` (bank shape, PlaySnd routing, hit sample,
+   guard sample, container layout, rejection) and `tests/audio.test.ts` (3).
+
+Gotcha worth remembering: the sub-header's `group`/`index` are **32-bit**, not
+the 16-bit pair the older MUGEN docs imply (`num [2]int32` in Ikemen's
+`sound.go`). Reading them as 16-bit reads `index` as 0 and makes the second
+sample overwrite the first - `kfm.snd` then looks like five copies of `0,0`.
+
 ---
 
 ## 6. Tests
@@ -197,10 +231,11 @@ the sandbox; `node_modules/.bin/vitest` also works). Typecheck with
 | `tests/import.test.ts` | in-memory SFF v2 writer → DEF/CMD/CNS/AIR/SFF import → engine fight; stage import; minimal fallback |
 | `tests/mugenSemantics.test.ts` | regressions for every parser bug in §4.3 |
 | `tests/kfm.test.ts` | the real sample: localcoord normalisation, `.cmd` router, command matching, punch connecting, AI-vs-AI match, jump arc, walk vs run, knockdown |
+| `tests/audio.test.ts` | `FightAudio` sample path in jsdom: decode-on-first-trigger, `preload` dedupe, zero-volume skip |
 | `tests/kfmBattle.test.ts` | import → register as enemy → real RPG battle duel in the playtest runtime, zero console errors |
 | `tests/game.test.ts` | maps, events, inn, shop, dungeon battle, saves, menu |
 | `tests/editor.test.ts` | mounts every editor tab against the demo project |
-| `tests/dom.ts` | jsdom harness (canvas/audio stubs). DOM tests must install it themselves |
+| `tests/dom.ts` | jsdom harness (canvas/audio stubs). DOM tests must install it themselves. `stubFetch` serves data URLs, `stubSamplePlayback` records started buffers |
 
 Notes and traps:
 
@@ -215,29 +250,24 @@ Notes and traps:
 
 ## 7. Known gaps / next steps (ordered by value)
 
-1. **MUGEN sound import (SND).** Characters are silent. `kfm.snd` is a v1 SND
-   container (WAV payloads); implement `src/fight/mugen/snd.ts`, attach sounds
-   to `Fighter`, and map `PlaySnd` values (`value = group, index`) in the
-   runtime instead of the current generic `queueSound('select')`. This is the
-   most user-visible remaining gap.
-2. **Throws / command grabs.** `TargetBind`, `TargetState`, `TargetLifeAdd`
+1. **Throws / command grabs.** `TargetBind`, `TargetState`, `TargetLifeAdd`
    are parsed but ignored (case list in `executeController` returns `false`),
    so KFM's throw plays as a close-range strike. Needs a bound-target concept
    in the runtime and the opponent's throw-received states (820/821/822).
-3. **`attackdist` / `ReversalDef` / `HitOverride` / `NotHitBy` guards.** KFM
+2. **`attackdist` / `ReversalDef` / `HitOverride` / `NotHitBy` guards.** KFM
    relies on `ReversalDef` for counters and on `NotHitBy` while lying down;
    lying down is handled natively, the others are not.
-4. **`moveguarded`** always returns 0, so guard-cancel combos cannot fire.
-5. **AI for imported characters** only uses single-button commands plus its own
+3. **`moveguarded`** always returns 0, so guard-cancel combos cannot fire.
+4. **AI for imported characters** only uses single-button commands plus its own
    heuristics; it never performs motion inputs. KFM vs KFM works but looks
    simple. `chooseAiAttack` in `engine.ts` is the place to extend.
-6. **`common1.cns` parity.** The engine supplies its own common states. If a
+5. **`common1.cns` parity.** The engine supplies its own common states. If a
    character depends on MUGEN's exact common behaviour, differences will show.
    Shipping a small built-in `common1.cns` interpreter is the long-term fix.
-7. **Standalone export.** Projects export/import as JSON, but there is no
+6. **Standalone export.** Projects export/import as JSON, but there is no
    packaged playable build (README "Not yet built").
-8. **Editor niceties.** Region painting, map copy/paste, ACT palette authoring.
-9. **Performance.** Importing a full 720p character takes ~2.2s and produces a
+7. **Editor niceties.** Region painting, map copy/paste, ACT palette authoring.
+8. **Performance.** Importing a full 720p character takes ~2.2s and produces a
    ~1.75 MB fighter JSON (mostly sprite data URLs). Acceptable today; a sprite
    atlas or blob store would help for multiple characters.
 
@@ -271,13 +301,19 @@ Notes and traps:
 ```
 $ node node_modules/typescript/bin/tsc --noEmit      # clean, no output
 $ node node_modules/vitest/vitest.mjs run
-  Test Files  7 passed (7)
-       Tests  28 passed (28)
-$ node node_modules/vite/bin/vite.js build           # built in ~230ms
+  Test Files  8 passed (8)
+       Tests  37 passed (37)
+$ node node_modules/vite/bin/vite.js build           # built in ~200ms
   dist/assets/kfm720-*.sff   937.02 kB              # sample fingerprinted
+  dist/assets/kfm-*.snd       76.63 kB              # sound bank fingerprinted
 ```
 
 KFM import result (current): `scale = 0.3333`, `walkFwd = 3.2`,
 `walkBack = 2.933`, `jumpNeutral = 11.2`, `yaccel = 0.5867`, 241 sprites,
 118 animations, 74 states, 37 commands, `[Statedef -1]` with 38 controllers,
-warnings = localcoord note + engine common state file note.
+**12 sounds**, warnings = localcoord note + engine common state file note.
+
+Sound bank (`kfm.snd`, v4): keys `0,0`–`0,4`, `1,1`, `5,0`, `6,0`, `11,0`,
+`40,0`, `100,0`, `800,0`; sample rates 8 kHz / 11.025 kHz / 22.05 kHz; total
+audio ≈ 5.9 s. `hitsound = 5,0` and `guardsound = 6,0` on his light punch, and
+`PlaySnd value = 0,0` on state 200, all come from this file.

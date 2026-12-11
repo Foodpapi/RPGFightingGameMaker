@@ -427,6 +427,12 @@ export class BattleSession {
       difficulty: enemy?.aiDifficulty ?? this.project.system.fightDifficulty,
       autoStart: true,
     });
+    // Warm the characters' voices during the round intro so the first hit of
+    // the duel is audible; decoding is asynchronous in every browser.
+    this.fightAudio.preload([
+      ...Object.values(playerFighter.sounds ?? {}).map((sample) => sample.src),
+      ...Object.values(enemyFighter.sounds ?? {}).map((sample) => sample.src),
+    ]);
     this.duelActive = true;
     this.keyboard.attach();
     this.keyboard.clear();
@@ -444,6 +450,7 @@ export class BattleSession {
           while (this.accumulated >= DUEL_STEP && steps < 6) {
             this.engine.update(this.keyboard.getInput(0), null);
             for (const sound of this.engine.drainSounds()) this.fightAudio.play(sound);
+            for (const sample of this.engine.drainSamples()) this.fightAudio.playSample(sample.src, sample.volume);
             this.accumulated -= DUEL_STEP;
             steps++;
           }

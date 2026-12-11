@@ -576,6 +576,15 @@ export interface FighterStats {
   airjuggle: number;
 }
 
+/** One WAV sample from a MUGEN sound bank, ready for the audio graph. */
+export interface FighterSound {
+  /** `data:audio/wav;base64,...` */
+  src: string;
+  /** Playback length in seconds, from the WAV chunk headers. */
+  duration: number;
+  sampleRate: number;
+}
+
 export interface Fighter {
   id: string;
   name: string;
@@ -602,6 +611,12 @@ export interface Fighter {
    * runtime applies it to state controller values and trigger distances.
    */
   coordScale?: number;
+  /**
+   * Sound bank, keyed `"group,index"` - the coordinates PlaySnd and
+   * HitDef `hitsound` / `guardsound` use. Sounds owned by the fighter are
+   * silent `F` entries (`F5,2`), which resolve through here.
+   */
+  sounds?: Record<string, FighterSound>;
   ai: FighterAI;
   /** MUGEN constants (data section and constants) used by expressions. */
   constants: Record<string, number>;

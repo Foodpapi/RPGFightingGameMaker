@@ -133,8 +133,8 @@ Not yet built:
 * `.rfgm` project **export as a standalone playable build** – projects export as
   JSON today (import/export works), but there is no standalone runtime package
   yet.
-* MUGEN sound (SND) import and ACT palette-swap authoring UI — imported
-  characters, including Kung Fu Man, currently fight silently.
+* ACT palette-swap authoring UI — characters import with the palette their
+  sprites already carry, and authoring alternates is not offered yet.
 * `common1.cns` is not shipped with characters, so the engine supplies its own
   versions of those states (running, guarding, hit reactions, knockdown and
   wake-up) instead of reading MUGEN's file.

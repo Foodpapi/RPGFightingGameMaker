@@ -5,13 +5,17 @@
    Partial characters receive engine fallback states so they stay playable.
    ========================================================================= */
 
-import { AnimFrame, Box, Fighter, FighterAnimation, FighterCommand, FighterSprite, FighterState, FightStage, StageLayer } from '../../data/types';
+import {
+  AnimFrame, Box, Fighter, FighterAnimation, FighterCommand, FighterSound, FighterSprite, FighterState,
+  FightStage, StageLayer,
+} from '../../data/types';
 import { makeFighterStats } from '../nativeArt';
 import { parseAir } from './air';
 import { parseCmd } from './cmd';
 import { parseCns, withFallbackStates } from './cns';
 import { parseIni, readFloat, readInt, splitList } from './ini';
 import { parseSff, SffFile, SffSprite } from './sff';
+import { parseSnd } from './snd';
 import { Pix } from '../../data/png';
 import { uid } from '../../util';
 
@@ -180,6 +184,23 @@ export function importMugenFighter(files: MugenFile[], preferredDef?: string): M
   const airText = textOf(airFile);
   const air = parseAir(airText);
   warnings.push(...air.warnings);
+
+  // ------------------------------ sounds --------------------------------
+  // `sound = kfm.snd` in [Files]. A character without one is legal; it then
+  // fights silently instead of losing its voices only.
+  const sndFile = index.find(def.get('Files', 'sound'), defFile.path);
+  const sounds: Record<string, FighterSound> = {};
+  if (sndFile) {
+    try {
+      const bank = parseSnd(sndFile.data);
+      warnings.push(...bank.warnings);
+      for (const [key, sound] of bank.sounds) {
+        sounds[key] = { src: sound.src, duration: sound.duration, sampleRate: sound.sampleRate };
+      }
+    } catch (error) {
+      warnings.push(`Could not read ${sndFile.path}: ${error instanceof Error ? error.message : String(error)}`);
+    }
+  }
 
   // MUGEN ships common state files (data/common1.cns) with the engine, not the
   // character, so a character folder legitimately references one we lack.
@@ -516,6 +537,7 @@ export function importMugenFighter(files: MugenFile[], preferredDef?: string): M
     icon: portrait,
     scale: coordScale,
     coordScale,
+    sounds,
     ai: { ...DEFAULT_FIGHTER_AI },
     constants: dataConstants,
     warnings,

@@ -70,6 +70,14 @@ interface SoundEvent {
   at: number;
 }
 
+/** A character sample pulled from an imported sound bank. */
+export interface SampleEvent {
+  src: string;
+  /** MUGEN's 0..100 volume scale; 100 = unity gain. */
+  volume: number;
+  at: number;
+}
+
 const BUTTON_ORDER = ['x', 'y', 'z', 'a', 'b', 'c'];
 
 export class FightEngine implements FightWorld {
@@ -99,6 +107,7 @@ export class FightEngine implements FightWorld {
   roundWinner: 0 | 1 | -1 = -1;
   private roundReason: FightResult['reason'] = 'ko';
   private soundQueue: SoundEvent[] = [];
+  private sampleQueue: SampleEvent[] = [];
   private aiStates: [AiState, AiState];
   private previousButtons: [Set<string>, Set<string>] = [new Set(), new Set()];
   private difficulty: 'easy' | 'normal' | 'hard';
@@ -182,6 +191,22 @@ export class FightEngine implements FightWorld {
   drainSounds(): FightSound[] {
     const out = this.soundQueue.map((s) => s.name);
     this.soundQueue = [];
+    return out;
+  }
+
+  /**
+   * Character samples are queued alongside the synthesized cues. Playback
+   * order matters as little as it does for cues, but the queue is bounded so a
+   * runaway PlaySnd cannot grow without limit.
+   */
+  queueSample(src: string, volume = 100): void {
+    this.sampleQueue.push({ src, volume, at: this.gameTime });
+    if (this.sampleQueue.length > 20) this.sampleQueue.shift();
+  }
+
+  drainSamples(): SampleEvent[] {
+    const out = this.sampleQueue;
+    this.sampleQueue = [];
     return out;
   }
 
