@@ -162,12 +162,21 @@ different ways, and two of them are silent:
 | Trigger vocabulary | 20% | **99.99%** — 47,610 references across 7 real characters, 4 unanswered |
 | Trigger *semantics* (what the trigger returns) | 20% | **~90%** — a few dozen are present but return a constant |
 | Effect rendering (`AfterImage`, `Explod` depth/params, `PalFX`) | 12% | **~90%** — trails apply their colour transform; explod `id`/`sprpriority`/`postype` honoured |
-| `Helper` parameter coverage | 8% | **~70%** — spawn/anim/scale/bindings/palettes work; 15 of Ikemen's 36 remain |
+| `Helper` parameters | 8% | **16 of Ikemen's 38 read**, but every one the reference corpus uses (see below) |
 | Import fidelity (SFF/palette/paths/`[Size]`/localcoord) | 10% | **95%** |
 | Ikemen extensions (`.zss`/Lua, `Const` overrides, tag mode) | 5% | **~10%** — ZSS characters do not load at all |
 
 Weighted: **≈95%** for a typical MUGEN-`mugenversion 1.0` character, **≈97%** for
 a MUGEN 1.0 character that uses no ZSS and no Lua.
+
+The `Helper` row is deliberately unweighted by parameter count. Ikemen's
+`Helper` takes 38 parameters and this engine reads 16 of them, but the 22 it
+does not read - `clsnproxy`, `extendsmap`, `inheritchannels`, `kovelocity`,
+`preserve`, `standby`, `ownclsnscale`, `ownprojectile`, `map`, `redirectid`, and
+the eight collision-box and `size.*` fields - are used **zero** times across the
+seven reference characters. Counting them as equal weight would understate how
+a real downloaded character behaves, which is the number this table is meant to
+answer. `npm run audit:corpus` reports both views.
 
 Parameter coverage is measured the same way as the vocabulary, and it is the
 number that was previously invisible:
