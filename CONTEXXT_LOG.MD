@@ -35,7 +35,7 @@ app via Electron (`electron/main.cjs`, `electron/preload.cjs`). Tests use Vitest
 
 ## 2. Current status (one screen)
 
-* **105/105 tests pass** across 14 files, `tsc --noEmit` is clean, `vite build`
+* **115/115 tests pass** across 15 files, `tsc --noEmit` is clean, `vite build`
   succeeds and fingerprints the bundled MUGEN sample (`.sff` and `.snd`).
 * The real MUGEN character **Kung Fu Man (720p)** now imports and genuinely
   fights: he walks, runs (double-tap), jumps with a correct arc, punches,
@@ -58,7 +58,7 @@ app via Electron (`electron/main.cjs`, `electron/preload.cjs`). Tests use Vitest
   floor. `[Size]`, Clsn3 and real body distances made the throw trigger at all.
 * **Imports use the full MUGEN vocabulary**: 55/55 documented controllers and
   120/120 documented triggers, with `tests/controllers.test.ts` pinning both.
-* Remaining fidelity gaps are explod `postype`, then imported-character AI motion inputs (see §7).
+* Remaining fidelity gaps are imported-character AI motion inputs, then common1.cns parity (see §7).
 
 Branch state:
 
@@ -305,8 +305,12 @@ Notes and traps:
    (`1.8 * damage` dizzy, `1.5 * guard`, supers drain none/fewer), as does
    `ctrl` reading through the stun flags. `DizzySet`/`GuardBreakSet` and all
    four point controllers work. See `tests/points.test.ts`.
-4. **Explod `postype`.** Explod positions are owner-relative; `postype =
-   p2`/`front`/`back` are not distinguished. (Helpers *do* honour all four.)
+4. ~~Explod `postype`.~~ **Done.** All seven anchors resolve (`p1`, `p2`,
+   `front`, `back`, `left`, `right`, `none`), following Ikemen's own
+   `Explod.setPos` rather than `helperPos` - the two differ, notably in that
+   `front`/`back` offsets are *not* mirrored by facing. `bindtime` (default 1)
+   pins an explod to its anchor, and `ModifyExplod` now re-targets an existing
+   explod instead of spawning a duplicate. See `tests/postype.test.ts`.
 5. **AI for imported characters** only uses single-button commands plus its own
    heuristics; it never performs motion inputs. KFM vs KFM works but looks
    simple. `chooseAiAttack` in `engine.ts` is the place to extend.
@@ -349,7 +353,7 @@ Notes and traps:
 $ node node_modules/typescript/bin/tsc --noEmit      # clean, no output
 $ node node_modules/vitest/vitest.mjs run
   Test Files  11 passed (11)
-       Tests  105 passed (105)
+       Tests  115 passed (115)
 $ node node_modules/vite/bin/vite.js build           # built in ~216ms
 ```
 

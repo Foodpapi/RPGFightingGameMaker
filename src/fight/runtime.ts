@@ -57,6 +57,8 @@ export interface FightWorld {
   removeHelpersFrom(parent: FighterRuntime, id: number | null): void;
   /** `BGPalFX` tints the stage; the engine owns the current effect. */
   setBackgroundPalette(effect: PaletteEffect): void;
+  /** `ModifyExplod`: re-target an existing explod instead of spawning one. */
+  modifyExplodFrom(owner: FighterRuntime, params: Map<string, string>, context: TriggerContext): void;
   /** The `AllPalFX` in force this frame, if any character asked for one. */
   allPalette?(): PaletteEffect | null;
 }
@@ -217,7 +219,26 @@ export interface ExplodInstance {
   helper?: boolean;
   facing: 1 | -1;
   gravity: number;
+  /**
+   * MUGEN `postype`. The anchor the explod was placed against:
+   * `p1`/`p2` = that character's axis, `front`/`back` = the body edge that
+   * character is facing toward/away from, `left`/`right` = their edges in
+   * absolute screen terms, `none` = absolute stage coordinates.
+   */
+  postype?: ExplodPostype;
+  /**
+   * `bindtime`: while non-zero the explod tracks its owner's position instead of
+   * drifting on its own velocity. MUGEN only honours this while not paused.
+   */
+  bindTime?: number;
+  /** Offset from the anchor, in world units, already facing-resolved. */
+  bindOffsetX?: number;
+  bindOffsetY?: number;
+  /** Character a bound explod tracks (owner, or the opponent for `p2`). */
+  bindTarget?: FighterRuntime;
 }
+
+export type ExplodPostype = 'p1' | 'p2' | 'front' | 'back' | 'left' | 'right' | 'none';
 
 /* ------------------------------- hit defs -------------------------------- */
 
@@ -1897,8 +1918,11 @@ export class FighterRuntime {
         this.world.addHelperFrom(this, params, context);
         return false;
       case 'explod':
-      case 'modifyexplod':
         this.world.addExplodFrom(this, params, context, false);
+        return false;
+      case 'modifyexplod':
+        // Re-targets an existing explod; it must not spawn a new one.
+        this.world.modifyExplodFrom(this, params, context);
         return false;
       case 'envshake':
         this.world.addShake(number('time', 20), number('freq', 60));
@@ -2798,6 +2822,78 @@ export class FighterRuntime {
   /** The fighter `Root*` triggers refer to (top of the spawn chain). */
   get rootFighter(): FighterRuntime {
     return this.root ?? this;
+  }
+
+  /** Right body edge (facing-independent), the anchor for `postype = right`. */
+  rightEdge(): number {
+    return this.x + (this.facing === 1 ? this.frontBodyWidth() : this.backBodyWidth());
+  }
+
+  /** Left body edge, the anchor for `postype = left`. */
+  leftEdge(): number {
+    return this.x - (this.facing === 1 ? this.backBodyWidth() : this.frontBodyWidth());
+  }
+
+  /**
+   * Resolve an explod position from its `postype`.
+   *
+   * Follows Ikemen GO's `Explod.setPos` (char.go), which is *not* the same code
+   * as `helperPos`, and the differences matter:
+   *
+   *  - `p1`/`p2`: the anchor is that character's axis, and the offset is
+   *    mirrored by the anchor's own facing (`relativePos[0] *= c.facing`). The
+   *    drawn facing becomes the anchor's facing, so an effect spawned by a
+   *    left-facing character is mirrored with them.
+   *  - `front`/`back`: Ikemen converts these to the absolute left/right body
+   *    edge. The offset is **not** mirrored - its own comment says "postype =
+   *    front does not cause pos to invert based on the character's facing".
+   *  - `left`/`right`: absolute body edges, offset unmirrored.
+   *  - `none`: absolute stage coordinates; the owner is not involved at all.
+   *
+   * This engine has no separate screen space, so everything resolves in stage
+   * space. For `front`/`left`/`right` the drawn facing follows the owner (an
+   * effect pinned to your own front edge should turn with you), which is also
+   * what Ikemen does for `back`.
+   */
+  resolvePostype(postype: ExplodPostype, offsetX: number, offsetY: number): { x: number; y: number; facing: 1 | -1 } {
+    switch (postype) {
+      case 'p2': {
+        // The opponent is the anchor, including its facing and its draw offset -
+        // this is what puts a hit spark on the victim rather than the attacker.
+        const enemy = this.world.opponentOf(this);
+        return {
+          x: enemy.x + enemy.drawOffset[0] + offsetX * enemy.facing,
+          y: enemy.y + offsetY,
+          facing: enemy.facing,
+        };
+      }
+      case 'front':
+        // The body edge the owner faces toward; offset unmirrored.
+        return {
+          x: this.x + this.facing * this.frontBodyWidth() + offsetX,
+          y: this.y + offsetY,
+          facing: this.facing,
+        };
+      case 'back':
+        return {
+          x: this.x - this.facing * this.backBodyWidth() + offsetX,
+          y: this.y + offsetY,
+          facing: this.facing,
+        };
+      case 'left':
+        return { x: this.leftEdge() + offsetX, y: this.y + offsetY, facing: this.facing };
+      case 'right':
+        return { x: this.rightEdge() + offsetX, y: this.y + offsetY, facing: this.facing };
+      case 'none':
+        return { x: offsetX, y: offsetY, facing: this.facing };
+      case 'p1':
+      default:
+        return {
+          x: this.x + this.drawOffset[0] + offsetX * this.facing,
+          y: this.y + offsetY,
+          facing: this.facing,
+        };
+    }
   }
 
   /** Front body width from Clsn3 when authored, else the DEF `[Size]` value. */

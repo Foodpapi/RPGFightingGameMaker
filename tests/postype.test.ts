@@ -1,0 +1,329 @@
+/* Explod `postype`, and `bindtime`.
+
+   Every explod used to be placed relative to its owner's axis:
+
+       x = owner.x + pos.x * owner.facing
+
+   which meant `postype = p2` put a hit spark on the *attacker* instead of the
+   victim, and `front`/`back` ignored the body edge entirely. That is visible
+   immediately on any character whose hit effects or dust are anchored to the
+   opponent's body.
+
+   The resolver follows Ikemen GO's `helperPos` (char.go), which is the
+   authoritative implementation:
+
+     p1     owner's axis,        offset mirrored by owner.facing
+     p2     the opponent's axis, offset mirrored by opponent.facing
+     front  the body edge the owner faces,   offset UNMIRRORED
+     back   the body edge behind the owner,  offset UNMIRRORED
+     left   owner's left edge in absolute terms,  offset unmirrored
+     right  owner's right edge in absolute terms, offset unmirrored
+     none   absolute stage coordinates           offset unmirrored
+
+   Explods also report `facing = facing * anchor.facing`, so an effect authored
+   facing forward appears on the correct side of a mirrored parent. */
+
+import { describe, expect, it } from 'vitest';
+import { readFileSync, readdirSync, statSync } from 'node:fs';
+import { join, relative } from 'node:path';
+import { getBuiltinStage } from '../src/data/art';
+import { FightStage, Fighter, StateController } from '../src/data/types';
+import { FightEngine } from '../src/fight/engine';
+import { importMugenFighter, MugenFile } from '../src/fight/mugen/import';
+
+const KFM_DIR = 'samples/mugen/kfm720';
+
+function loadFolder(dir: string): MugenFile[] {
+  const files: MugenFile[] = [];
+  const walk = (current: string): void => {
+    for (const name of readdirSync(current)) {
+      const path = join(current, name);
+      if (statSync(path).isDirectory()) walk(path);
+      else files.push({ path: relative(process.cwd(), path).replace(/\\/g, '/'), data: new Uint8Array(readFileSync(path)) });
+    }
+  };
+  walk(dir);
+  return files;
+}
+
+function kfm(): Fighter {
+  return importMugenFighter(loadFolder(KFM_DIR), 'kfm720.def').value;
+}
+
+function stage(): FightStage {
+  const builtin = getBuiltinStage('verdant');
+  return {
+    id: 'stage_postype',
+    name: builtin.name,
+    author: 'test',
+    source: 'native',
+    width: builtin.width,
+    floorY: builtin.floorY,
+    leftBound: 20,
+    rightBound: builtin.width - 20,
+    zoom: 1,
+    layers: builtin.layers.map((layer) => ({ ...layer, frames: [{ src: layer.src, ticks: 1 }] })),
+    bgm: '',
+    warnings: [],
+    createdAt: new Date().toISOString(),
+    updatedAt: new Date().toISOString(),
+  };
+}
+
+const neutral = () => ({ up: false, down: false, left: false, right: false, buttons: [] as string[] });
+
+function controller(type: string, params: Record<string, string>): StateController {
+  return {
+    type,
+    params: Object.entries(params).map(([key, value]) => ({ key, value })),
+    triggerAll: [],
+    triggers: ['Time = 0'],
+    triggerGroups: [['Time = 0']],
+  };
+}
+
+/** A fighter with a one-shot state holding the given controllers. */
+function withState(fighter: Fighter, id: number, controllers: StateController[]): Fighter {
+  fighter.states.push({
+    id,
+    name: `Test Postype ${id}`,
+    type: 'S',
+    moveType: 'A',
+    physics: 'S',
+    anim: 0,
+    ctrl: false,
+    controllers,
+  });
+  return fighter;
+}
+
+function makeEngine(fighter: Fighter): FightEngine {
+  const engine = new FightEngine({
+    stage: stage(),
+    sides: [{ fighter, ai: false }, { fighter: kfm(), ai: false }],
+    rounds: 1,
+    timerSeconds: 90,
+    autoStart: true,
+  });
+  for (let i = 0; i < 130; i++) engine.update(neutral(), neutral());
+  // KFM's body is ~21.3 wide in front and ~20 behind at this scale; keep the two
+  // fighters well apart so nothing is pushed or moved by collision.
+  engine.fighters[0].x = 300;
+  engine.fighters[1].x = 420;
+  return engine;
+}
+
+const UNIT = 1 / 3; // KFM's localcoord scale: 3 authored units per world unit
+
+describe('explod postype', () => {
+  it('anchors p1 on the owner and p2 on the opponent', () => {
+    const engine = makeEngine(withState(kfm(), 7300, [
+      controller('Explod', { anim: '0', postype: 'p1', pos: '40,-20' }),
+      controller('Explod', { anim: '0', postype: 'p2', pos: '40,-20' }),
+    ]));
+    engine.fighters[0].facing = 1;
+    engine.fighters[1].facing = -1;
+    engine.fighters[0].setState(7300, true);
+    engine.update(neutral(), neutral());
+
+    const byPostype = new Map(engine.explods.map((explod) => [explod.postype, explod]));
+    const p1 = byPostype.get('p1')!;
+    const p2 = byPostype.get('p2')!;
+
+    // p1: owner axis + pos.x * owner.facing (owner faces right).
+    expect(p1.x).toBeCloseTo(300 + 40 * UNIT, 1);
+    expect(p1.y).toBeCloseTo(-20 * UNIT, 1);
+
+    // p2: opponent axis, offset mirrored by the *opponent's* facing (-1).
+    expect(p2.x).toBeCloseTo(420 - 40 * UNIT, 1);
+    expect(p2.y).toBeCloseTo(-20 * UNIT, 1);
+
+    // The opponent is to the right, so a p2-anchored spark really is right of p1.
+    expect(p2.x).toBeGreaterThan(p1.x);
+  });
+
+  it('anchors front and back on the body edges', () => {
+    const engine = makeEngine(withState(kfm(), 7301, [
+      controller('Explod', { anim: '0', postype: 'front', pos: '10,0' }),
+      controller('Explod', { anim: '0', postype: 'back', pos: '10,0' }),
+    ]));
+    const owner = engine.fighters[0];
+    owner.facing = 1;
+    owner.setState(7301, true);
+    engine.update(neutral(), neutral());
+
+    const byPostype = new Map(engine.explods.map((explod) => [explod.postype, explod]));
+    const front = byPostype.get('front')!;
+    const back = byPostype.get('back')!;
+    const frontWidth = owner.frontBodyWidth();
+    const backWidth = owner.backBodyWidth();
+
+    // `front` sits past the leading edge; `back` sits behind the trailing edge.
+    // Both offsets are applied unmirrored - Ikemen's own comment notes that
+    // "postype = front does not cause pos to invert based on facing".
+    expect(front.x).toBeCloseTo(owner.x + frontWidth + 10 * UNIT, 1);
+    expect(back.x).toBeCloseTo(owner.x - backWidth + 10 * UNIT, 1);
+    expect(front.x).toBeGreaterThan(owner.x);
+    expect(back.x).toBeLessThan(owner.x);
+  });
+
+  it('treats left and right as absolute edges and none as stage coordinates', () => {
+    const engine = makeEngine(withState(kfm(), 7302, [
+      controller('Explod', { anim: '0', postype: 'left', pos: '5,0' }),
+      controller('Explod', { anim: '0', postype: 'right', pos: '5,0' }),
+      controller('Explod', { anim: '0', postype: 'none', pos: '200,-100' }),
+    ]));
+    const owner = engine.fighters[0];
+    owner.facing = 1;
+    owner.setState(7302, true);
+    engine.update(neutral(), neutral());
+
+    const byPostype = new Map(engine.explods.map((explod) => [explod.postype, explod]));
+    // `left`/`right` are not mirrored by facing, unlike p1.
+    expect(byPostype.get('left')!.x).toBeCloseTo(owner.leftEdge() + 5 * UNIT, 1);
+    expect(byPostype.get('right')!.x).toBeCloseTo(owner.rightEdge() + 5 * UNIT, 1);
+    // `none` ignores the owner entirely: absolute stage coordinates.
+    expect(byPostype.get('none')!.x).toBeCloseTo(200 * UNIT, 1);
+    expect(byPostype.get('none')!.y).toBeCloseTo(-100 * UNIT, 1);
+  });
+
+  it('reads a comma-list `pos` instead of collapsing it to zero', () => {
+    // `pos = 60,-40` evaluated as a single expression is 0, which used to park
+    // every explod exactly on its owner's axis.
+    const engine = makeEngine(withState(kfm(), 7303, [
+      controller('Explod', { anim: '0', postype: 'p1', pos: '60,-40' }),
+    ]));
+    engine.fighters[0].facing = 1;
+    engine.fighters[0].setState(7303, true);
+    engine.update(neutral(), neutral());
+    const explod = engine.explods[0];
+    expect(explod.x).not.toBeCloseTo(engine.fighters[0].x, 0);
+    expect(explod.x).toBeCloseTo(engine.fighters[0].x + 60 * UNIT, 1);
+    expect(explod.y).toBeCloseTo(-40 * UNIT, 1);
+  });
+
+  it('mirrors both the offset and the drawn facing with a left-facing owner', () => {
+    const engine = makeEngine(withState(kfm(), 7304, [
+      controller('Explod', { anim: '0', postype: 'p1', pos: '40,0' }),
+    ]));
+    // Owner now on the right of its opponent, facing left.
+    engine.fighters[0].x = 500;
+    engine.fighters[1].x = 300;
+    engine.fighters[0].facing = -1;
+    engine.fighters[0].setState(7304, true);
+    engine.update(neutral(), neutral());
+
+    const explod = engine.explods[0];
+    // Placed to the owner's left (in its facing), and drawn facing left with it:
+    // Ikemen's setPos sets `e.facing = c.facing` for p1/p2, so an effect spawned
+    // by a left-facing character is mirrored along with them.
+    expect(explod.x).toBeCloseTo(500 - 40 * UNIT, 1);
+    expect(explod.facing).toBe(-1);
+  });
+});
+
+describe('explod bindtime', () => {
+  it('tracks the owner while bound instead of drifting', () => {
+    const engine = makeEngine(withState(kfm(), 7305, [
+      controller('Explod', { anim: '0', postype: 'p1', pos: '30,0', bindtime: '-1' }),
+    ]));
+    engine.fighters[0].setState(7305, true);
+    engine.update(neutral(), neutral());
+    const explod = engine.explods[0];
+    const offset = explod.x - engine.fighters[0].x;
+
+    // Move the owner 50 units. A bound explod must follow; an unbound one would
+    // stay where it spawned.
+    for (let i = 0; i < 10; i++) {
+      engine.fighters[0].x += 5;
+      engine.update(neutral(), neutral());
+    }
+    expect(engine.fighters[0].x).toBeCloseTo(350, 0);
+    expect(explod.x - engine.fighters[0].x).toBeCloseTo(offset, 1);
+  });
+
+  it('releases the explod when bindtime runs out', () => {
+    const engine = makeEngine(withState(kfm(), 7306, [
+      controller('Explod', { anim: '0', postype: 'p1', pos: '30,0', bindtime: '3', vel: '0,0' }),
+    ]));
+    engine.fighters[0].setState(7306, true);
+    engine.update(neutral(), neutral());
+    const explod = engine.explods[0];
+
+    // Bound for three frames, then released.
+    for (let i = 0; i < 3; i++) engine.update(neutral(), neutral());
+    expect(explod.bindTime).toBe(0);
+    const releasedX = explod.x;
+
+    engine.fighters[0].x += 60;
+    engine.update(neutral(), neutral());
+    // A released explod stays put even though its owner walked away.
+    expect(explod.x).toBeCloseTo(releasedX, 1);
+  });
+
+  it('keeps an explicitly unbound explod in place while the owner moves', () => {
+    // `bindtime` defaults to 1, so being truly static has to be asked for.
+    const engine = makeEngine(withState(kfm(), 7307, [
+      controller('Explod', { anim: '0', postype: 'p1', pos: '30,0', bindtime: '0' }),
+    ]));
+    engine.fighters[0].setState(7307, true);
+    engine.update(neutral(), neutral());
+    const spawnedX = engine.explods[0].x;
+
+    engine.fighters[0].x += 60;
+    engine.update(neutral(), neutral());
+    expect(engine.explods[0].x).toBeCloseTo(spawnedX, 1);
+  });
+
+  it('defaults bindtime to 1, binding a new explod for its first tick', () => {
+    const engine = makeEngine(withState(kfm(), 7308, [
+      controller('Explod', { anim: '0', postype: 'p1', pos: '30,0' }),
+    ]));
+    engine.fighters[0].setState(7308, true);
+    engine.update(neutral(), neutral());
+    const explod = engine.explods[0];
+    // MUGEN's Explod defaults bindtime to 1 ("not documented but confirmed").
+    expect(explod.bindTime).toBe(1);
+
+    engine.fighters[0].x += 60;
+    engine.update(neutral(), neutral());
+    // It followed the owner across that one bound tick...
+    expect(explod.x - engine.fighters[0].x).toBeCloseTo(30 * UNIT, 1);
+    expect(explod.bindTime).toBe(0);
+
+    engine.fighters[0].x += 60;
+    engine.update(neutral(), neutral());
+    // ...and is released afterwards.
+    expect(explod.x).not.toBeCloseTo(engine.fighters[0].x + 30 * UNIT, 0);
+  });
+});
+
+describe('ModifyExplod', () => {
+  it('re-targets an existing explod instead of spawning another', () => {
+    // Both states must exist before the engine is built: it resolves state ids
+    // at construction, so a state pushed afterwards is invisible to the runtime.
+    const fighter = kfm();
+    withState(fighter, 7309, [
+      controller('Explod', { anim: '0', postype: 'p1', pos: '30,0', bindtime: '0' }),
+    ]);
+    withState(fighter, 7310, [
+      controller('ModifyExplod', { id: '-1', postype: 'p2', pos: '10,0' }),
+    ]);
+    const engine = makeEngine(fighter);
+    const owner = engine.fighters[0];
+    owner.setState(7309, true);
+    engine.update(neutral(), neutral());
+    expect(engine.explods).toHaveLength(1);
+    const before = engine.explods[0].x;
+
+    engine.fighters[1].x = 420;
+    owner.setState(7310, true);
+    engine.update(neutral(), neutral());
+    // Still exactly one explod: ModifyExplod must not duplicate it.
+    expect(engine.explods).toHaveLength(1);
+    // ...and it moved to the new anchor (the opponent's axis).
+    expect(engine.explods[0].postype).toBe('p2');
+    expect(engine.explods[0].x).not.toBeCloseTo(before, 1);
+    expect(engine.explods[0].x).toBeCloseTo(420 - 10 * UNIT, 1);
+  });
+});

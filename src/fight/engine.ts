@@ -10,7 +10,7 @@ import { TriggerContext } from './expression';
 import { relativeDirection } from './mugen/cmd';
 import {
   ExplodInstance, FighterRuntime, FightSound, FightWorld, InputSnapshot,
-  PaletteEffect, ProjectileInstance, ResolvedHitDef, SparkInstance, SparkKind,
+  ExplodPostype, PaletteEffect, ProjectileInstance, ResolvedHitDef, SparkInstance, SparkKind,
   boxesOverlap, resolveHitDef,
 } from './runtime';
 
@@ -226,6 +226,49 @@ export class FightEngine implements FightWorld {
     const out = this.sampleQueue;
     this.sampleQueue = [];
     return out;
+  }
+
+  /**
+   * `ModifyExplod`: re-target an existing explod rather than spawning another.
+   * MUGEN matches by `id` and (optionally) `index`, then applies only the
+   * parameters present. Spawning a new explod instead - which is what this used
+   * to do - duplicates every effect the controller touches.
+   */
+  modifyExplodFrom(owner: FighterRuntime, params: Map<string, string>, context: TriggerContext): void {
+    const get = (...keys: string[]): string | undefined => {
+      for (const key of keys) {
+        const value = params.get(key);
+        if (value !== undefined) return value;
+      }
+      return undefined;
+    };
+    const id = get('id') !== undefined ? Math.round(evalNumber(get('id') ?? '-1', context, -1)) : null;
+    const index = get('index') !== undefined ? Math.round(evalNumber(get('index') ?? '0', context, 0)) : null;
+    const mine = this.explods.filter((explod) => explod.owner === owner && (id === null || id < 0 || explod.animNo === id));
+    const targets = index === null || index < 0 ? mine : mine.slice(index, index + 1);
+    if (targets.length === 0) return;
+    const units = owner.unitScale;
+    const posList = splitMugenList(get('pos') ?? '');
+    const hasPos = get('pos') !== undefined || get('pos.x') !== undefined || get('pos.y') !== undefined;
+    const px = evalNumber(get('pos.x') ?? posList[0] ?? '0', context, 0) * units;
+    const py = evalNumber(get('pos.y') ?? posList[1] ?? '0', context, 0) * units;
+    const postypeRaw = get('postype');
+    for (const explod of targets) {
+      if (postypeRaw !== undefined) explod.postype = postypeRaw.trim().toLowerCase() as ExplodPostype;
+      if (hasPos) {
+        const anchored = owner.resolvePostype(explod.postype ?? 'p1', px, py);
+        explod.x = anchored.x;
+        explod.y = anchored.y;
+        explod.bindOffsetX = px;
+        explod.bindOffsetY = py;
+      }
+      if (get('scale') !== undefined) explod.scale = evalNumber(get('scale') ?? '1', context, 1) * units;
+      if (get('removetime') !== undefined) explod.life = evalNumber(get('removetime') ?? '0', context, explod.life);
+      if (get('bindtime') !== undefined) explod.bindTime = Math.round(evalNumber(get('bindtime') ?? '0', context, 0));
+      if (get('facing') !== undefined) explod.facing = evalNumber(get('facing') ?? '1', context, 1) >= 0 ? 1 : -1;
+      if (get('vel.x') !== undefined) explod.vx = evalNumber(get('vel.x') ?? '0', context, 0) * units * owner.facing;
+      if (get('vel.y') !== undefined) explod.vy = evalNumber(get('vel.y') ?? '0', context, 0) * units;
+    }
   }
 
   /* ------------------------------- helpers ------------------------------ */
@@ -460,18 +503,40 @@ export class FightEngine implements FightWorld {
     };
     const animNo = Math.round(evalNumber(get('anim') ?? get('projanim') ?? '0', context, 0));
     const units = owner.unitScale;
-    const px = evalNumber(get('pos.x') ?? get('postype.x') ?? '0', context, 0) * units;
-    const py = evalNumber(get('pos.y') ?? '0', context, 0) * units;
+    /* `pos = 20, -40` is a comma list (x first). Reading it as a single number
+       returns 0 and silently parks every explod on its owner's axis, so split
+       first - the same bug helpers had. */
+    const posList = splitMugenList(get('pos') ?? '');
+    const px = evalNumber(get('pos.x') ?? get('postype.x') ?? posList[0] ?? '0', context, 0) * units;
+    const py = evalNumber(get('pos.y') ?? get('postype.y') ?? posList[1] ?? '0', context, 0) * units;
     const vx = evalNumber(get('vel.x') ?? get('velocity.x') ?? '0', context, 0) * units;
     const vy = evalNumber(get('vel.y') ?? get('velocity.y') ?? '0', context, 0) * units;
     const life = evalNumber(get('removetime') ?? get('time') ?? (helper ? '120' : '60'), context, helper ? 120 : 60);
     const scale = evalNumber(get('scale') ?? '1', context, 1) * units;
     const opacity = evalNumber(get('trans') ? '1' : (get('opacity') ?? '1'), context, 1);
+    /* Anchoring. Until now every explod was owner-relative, so `postype = p2`
+       put a hit spark on the attacker instead of the victim and `front`/`back`
+       ignored the body edge entirely. `resolvePostype` mirrors Ikemen's
+       `helperPos`, including the facing it reports back. */
+    const postype = (get('postype') ?? 'p1').trim().toLowerCase() as ExplodPostype;
+    const anchored = owner.resolvePostype(postype, px, py);
+    // Binding tracks the owner (or the opponent for `p2`) every frame.
+    const bindChar = postype === 'p2' ? this.opponentOf(owner) : owner;
+    /* MUGEN's Explod `bindtime` defaults to 1, not 0 - an undocumented but
+       confirmed default (char.go: "Not documented but confirmed"). So every
+       explod binds to its anchor for its first tick unless told otherwise. */
+    const bindTime = Math.round(evalNumber(get('bindtime') ?? '1', context, 1));
     this.explods.push({
       owner,
       animNo,
-      x: owner.x + px * owner.facing,
-      y: owner.y + py,
+      x: anchored.x,
+      y: anchored.y,
+      postype,
+      bindTime,
+      bindOffsetX: px,
+      bindOffsetY: py,
+      // `bindtime` keeps a handle on whichever character the anchor belongs to.
+      bindTarget: bindChar,
       vx: vx * owner.facing,
       vy,
       frameIndex: 0,
@@ -483,7 +548,7 @@ export class FightEngine implements FightWorld {
       behind: evalNumber(get('behind') ?? '0', context, 0) !== 0,
       dead: false,
       helper,
-      facing: owner.facing,
+      facing: anchored.facing,
       gravity: evalNumber(get('gravity') ?? '0', context, 0) * units,
     });
     this.queueSound(helper ? 'select' : 'hit');
@@ -930,9 +995,29 @@ export class FightEngine implements FightWorld {
   private updateExplods(): void {
     for (const explod of this.explods) {
       if (explod.dead) continue;
-      explod.x += explod.vx;
-      explod.y += explod.vy;
-      explod.vy += explod.gravity;
+      /* `bindtime` pins the explod to its anchor character: it re-resolves the
+         postype every frame instead of drifting. That is what keeps a dust cloud
+         or a held effect under a moving fighter. When it expires the explod is
+         released with whatever velocity it was given. */
+      if (explod.bindTime && explod.bindTime !== 0 && explod.bindTarget && !explod.bindTarget.dead) {
+        const bound = explod.bindTarget.resolvePostype(
+          explod.postype ?? 'p1',
+          explod.bindOffsetX ?? 0,
+          explod.bindOffsetY ?? 0,
+        );
+        explod.x = bound.x;
+        explod.y = bound.y;
+        explod.facing = bound.facing;
+        if (explod.bindTime > 0) {
+          explod.bindTime--;
+          if (explod.bindTime === 0) explod.bindTime = 0;
+          // A binding of -1 lasts for the explod's whole life.
+        }
+      } else {
+        explod.x += explod.vx;
+        explod.y += explod.vy;
+        explod.vy += explod.gravity;
+      }
       explod.life--;
       if (explod.life <= 0) {
         explod.dead = true;
