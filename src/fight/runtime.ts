@@ -343,6 +343,19 @@ export interface ResolvedHitDef {
    */
   priorityType: 'none' | 'hit' | 'miss' | 'dodge';
   priorityValue: number;
+  /**
+   * `guard.hittime` / `airguard.hittime`: how long a *blocked* hit holds the
+   * blocker in their guard-hit state.
+   *
+   * Distinct from the attack's own hit time, which is what the engine used for
+   * both. A slow heavy attack is often authored with a long `ground.hittime`
+   * but a short `guard.hittime`, so a blocked version recovers quickly -
+   * reusing the attack value made every blocked heavy lock the blocker in place
+   * for the full swing.
+   */
+  guardHittime: number;
+  /** `airguard.velocity`: the pushback of a blocked *air* hit. */
+  airGuardVelocity: [number, number];
   /** `ground.slidetime` / `air.slidetime`: ticks of slide before recovery. */
   groundSlideTime: number;
   airSlideTime: number;
@@ -693,6 +706,12 @@ export function resolveHitDef(
     animType: animTypeOf(get('animtype'), 'light'),
     airAnimType: animTypeOf(get('air.animtype') ?? get('animtype'), 'light'),
     fallAnimType: animTypeOf(get('fall.animtype') ?? get('air.animtype') ?? get('animtype'), 'light'),
+    guardHittime: evalNumber(
+      get('guard.hittime') ?? get('ground.hittime') ?? '12', context, 12,
+    ),
+    airGuardVelocity: scaled(pairOf(parseNumberList(
+      get('airguard.velocity') ?? get('guard.velocity') ?? '-2,0', context, [-2, 0],
+    ), -2)),
     groundSlideTime: evalNumber(get('ground.slidetime') ?? '0', context, 0),
     airSlideTime: evalNumber(get('air.slidetime') ?? get('ground.slidetime') ?? '0', context, 0),
     groundHittime: evalNumber(get('ground.hittime') ?? '12', context, 12),
@@ -4137,7 +4156,9 @@ export class FighterRuntime {
       if (this.world.firstAttacker == null) this.world.firstAttacker = attacker.side;
       this.hitstop = Math.max(3, hit.pauseDefender);
       attacker.hitstop = Math.max(3, hit.pauseAttacker);
-      this.hitStun = Math.max(8, Math.round(hit.groundHittime * 0.6));
+      /* `guard.hittime`, not the attack's hit time: a blocked blow should not
+         hold the blocker for the attacker's full recovery. */
+      this.hitStun = Math.max(4, Math.round(hit.guardHittime));
       // common1.cns' `IkSys_GuardShaking`: a blocked hit enters 150 (stand),
       // 152 (crouch) or 154 (air) and plays that stance's guard-hit animation.
       // The engine used to send every block to 120/130/140, i.e. the *guard*
@@ -4146,10 +4167,14 @@ export class FighterRuntime {
       else if (this.statetype === 'A') this.setState(154);
       else this.setState(150);
       this.ctrl = false;
-      // `guard.velocity` is authored like every other HitDef velocity: negative
-      // means "away from the attacker", which Ikemen resolves as `v * -byf`.
-      this.vx = hit.guardVelocity[0] * -attacker.facing;
-      this.vy = 0;
+      /* Pushback. A blocked *air* hit uses `airguard.velocity`, which is a
+         different number because an airborne blocker should not be launched -
+         the engine used the ground value for both and flung blocked jump-ins
+         away. Both are authored like every other HitDef velocity: negative means
+         "away from the attacker", which Ikemen resolves as `v * -byf`. */
+      const guardVel = this.statetype === 'A' ? hit.airGuardVelocity : hit.guardVelocity;
+      this.vx = guardVel[0] * -attacker.facing;
+      this.vy = this.statetype === 'A' ? guardVel[1] : 0;
       /* `guard.sparkno = -1` is the documented way to keep a blocked hit
          visually quiet; any other value is still drawn with the procedural
          spark, since the imported sprite bank does not contain system effects,

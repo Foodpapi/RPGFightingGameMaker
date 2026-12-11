@@ -545,6 +545,7 @@ function neutralHit(): ResolvedHitDef {
     groundType: 'High', groundHittime: 12, airHittime: 12,
     hitFlag: 'MAF',
     envShakeTime: 0, envShakeAmpl: 6, envShakeFreq: 60,
+    guardHittime: 12, airGuardVelocity: [-2, 0],
     priorityType: 'none', priorityValue: 0,
     animType: 'light', airAnimType: 'light', fallAnimType: 'light',
     groundSlideTime: 0, airSlideTime: 0,
@@ -556,6 +557,48 @@ function neutralHit(): ResolvedHitDef {
     sparkNo: 0, guardSparkNo: 0, airGuard: false, sparkOffset: [0, 0],
   };
 }
+
+describe('guard timing', () => {
+  it('holds a blocker for guard.hittime, not the attack hit time', async () => {
+    /* A slow heavy attack is often authored with a long `ground.hittime` but a
+       short `guard.hittime`, so a blocked version recovers quickly. Reusing the
+       attack value locked every blocked heavy in place for the full swing. */
+    const { resolveHitDef } = await import('../src/fight/runtime');
+    const engine = makeEngine(kfm());
+    const owner = engine.fighters[0]!;
+    const context = (owner as unknown as { createTriggerContext: () => never }).createTriggerContext();
+    const fighter = kfm();
+
+    const hit = resolveHitDef(new Map([
+      ['attr', 'S, NA'],
+      ['ground.hittime', '30'],
+      ['guard.hittime', '6'],
+    ]), fighter, context);
+    expect(hit.groundHittime).toBe(30);
+    expect(hit.guardHittime).toBe(6);
+
+    // Absent guard.hittime falls back to the attack's own hit time.
+    const fallback = resolveHitDef(new Map([['ground.hittime', '20']]), fighter, context);
+    expect(fallback.guardHittime).toBe(20);
+  });
+
+  it('parses airguard.velocity separately from guard.velocity', async () => {
+    const { resolveHitDef } = await import('../src/fight/runtime');
+    const engine = makeEngine(kfm());
+    const owner = engine.fighters[0]!;
+    const context = (owner as unknown as { createTriggerContext: () => never }).createTriggerContext();
+    const fighter = kfm();
+
+    const hit = resolveHitDef(new Map([
+      ['attr', 'S, NA'],
+      ['guard.velocity', '-4, 0'],
+      ['airguard.velocity', '-1.5, -0.5'],
+    ]), fighter, context);
+    expect(hit.guardVelocity[0]).toBeCloseTo(-4);
+    expect(hit.airGuardVelocity[0]).toBeCloseTo(-1.5);
+    expect(hit.airGuardVelocity[1]).toBeCloseTo(-0.5);
+  });
+});
 
 describe('HitDef envshake', () => {
   it('reads the shake the blow itself causes', async () => {

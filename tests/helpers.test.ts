@@ -279,6 +279,7 @@ describe('Helper controller', () => {
       pauseAttacker: 3, pauseDefender: 3,
       groundType: 'High', groundHittime: 12, airHittime: 12,
       hitFlag: 'MAF', priorityType: 'none', priorityValue: 0,
+      guardHittime: 12, airGuardVelocity: [-2, 0],
       envShakeTime: 0, envShakeAmpl: 6, envShakeFreq: 60,
       guardSparkNo: 0,
       animType: 'light', airAnimType: 'light', fallAnimType: 'light',

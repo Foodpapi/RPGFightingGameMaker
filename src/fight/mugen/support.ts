@@ -161,7 +161,7 @@ export const PARAMETER_KEYS: ReadonlyMap<string, ReadonlySet<string>> = new Map(
   ['helper', new Set(['anim', 'facing', 'gravity', 'helper.limit', 'helpertype', 'id', 'immortal', 'inheritjuggle', 'keyctrl', 'name', 'ownpal', 'pausemovetime', 'pos', 'pos.x', 'pos.y', 'pos.z', 'postype', 'postype.x', 'postype.y', 'projanim', 'projgravity', 'projremovetime', 'projscale', 'remappal', 'removetime', 'scale', 'size', 'size.xscale', 'size.yscale', 'startx', 'starty', 'stateno', 'supermovetime', 'time', 'value', 'velocity', 'xscale', 'yscale'])],
   ['hitadd', new Set(['value'])],
   ['hitby', new Set(['pos', 'time'])],
-  ['hitdef', new Set(['air.animtype', 'air.hittime', 'air.slidetime', 'air.velocity', 'animtype', 'attr', 'damage', 'dizzypoints', 'envshake.ampl', 'envshake.amplitude', 'envshake.freq', 'envshake.time', 'fall', 'fall.animtype', 'fall.recover', 'fall.recovertime', 'getpower', 'givepower', 'ground.hittime', 'ground.slidetime', 'ground.type', 'ground.velocity', 'guard.sparkno', 'guard.velocity', 'guardflag', 'guardpoints', 'guardsound', 'hitdamage', 'hitflag', 'hitsound', 'p1stateno', 'p2getp1state', 'p2stateno', 'pausetime', 'priority', 'sparkno', 'sparkxy', 'yaccel'])],
+  ['hitdef', new Set(['air.animtype', 'air.hittime', 'air.slidetime', 'air.velocity', 'airguard.velocity', 'animtype', 'attr', 'damage', 'dizzypoints', 'envshake.ampl', 'envshake.amplitude', 'envshake.freq', 'envshake.time', 'fall', 'fall.animtype', 'fall.recover', 'fall.recovertime', 'getpower', 'givepower', 'ground.hittime', 'ground.slidetime', 'ground.type', 'ground.velocity', 'guard.hittime', 'guard.sparkno', 'guard.velocity', 'guardflag', 'guardpoints', 'guardsound', 'hitdamage', 'hitflag', 'hitsound', 'p1stateno', 'p2getp1state', 'p2stateno', 'pausetime', 'priority', 'sparkno', 'sparkxy', 'yaccel'])],
   ['hitfalldamage', new Set(['value'])],
   ['hitfallset', new Set(['value', 'xvel', 'yvel'])],
   ['hitfallvel', new Set(['x', 'y'])],
@@ -202,6 +202,7 @@ export const PARAMETER_KEYS: ReadonlyMap<string, ReadonlySet<string>> = new Map(
   ['width', new Set(['pos', 'time', 'value'])],
   ['zoom', new Set(['bound', 'scale', 'time', 'value'])],
 ]);
+
 
 
 
