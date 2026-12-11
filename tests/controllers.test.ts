@@ -8,6 +8,7 @@
 
 import { describe, expect, it } from 'vitest';
 import { readFileSync } from 'node:fs';
+import { CONTROLLER_NO_OPS, SUPPORTED_TRIGGERS } from '../src/fight/mugen/support';
 
 /** Every state controller documented for MUGEN / Ikemen GO characters. */
 const DOCUMENTED_CONTROLLERS = `
@@ -98,5 +99,35 @@ describe('state trigger coverage', () => {
     // rather than guessed from the state number.
     expect(body).toMatch(/case 'hitover':[\s\S]{0,120}hitStun <= 0/);
     expect(body).toMatch(/case 'hitshakeover':[\s\S]{0,120}hitShakeTime <= 0/);
+  });
+});
+
+describe('the published capability lists', () => {
+  const source = readFileSync('src/fight/runtime.ts', 'utf8');
+  const implemented = new Set(
+    Array.from(source.matchAll(/case '([a-z0-9_.]+)'/g)).map((match) => match[1]),
+  );
+
+  /* `support.ts` is what the compatibility report tells a player, and it is
+     generated from the runtime by `scripts/gen-support.mjs`. A stale copy would
+     claim a trigger the evaluator cannot answer - and an unanswered trigger
+     reads as truthy, so the report would be wrong in the direction that
+     matters. */
+  it('is generated from the runtime, not hand-maintained', () => {
+    const missing = [...implemented].filter((name) => !SUPPORTED_TRIGGERS.has(name));
+    const extra = [...SUPPORTED_TRIGGERS].filter((name) => !implemented.has(name));
+    expect(extra, `support.ts claims unsupported triggers: ${extra.join(', ')}`).toEqual([]);
+    expect(missing, `support.ts is stale, missing: ${missing.join(', ')} (run npm run gen:support)`).toEqual([]);
+  });
+
+  it('claims no controller no-op the runtime does not handle', () => {
+    const notHandled = [...CONTROLLER_NO_OPS.keys()].filter((name) => !implemented.has(name));
+    expect(notHandled, `support.ts lists unknown controllers: ${notHandled.join(', ')}`).toEqual([]);
+  });
+
+  it('marks every accepted no-op controller with a reason', () => {
+    for (const [name, reason] of CONTROLLER_NO_OPS) {
+      expect(reason.length, `${name} needs a human-readable reason`).toBeGreaterThan(10);
+    }
   });
 });

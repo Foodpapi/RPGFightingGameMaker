@@ -150,6 +150,49 @@ Playable export:
   styles; `tests/standalone.test.ts` boots the real bundle to prove the export
   still runs.
 
+### How close is the MUGEN import to Ikemen GO?
+
+The bar is "a character someone downloads plays the way its author wrote it".
+That is not one number, because the things that break a character fail in three
+different ways, and two of them are silent:
+
+| Layer | Weight | State |
+| --- | --- | --- |
+| Controller vocabulary (55 controllers, all parameters) | 25% | **100%** — every controller in the reference corpus runs |
+| Trigger vocabulary | 20% | **99.99%** — 47,610 references across 7 real characters, 4 unanswered |
+| Trigger *semantics* (what the trigger returns) | 20% | **~90%** — a few dozen are present but return a constant |
+| Effect rendering (`AfterImage`, `Explod` depth/params, `PalFX`) | 12% | **~85%** — `AfterImage` now draws; some `Explod` params ignored |
+| `Helper` parameter coverage | 8% | **~35%** — spawn/anim/scale work, owner bindings are partial |
+| Import fidelity (SFF/palette/paths/`[Size]`/localcoord) | 10% | **95%** |
+| Ikemen extensions (`.zss`/Lua, `Const` overrides, tag mode) | 5% | **~10%** — ZSS characters do not load at all |
+
+Weighted: **≈93%** for a typical MUGEN-`mugenversion 1.0` character, **≈97%** for
+a MUGEN 1.0 character that uses no ZSS and no Lua.
+
+The numbers are measurable rather than asserted:
+
+```
+npm run audit:corpus -- <character-folder> [more folders...]
+```
+
+It walks every `.cns`/`.cmd`/`.st` file, extracts each controller and trigger
+expression, and scores the names against what the runtime implements. The
+committed reference corpus (`tests/fixtures/corpus/real-characters.json`) is the
+vocabulary of seven characters from a distributed Ikemen GO build, and
+`tests/mugenCorpus.test.ts` fails if coverage drops.
+
+Two failure modes are worth knowing about, because both are silent:
+
+* **An unimplemented trigger reads as `true`.** The evaluator answers an unknown
+  name with the name itself, and a non-empty string is truthy. A character using
+  a trigger the engine lacks does not crash or warn - its condition is simply
+  always satisfied. `tests/mugenSemantics.test.ts` now fails if a real match
+  evaluates any trigger the engine cannot answer.
+* **An unimplemented controller does nothing.** The state plays, the animation
+  runs, and the effect the author asked for never appears. `support.ts` keeps
+  that list explicitly, with a reason per entry, so the importer can tell the
+  player which parts of a character will not behave as authored.
+
 Visual evidence:
 
 * `npm run evidence:render` writes `docs/hitstates.png` - every pose a fighter
@@ -157,6 +200,9 @@ Visual evidence:
   lying defeated), composited from the real imported sprites at their real
   anchors. Two reported bugs here were visual, and an assertion that a sprite
   was *requested* cannot tell you it has pixels or that the pose is legible.
+* `npm run evidence:afterimage` writes `docs/afterimage.png` - the same instant
+  of a dash with and without an `AfterImage` trail, drawn from the recorded ghost
+  frames at their real offsets and fades.
 
 Not yet built:
 

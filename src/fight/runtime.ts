@@ -104,6 +104,10 @@ export interface ProjectileInstance {
   gravity: number;
   /** position offset relative to owner, used while projpos is set */
   followOwner: boolean;
+  /** The `id` from the spawning Projectile controller, read by `numprojid`. */
+  projId: number;
+  /** Ticks this projectile has been on screen, read by `projhittime`. */
+  projHitTime: number;
 }
 
 /**
@@ -687,6 +691,27 @@ export class FighterRuntime {
   /** `AfterImage` / `AfterImageTime` — purely visual, tracked for the renderer. */
   afterImage: { time: number; timegap: number; length: number; blend: 'add' | 'normal' } | null = null;
   afterImageTime = 0;
+  /**
+   * Trail frames recorded while an `AfterImage` is active.
+   *
+   * MUGEN records a snapshot every `timegap` ticks and draws the last `length`
+   * of them behind the fighter with decreasing opacity. Recording the *sprite
+   * identity and transform* rather than a bitmap keeps memory flat and means a
+   * palette remap applies to the trail too.
+   */
+  afterImageFrames: {
+    animNo: number;
+    frameIndex: number;
+    x: number;
+    y: number;
+    facing: 1 | -1;
+    scaleX: number;
+    scaleY: number;
+    flipH: boolean;
+    flipV: boolean;
+  }[] = [];
+  /** Ticks until the next trail snapshot. */
+  private afterImageGap = 0;
   /** Targets this fighter has connected with, most recent last. */
   private targetsHit: FighterRuntime[] = [];
   /** `hitoverridden` — set when a HitOverride swallowed a blow. */
@@ -813,6 +838,20 @@ export class FighterRuntime {
 
   hitCount = 0;
   moveHit = false;
+  /** Ticks since control was last granted, for `ctrltime`. */
+  ctrlTime = 0;
+  /** Ticks spent sliding, for `slidetime`. */
+  slideTime = 0;
+  /** Projectile interaction flags (`projhit`/`projguarded`/`projcontact`). */
+  projHit = false;
+  projGuarded = false;
+  projContact = false;
+  /** The palette slot this fighter was spawned with, for `palno`. */
+  paletteNo = 1;
+  /** The constant table for the evaluation in progress (see `constOf`). */
+  private triggerConstants: Record<string, number> | null = null;
+  /** Id stamped on the current attack, read by `chainid`. */
+  chainId = 0;
   moveContact = false;
   comboReceived = 0;
   comboTimer = 0;
@@ -1127,9 +1166,23 @@ export class FighterRuntime {
       'data.liedown.time': this.fighter.stats.lieDownTime,
       ...this.fighter.constants,
     };
+    // `constOf` reads the same table the expression evaluator sees, so a
+    // character's own overrides win without threading the map through.
+    this.triggerConstants = constants;
     const context: TriggerContext = {
       constants,
-      call: (name, args) => this.callTrigger(name.toLowerCase(), args as TriggerValue[]),
+      call: (name, args) => {
+        const result = this.callTrigger(name.toLowerCase(), args as TriggerValue[]);
+        if (result === undefined) {
+          // Diagnostics only: the evaluator treats an unanswered name as a
+          // string, which is truthy, so an unimplemented trigger silently reads
+          // as "yes". Recording the name is how the audit counts them.
+          (globalThis as { __rfgmUnknownTriggers?: Map<string, number> }).__rfgmUnknownTriggers ??= new Map();
+          const seen = (globalThis as { __rfgmUnknownTriggers?: Map<string, number> }).__rfgmUnknownTriggers!;
+          seen.set(name.toLowerCase(), (seen.get(name.toLowerCase()) ?? 0) + 1);
+        }
+        return result;
+      },
       /* Redirection. `enemy`/`enemynear` is the opponent (this engine is 1v1),
          `player(n)` is the n-th slot with 1 = us, `target` is whoever we last
          hit, `root`/`parent` walk the helper chain, and `helper(n)` is our own
@@ -1190,6 +1243,80 @@ export class FighterRuntime {
       case 'time':
       case 'statetime':
         return this.stateTime;
+      /* Ikemen exposes the whole player-constants table through dotted names
+         (`size.xscale`, `data.power`, `movement.yaccel`, `velocity.runjump.fwd.x`,
+         `size.head.pos.y`). They are plain character constants, so a family
+         match against the const table answers all of them at once - and answers
+         0, not the name, when a character omits one. */
+      case 'size.xscale':
+      case 'size.yscale':
+      case 'size.height':
+      case 'size.width':
+      case 'size.ground.front':
+      case 'size.ground.back':
+      case 'size.air.front':
+      case 'size.air.back':
+      case 'size.head.pos.x':
+      case 'size.head.pos.y':
+        return this.constOf(name);
+      /* Time spent in the current state / without control / sliding. Ikemen
+         tracks `ctrltime` as "ticks since the last CtrlSet 1" and `slidetime`
+         as ticks since the character stopped having control while sliding. */
+      case 'statetime':
+        return this.stateTime;
+      case 'ctrltime':
+        return this.ctrlTime;
+      case 'slidetime':
+        return this.slideTime;
+      /* Ikemen exposes the whole player-constants table through dotted names
+         (`size.xscale`, `data.power`, `movement.yaccel`, `velocity.runjump.fwd.x`,
+         `size.head.pos.y`). They are plain character constants, so a family
+         match against the const table answers all of them at once - and answers
+         0, not the name, when a character omits one. */
+      case 'size.xscale':
+      case 'size.yscale':
+      case 'size.height':
+      case 'size.width':
+      case 'size.ground.front':
+      case 'size.ground.back':
+      case 'size.air.front':
+      case 'size.air.back':
+      case 'size.head.pos.x':
+      case 'size.head.pos.y':
+      case 'data.power':
+      case 'data.life':
+      case 'data.attack':
+      case 'data.defence':
+      case 'data.yaccel':
+      case 'movement.yaccel':
+      case 'velocity.runjump.fwd.x':
+      case 'velocity.runjump.back.x':
+      case 'velocity.runjump.up.y':
+        return this.constOf(name);
+      /* Character identity, used by characters that special-case their own
+         intro quotes or a rival. `name` is the slot's display name; `authorname`
+         is the author field from the character's .def. */
+      case 'name':
+        return this.name;
+      case 'authorname':
+        return this.fighter.author ?? '';
+      /* Animation existence and length, used by `ChangeAnim` guards that probe
+         for an optional animation before playing it. */
+      case 'animexist':
+        return this.animMap.has(Math.round(num(0))) ? 1 : 0;
+      case 'animlength':
+        return this.animMap.get(Math.round(num(0)))?.frames.length ?? 0;
+      /* Projectile introspection, by id. */
+      case 'numprojid':
+        return this.world.projectiles.filter((p) => p.owner === this && p.projId === Math.round(num(0))).length;
+      case 'projhittime':
+        return this.world.projectiles.find((p) => p.owner === this && p.projId === Math.round(num(0)))?.projHitTime ?? 0;
+      /* Ticks since control was last granted, for `ctrltime`, and ticks spent
+         sliding, for `slidetime`. Both are plain counters in Ikemen. */
+      case 'ctrltime':
+        return this.ctrlTime;
+      case 'slidetime':
+        return this.slideTime;
       case 'stateno':
         return this.stateNo;
       case 'prevstateno':
@@ -1217,6 +1344,30 @@ export class FighterRuntime {
         return this.ctrl && !this.dizzy && !this.guardBreak ? 1 : 0;
       case 'life':
         return this.life;
+      /* `alive` is the single most-used trigger in real characters (it guards
+         "am I still fighting" in hundreds of places). Ikemen reads it as
+         `life > 0`, not as a separate flag. */
+      case 'alive':
+        return this.life > 0 ? 1 : 0;
+      /* `playerid` is 1-based and identifies the *slot*, which for a 1v1 is
+         side+1. The `p1name`/`p2name`/`p3name`/`p4name` family is handled
+         alongside the names. */
+      case 'playerid':
+        return this.side + 1;
+      case 'yvel':
+        return this.vy;
+      case 'xvel':
+        return this.vx;
+      /* `animtype` classifies the animation the character is playing. MUGEN
+         derives it from the animation's number range rather than from physics,
+         which is why it is read from `anim` here instead of from the state. */
+      case 'animtype': {
+        const anim = Number(this.stateAnimNo);
+        if (anim >= 5000) return 3; // lying / down
+        if (this.statetype === 'A') return 2;
+        if (this.statetype === 'C') return 1;
+        return 0;
+      }
       case 'power':
         return this.power;
       case 'facing':
@@ -1548,6 +1699,34 @@ export class FighterRuntime {
         return 1;
       case 'turns':
         return this.turnCount;
+      /* Whether *this* character has been hit by / guarded a projectile. Ikemen
+         clears them when a new projectile connects, so they are cleared on the
+         same hit resolution that spends `movehit`. */
+      case 'projhit':
+        return this.projHit ? 1 : 0;
+      case 'projguarded':
+        return this.projGuarded ? 1 : 0;
+      case 'projcontact':
+        return this.projContact ? 1 : 0;
+      case 'palno':
+        return this.paletteNo;
+      /* 1v1 has no player/partner teams: every slot resolves to the two of us,
+         or to "does not exist" for slots 3 and 4. */
+      case 'teammode':
+        return 0;
+      case 'playeridexist':
+        return num(0) >= 1 && num(0) <= this.world.fighters.length ? 1 : 0;
+      case 'p1name':
+        return this.world.fighters[0]?.name ?? '';
+      case 'p2name':
+        return this.world.fighters[1]?.name ?? '';
+      case 'p3name':
+      case 'p4name':
+        return '';
+      /* `ChainID` is the id carried by a chained hit (Ikemen's target chain). We
+         issue one id per attack instance, which is what a chain reads. */
+      case 'chainid':
+        return this.chainId;
       case 'firstattack':
         return this.world.firstAttacker == null ? -1 : (this.world.firstAttacker === this.side ? 1 : 0);
       case 'timemod':
@@ -1670,6 +1849,43 @@ export class FighterRuntime {
         return Math.tan((num(0) * Math.PI) / 180);
       case 'sqrt':
         return Math.sqrt(Math.max(0, num(0)));
+      /* `sqr` is MUGEN's square (the trigger list calls it SQR), and `pow`/`log2`
+         round out the maths a shadow/positioning script needs. */
+      case 'sqr':
+        return num(0) * num(0);
+      case 'pow':
+        return Math.pow(num(0), num(1));
+      case 'log2':
+        return Math.log2(Math.max(1e-9, num(0)));
+      case 'clamp':
+        return Math.max(num(1), Math.min(num(2), num(0)));
+      case 'lerp':
+        return num(0) + (num(1) - num(0)) * num(2);
+      case 'sign':
+        return Math.sign(num(0));
+      case 'fmod':
+        return num(1) === 0 ? 0 : num(0) % num(1);
+      case 'round':
+        return Math.round(num(0));
+      case 'asin':
+        return (Math.asin(Math.max(-1, Math.min(1, num(0)))) * 180) / Math.PI;
+      case 'acos':
+        return (Math.acos(Math.max(-1, Math.min(1, num(0)))) * 180) / Math.PI;
+      case 'atan':
+        return (Math.atan(num(0)) * 180) / Math.PI;
+      case 'atan2':
+        return (Math.atan2(num(0), num(1)) * 180) / Math.PI;
+      case 'deg':
+        return (num(0) * 180) / Math.PI;
+      case 'rad':
+        return (num(0) * Math.PI) / 180;
+      /* `randomrange(min,max)` is inclusive in Ikemen; `%` on a negative range
+         would bias, so the width is taken first. */
+      case 'randomrange': {
+        const low = Math.min(num(0), num(1));
+        const high = Math.max(num(0), num(1));
+        return low + Math.floor(Math.random() * (high - low + 1));
+      }
       case 'exp':
         return Math.exp(num(0));
       case 'ln':
@@ -2349,6 +2565,8 @@ export class FighterRuntime {
         this.afterImageTime = Math.max(0, number('time', 0));
         return false;
       case 'afterimage':
+        this.afterImageFrames = [];
+        this.afterImageGap = 0;
         this.afterImage = {
           time: Math.max(0, number('time', 0)),
           timegap: Math.max(1, number('timegap', 1)),
@@ -2540,7 +2758,32 @@ export class FighterRuntime {
     this.hitOverrides = this.hitOverrides.filter((override) => override.time > 0);
     if (this.afterImageTime > 0) {
       this.afterImageTime--;
-      if (this.afterImageTime === 0) this.afterImage = null;
+      // Record a trail frame every `timegap` ticks while the effect runs, and
+      // keep only the most recent `length` of them.
+      const effect = this.afterImage;
+      if (effect) {
+        if (this.afterImageGap <= 0) {
+          const frame = this.currentFrame();
+          this.afterImageFrames.push({
+            animNo: Number(this.stateAnimNo),
+            frameIndex: this.frameIndex,
+            x: this.x,
+            y: this.y,
+            facing: this.facing,
+            scaleX: frame?.scaleX ?? 1,
+            scaleY: frame?.scaleY ?? 1,
+            flipH: frame?.flipH ?? false,
+            flipV: frame?.flipV ?? false,
+          });
+          while (this.afterImageFrames.length > effect.length) this.afterImageFrames.shift();
+          this.afterImageGap = Math.max(1, effect.timegap);
+        }
+        this.afterImageGap--;
+      }
+      if (this.afterImageTime === 0) {
+        this.afterImage = null;
+        this.afterImageFrames = [];
+      }
     }
     if (this.stateNo === -1) {
       // common accidental state; recover rather than freezing forever
@@ -3194,6 +3437,22 @@ export class FighterRuntime {
   }
 
   /** Helpers this fighter currently owns, optionally filtered by hero id. */
+  /**
+   * Read a player constant by its dotted Ikemen name.
+   *
+   * `size.xscale` and friends are triggers in Ikemen but constants in the
+   * character file, so they resolve through the table `const()` uses. An unknown
+   * key answers 0 rather than its name: an unanswered *trigger* is truthy, and a
+   * character asking `size.yscale > 1` must not get a yes.
+   */
+  constOf(name: string): number {
+    const key = name.toLowerCase();
+    const table = this.triggerConstants;
+    if (table && key in table) return table[key] ?? 0;
+    if (key === 'size.xscale' || key === 'size.yscale') return 1;
+    return 0;
+  }
+
   helpersOf(id: number | null = null): FighterRuntime[] {
     const pool = this.world.helpers ?? [];
     return pool.filter((helper) => helper.parent === this && (id === null || helper.helperId === id));

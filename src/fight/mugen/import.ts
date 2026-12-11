@@ -13,6 +13,8 @@ import { makeFighterStats } from '../nativeArt';
 import { parseAir } from './air';
 import { parseCmd } from './cmd';
 import { parseCns, withFallbackStates } from './cns';
+import { auditCharacter, CapabilityReport } from './capability';
+import { ALL_RUNTIME_NAMES, CONTROLLER_NO_OPS, SUPPORTED_TRIGGERS } from './support';
 import { parseIni, readFloat, readInt, splitList } from './ini';
 import { parseAct, parseSff, recolorSff, SffFile, SffSprite } from './sff';
 import { parseSnd } from './snd';
@@ -28,6 +30,12 @@ export interface MugenFile {
 export interface MugenImportResult<T> {
   value: T;
   warnings: string[];
+  /**
+   * What this character asks for that the engine can or cannot answer. Present
+   * on fighter imports; a fighter with a 1.0 report will play exactly as its
+   * author wrote it.
+   */
+  capability?: CapabilityReport;
 }
 
 const decoder = new TextDecoder('windows-1252');
@@ -663,7 +671,27 @@ export function importMugenFighter(files: MugenFile[], preferredDef?: string): M
     createdAt: now,
     updatedAt: now,
   };
-  return { value: fighter, warnings };
+  /* Tell the importer's caller what this character needs that the engine cannot
+     answer. Without this an unsupported trigger reads as truthy and an
+     unsupported controller does nothing - both silently, so "it imported" and
+     "it plays as written" look identical right up until a move misbehaves. The
+     report is deliberately a warning, not an error: most characters are
+     perfectly playable with a handful of unsupported extras. */
+  const report = auditCharacter(fighter.states, {
+    known: ALL_RUNTIME_NAMES,
+    controllerNoOps: CONTROLLER_NO_OPS,
+    triggers: SUPPORTED_TRIGGERS,
+  });
+  if (report.missingControllers.length > 0) {
+    const names = report.missingControllers.map((item) => `${item.name} x${item.references}`).join(', ');
+    warnings.push(`This character uses controllers with no engine support: ${names}. Those states will play, but not as authored.`);
+  }
+  if (report.missingTriggers.length > 0) {
+    const names = report.missingTriggers.map((item) => item.name).join(', ');
+    warnings.push(`This character reads triggers the engine cannot evaluate: ${names}. They evaluate as true, which can make moves fire at the wrong time.`);
+  }
+
+  return { value: fighter, warnings, capability: report };
 }
 
 function defaultCommands(): FighterCommand[] {

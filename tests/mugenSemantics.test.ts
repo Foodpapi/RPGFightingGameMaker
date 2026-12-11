@@ -211,6 +211,90 @@ sysfvar(0) = 0.5
   });
 });
 
+describe('MUGEN trigger coverage', () => {
+  /* An unanswered trigger name is not inert: `callSafe` returns the name as a
+     string, and a non-empty string is truthy, so an unimplemented trigger
+     silently reads as "yes" for every character that uses it. That is the most
+     dangerous failure mode in the whole import path, and it is invisible - the
+     character plays, just not as written. */
+  it('answers every trigger the bundled sample actually asks for', async () => {
+    const { readFileSync, readdirSync, statSync } = await import('node:fs');
+    const { join, relative } = await import('node:path');
+    const { getBuiltinStage } = await import('../src/data/art');
+    const { FightEngine } = await import('../src/fight/engine');
+    const { importMugenFighter } = await import('../src/fight/mugen/import');
+
+    const files: { path: string; data: Uint8Array }[] = [];
+    const walk = (dir: string): void => {
+      for (const name of readdirSync(dir)) {
+        const path = join(dir, name);
+        if (statSync(path).isDirectory()) walk(path);
+        else files.push({ path: relative(process.cwd(), path).replace(/\\/g, '/'), data: new Uint8Array(readFileSync(path)) });
+      }
+    };
+    walk('samples/mugen/kfm720');
+    const builtin = getBuiltinStage('verdant');
+    const stage = {
+      id: 'stage_coverage', name: builtin.name, author: 'test', source: 'native' as const,
+      width: builtin.width, floorY: builtin.floorY, leftBound: 20, rightBound: builtin.width - 20, zoom: 1,
+      layers: builtin.layers.map((layer) => ({ ...layer, frames: [{ src: layer.src, ticks: 1 }] })),
+      bgm: '', warnings: [], createdAt: new Date().toISOString(), updatedAt: new Date().toISOString(),
+    };
+
+    const unknown = new Map<string, number>();
+    (globalThis as { __rfgmUnknownTriggers?: Map<string, number> }).__rfgmUnknownTriggers = unknown;
+    const engine = new FightEngine({
+      stage,
+      sides: [
+        { fighter: importMugenFighter(files, 'kfm720.def').value, ai: true, aiLevel: 0.8 },
+        { fighter: importMugenFighter(files, 'kfm720.def').value, ai: true, aiLevel: 0.7 },
+      ],
+      rounds: 3,
+      timerSeconds: 90,
+      autoStart: true,
+    });
+    const neutral = () => ({ up: false, down: false, left: false, right: false, buttons: [] as string[] });
+    for (let i = 0; i < 12000 && engine.roundState < 4; i++) {
+      engine.update(neutral(), neutral());
+      engine.drainSounds();
+    }
+
+    const names = [...unknown.keys()].sort();
+    expect(names, `triggers with no implementation: ${names.join(', ')}`).toEqual([]);
+  });
+});
+
+describe('trigger expression scanning', () => {
+  /* The compatibility audit walks expressions to report what a character asks
+     for. Every case below produced a *bogus* "missing trigger" before the
+     scanner understood its shape, which would have made the reported coverage
+     look catastrophic for characters that work perfectly. */
+  it('separates trigger calls from the literals they are compared against', async () => {
+    const { triggerNames } = await import('../src/fight/mugen/capability');
+    expect(triggerNames('statetype != A')).toEqual(['statetype']);
+    expect(triggerNames('hitdefattr = SC, NA, SA, HA')).toEqual(['hitdefattr']);
+    // A leading comma is legal in a hit-attribute list.
+    expect(triggerNames('Hitdefattr = ,AA,AT,HP')).toEqual(['hitdefattr']);
+    expect(triggerNames('roundstate = 0')).toEqual(['roundstate']);
+    // Words inside a quoted name are not triggers.
+    expect(triggerNames('enemy, name = "Kung Fu Man"')).toEqual(['enemy', 'name']);
+  });
+
+  it('ignores function arguments, which resolve through their function', async () => {
+    const { triggerNames } = await import('../src/fight/mugen/capability');
+    expect(triggerNames('const(data.sparkno) = 1')).toEqual(['const']);
+    expect(triggerNames('gethitvar(fall.yvel) > 0')).toEqual(['gethitvar']);
+    expect(triggerNames('numprojid(1234) > 0')).toEqual(['numprojid']);
+  });
+
+  it('still counts calls inside grouping parentheses', async () => {
+    const { triggerNames } = await import('../src/fight/mugen/capability');
+    // A grouping bracket follows an operator, so it is not an argument list.
+    expect(triggerNames('(ctrl || stateno = 40) && random < 100')).toEqual(['ctrl', 'stateno', 'random']);
+    expect(triggerNames('!(HitDefAttr = SCA) && time > 5')).toEqual(['hitdefattr', 'time']);
+  });
+});
+
 describe('MUGEN [Statedef] and [Size] headers', () => {
   it('reads header poweradd and sprpriority, not just controllers', () => {
     const cns = parseCns([

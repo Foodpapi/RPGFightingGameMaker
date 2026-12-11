@@ -347,6 +347,10 @@ export class FightRenderer {
 
     if (fighter.invisible) return;
 
+    // AfterImage trail, behind the fighter. Drawn before the body so the sprite
+    // itself stays crisp, oldest ghost most transparent.
+    this.drawAfterImage(fighter, engine);
+
     // `PalFX`/`AllPalFX`: recolour the sprite when a character asks for it.
     const artwork = this.tinted(fighter, engine, sprite.src, image);
 
@@ -370,6 +374,45 @@ export class FightRenderer {
     ctx.restore();
 
     if (debug) this.drawFighterBoxes(fighter, engine, frame);
+  }
+
+  /**
+   * Draw the ghost frames an active `AfterImage` has recorded.
+   *
+   * MUGEN's `AfterImage` is a motion trail: the last `length` snapshots, each
+   * `timegap` ticks apart, fading out and (for `trans = add`) composited
+   * additively. The oldest frame is the faintest, which is what makes a
+   * fireball rush read as speed rather than as a smear.
+   */
+  private drawAfterImage(fighter: FighterRuntime, engine: FightEngine): void {
+    const effect = fighter.afterImage;
+    const frames = fighter.afterImageFrames;
+    if (!effect || frames.length === 0) return;
+    const ctx = this.ctx;
+    const scale = fighter.fighter.scale * fighter.scaleMul;
+    const total = Math.max(1, effect.length);
+    for (let i = 0; i < frames.length; i++) {
+      const ghost = frames[i]!;
+      const anim = fighter.animationFor(ghost.animNo);
+      const frame = anim?.frames[ghost.frameIndex] ?? anim?.frames[Math.min(ghost.frameIndex, (anim?.frames.length ?? 1) - 1)];
+      if (!anim || !frame) continue;
+      const sprite = fighter.spriteFor(frame.sprite);
+      const image = sprite ? getImage(sprite.src) : null;
+      if (!sprite || !image) continue;
+      const artwork = this.tinted(fighter, engine, sprite.src, image);
+      // Oldest first: index 0 is the faintest.
+      const fade = ((i + 1) / (frames.length + 1)) * 0.5;
+      const cx = this.screenX(ghost.x, engine);
+      ctx.save();
+      ctx.translate(cx, this.screenY(ghost.y, engine));
+      ctx.scale(SCALE * scale * ghost.scaleX * frame.scaleX * ghost.facing, SCALE * scale * ghost.scaleY * frame.scaleY);
+      if (ghost.flipV !== frame.flipV) ctx.scale(1, -1);
+      if (ghost.flipH !== frame.flipH) ctx.scale(-1, 1);
+      ctx.globalAlpha = Math.min(0.6, Math.max(0.05, fade));
+      if (effect.blend === 'add') ctx.globalCompositeOperation = 'lighter';
+      ctx.drawImage(artwork, -sprite.ax + frame.offsetX, -sprite.ay + frame.offsetY, sprite.w, sprite.h);
+      ctx.restore();
+    }
   }
 
   /**

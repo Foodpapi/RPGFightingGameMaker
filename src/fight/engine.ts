@@ -497,6 +497,8 @@ export class FightEngine implements FightWorld {
       hitTargets: new Set(),
       gravity,
       followOwner: false,
+      projId: Math.round(evalNumber(get('id') ?? '0', context, 0)),
+      projHitTime: 0,
     });
     owner.power = Math.min(owner.maxPower, owner.power + 2);
     this.queueSound('fireball');
@@ -1036,6 +1038,7 @@ export class FightEngine implements FightWorld {
       projectile.y += projectile.vy;
       projectile.vy += projectile.gravity;
       projectile.life--;
+      projectile.projHitTime++;
       if (projectile.life <= 0) {
         projectile.dead = true;
         continue;
