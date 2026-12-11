@@ -114,17 +114,71 @@ CONTEXXT_LOG.MD      handoff notes: architecture, MUGEN semantics, next steps
 ## The bundled sample
 
 `samples/mugen/kfm720/` is Elecbyte's **Kung Fu Man**, the standard MUGEN
-character everyone uses as a reference, in its MUGEN 1.0 720p re-release. It is
-deliberately kept outside `src/` because it is content, not code: `src/` holds
-the TypeScript source that ships in the bundle, while `samples/` holds assets —
-Vite fingerprints them and `src/fight/mugen/samples.ts` resolves them, so the
-folder is optional and the import dialog simply shows no samples if it is gone.
+character everyone uses as a reference, in its MUGEN 1.0 720p re-release.
+
+The bytes are **inlined into the bundle** at build time by
+`npm run gen:samples`, rather than emitted as separate asset files. That is not
+an optimisation — it is what makes the desktop build work. A packaged app loads
+itself over `file://`, where `fetch()` of a relative URL is treated as a
+cross-origin request and blocked, so a character loaded from a hashed asset path
+would fail to import in exactly the build that ships it. `tests/samples.test.ts`
+rigs `fetch` to fail the way `file://` does and asserts the sample still imports.
+The folder stays outside `src/` because it is content, not code; the generator
+reads it at build time.
 
 He is a good conformance test because he exercises everything the importer is
 supposed to handle: SFF v2 with linked palette sprites, indexed and inline
 `Clsn` blocks, a command router stored in the `.cmd` file rather than the
 `.cns`, double-tap and button-combination commands, a 1280x720 localcoord, and
 `common1.cns` states that live in MUGEN rather than the character folder.
+
+## Desktop builds
+
+The app is an Electron shell around the same bundle, so a desktop build is the
+web build plus a copy of Electron. `electron/main.cjs` provides project storage
+under the OS user-data folder, native menus, and the import/export dialogs.
+
+```
+npm run package:desktop          # this platform and architecture
+npm run package:desktop:all      # every target this host can build
+node scripts/package-desktop.mjs --platform=linux --arch=arm64
+node scripts/package-desktop.mjs --dry-run --all
+```
+
+Output lands in `release/` (git-ignored). On first use the Electron binary has
+to be downloaded; if you cloned without running the install step, the script
+tells you to run `node node_modules/electron/install.js`.
+
+### What each host can build
+
+Cross-building an Electron app is less portable than it looks, so this is stated
+rather than implied:
+
+| Host | Can build | Notes |
+| --- | --- | --- |
+| Linux | `linux` x64 / arm64 / armv7l | all native-architecture binaries |
+| Windows | `win32`, `linux`, `darwin` | Windows needs no extra tooling |
+| macOS | `darwin` x64 / arm64, `linux`, `win32` | Windows needs Wine |
+
+Two things genuinely cannot be done from a single machine, and no packaging
+script can change them:
+
+* **Code signing.** A macOS `.app` built on Linux copies correctly but is
+  unsigned, and Gatekeeper refuses it on a normal Mac. Apple's signing tooling
+  only exists on macOS; the same is true of Authenticode certificates on
+  Windows. Unsigned builds are fine locally and for testers who know to allow
+  them.
+* **A universal binary in one step.** An `arm64` and an `x64` build are two
+  separate artifacts. A macOS `.app` can be lipo'd into a universal one, but
+  only on macOS.
+
+So the recommended path for "everything, everywhere" is **CI, not a bigger
+script**: `.github/workflows/build-desktop.yml` builds all six targets on their
+own runners — `windows-latest` for win32 x64/arm64, `macos-13` for darwin x64,
+`macos-latest` for darwin arm64, `ubuntu-latest` for linux x64/arm64 — and
+uploads one archive per target. Nothing is cross-built, so nothing depends on
+Wine, and signing secrets can be added per-platform later without changing the
+matrix. It runs on tag pushes (`v*`) and by hand.
 
 ## Status
 
