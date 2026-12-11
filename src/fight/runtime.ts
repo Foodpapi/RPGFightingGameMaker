@@ -252,6 +252,10 @@ export interface ExplodInstance {
    */
   pauseMoveTime: number;
   superMoveTime: number;
+  /** `facing`: 1/-1 pins the drawn facing; 0 follows the owner. */
+  facingPin: number;
+  /** `removeongethit`: die when the owner is hit. */
+  removeOnGetHit: boolean;
   animNo: number;
   x: number;
   y: number;
@@ -355,6 +359,15 @@ export interface ResolvedHitDef {
   guardSound: number;
   guardSoundIndex: number;
   sparkNo: number;
+  /**
+   * `guard.sparkno`: the spark shown on a *blocking* hit.
+   *
+   * Distinct from `sparkno` because a guarded hit reads differently - it is
+   * usually a smaller, cooler effect. Characters set it 316 times in the
+   * reference corpus. -1 means "no spark", which some characters use to keep a
+   * chip-damage hit visually quiet.
+   */
+  guardSparkNo: number;
   /** Hit spark offset in world units (already scaled from localcoord). */
   sparkOffset: [number, number];
   airGuard: boolean;
@@ -677,6 +690,7 @@ export function resolveHitDef(
     guardSound: guardSoundPair[0],
     guardSoundIndex: guardSoundPair[1],
     sparkNo: evalNumber(get('sparkno') ?? '0', context, 0),
+    guardSparkNo: evalNumber(get('guard.sparkno') ?? get('sparkno') ?? '0', context, 0),
     airGuard: guardFlags.includes('A'),
     sparkOffset: (() => {
       const spark = parseNumberList(get('sparkxy') ?? '-10, -74', context, [-10, -74]);
@@ -3667,6 +3681,17 @@ export class FighterRuntime {
   }
 
   /**
+   * True while this fighter is in a get-hit state.
+   *
+   * `Explod.removeongethit` is the common idiom for cancelling a wind-up glow or
+   * a charge aura the instant its owner is interrupted, so the check has to be
+   * against "in a hit state now", not "was hit recently".
+   */
+  isBeingHit(): boolean {
+    return this.stateNo >= 5000 && this.stateNo < 5900;
+  }
+
+  /**
    * Switch to an alternate palette slot (`pal2`..`pal12`) from the Fighter's
    * imported palette maps. Unknown slots are ignored, so a `RemapPal` that names
    * a sprite rather than a palette cannot leave a character invisible.
@@ -4048,7 +4073,13 @@ export class FighterRuntime {
       // means "away from the attacker", which Ikemen resolves as `v * -byf`.
       this.vx = hit.guardVelocity[0] * -attacker.facing;
       this.vy = 0;
-      this.world.addSpark(this.x + this.facing * 22, this.y - 68, 'block', '#9fd7ff');
+      /* `guard.sparkno = -1` is the documented way to keep a blocked hit
+         visually quiet; any other value is still drawn with the procedural
+         spark, since the imported sprite bank does not contain system effects,
+         but the effect is now the character's choice rather than always-on. */
+      if (hit.guardSparkNo >= 0) {
+        this.world.addSpark(this.x + this.facing * 22, this.y - 68, 'block', '#9fd7ff');
+      }
       // `guardsound = 6,0` is read from the *attacker's* sound file, the same
       // way MUGEN resolves it; the synthesized cue is the fallback for
       // characters that ship no bank.

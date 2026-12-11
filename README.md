@@ -173,18 +173,21 @@ Parameter coverage is measured the same way as the vocabulary, and it is the
 number that was previously invisible:
 
 ```
-parameter references  36116  (77.46% read)
+parameter references  36116  (83.12% read)
 ```
 
 That is newly measurable — the audit reads which keys `runtime.ts` and
 `engine.ts` actually ask for, rather than trusting a hand-written list. It is
 worth separating from controller coverage because a controller can be fully
 implemented and still drop half its parameters: the helper spawns, the explod
-appears, and the one key the author relied on is silently ignored. The largest remaining gaps
-are `HitDef` (`guard.sparkno`, `guard.kill`, `cornerpush.veloff`,
-`forcestand`), `Explod.removeongethit`, and `PalFX`'s animated channels.
-`Explod.ownpal`/`pausemovetime`/`supermovetime` and `HitDef.priority` have
-since been closed, which is most of why this number moved.
+appears, and the one key the author relied on is silently ignored. What is left is mostly
+`HitDef` polish (`guard.kill`, `ground.cornerpush.veloff`, `forcestand`,
+`airguard.velocity`, `envshake.*` inside a HitDef) and `ModifyExplod`'s
+`scale`/`sprpriority`. Getting the number itself right mattered more than any
+one key: the scanner had to learn that a controller's parameters can be read in
+`engine.ts`, that fall-through `case` labels share one body (`palfx` /
+`allpalfx` / `bgpalfx`), and that some controllers delegate to a helper method.
+Each of those bugs made coverage look *worse* than it was.
 
 The numbers are measurable rather than asserted:
 

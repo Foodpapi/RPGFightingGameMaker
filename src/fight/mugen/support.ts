@@ -128,12 +128,19 @@ export const SUPPORTED_TRIGGERS: ReadonlySet<string> = new Set(TRIGGER_NAMES);
  * appears, and the one key the author depended on is silently dropped.
  */
 export const PARAMETER_KEYS: ReadonlyMap<string, ReadonlySet<string>> = new Map([
-  ['afterimage', new Set(['framegap', 'length', 'paladd', 'palbright', 'palcontrast', 'palmul', 'palpostbright', 'time', 'timegap', 'trans'])],
+  ['afterimage', new Set(['framegap', 'length', 'paladd', 'palbright', 'palcontrast', 'palmul', 'palpostbright', 'pos', 'time', 'timegap', 'trans'])],
   ['afterimagetime', new Set(['time'])],
+  ['afterimgetime', new Set(['time'])],
+  ['allpalfx', new Set(['add', 'add2', 'mul', 'mul2', 'sinadd', 'statetype', 'time'])],
+  ['angleadd', new Set(['pos', 'time'])],
+  ['angledraw', new Set(['pos', 'time'])],
+  ['anglemul', new Set(['pos', 'time'])],
+  ['angleset', new Set(['pos', 'time'])],
   ['assertspecial', new Set(['flag', 'flag2'])],
   ['attackmulset', new Set(['value'])],
   ['bgpalfx', new Set(['add', 'add2', 'mul', 'mul2', 'sinadd', 'statetype', 'time'])],
   ['bindtoparent', new Set(['pos', 'time'])],
+  ['bindtotarget', new Set(['pos', 'time'])],
   ['changeanim', new Set(['value'])],
   ['changeanim2', new Set(['elem', 'value'])],
   ['changestate', new Set(['value'])],
@@ -145,7 +152,7 @@ export const PARAMETER_KEYS: ReadonlyMap<string, ReadonlySet<string>> = new Map(
   ['dizzyset', new Set(['value'])],
   ['envcolor', new Set(['color', 'time', 'under'])],
   ['envshake', new Set(['ampl', 'amplitude', 'freq', 'phase', 'time'])],
-  ['explod', new Set(['anim', 'behind', 'bindtime', 'blend', 'gravity', 'id', 'ontop', 'opacity', 'ownpal', 'pausemovetime', 'pos', 'pos.x', 'pos.y', 'postype', 'postype.x', 'postype.y', 'projanim', 'removetime', 'scale', 'sprpriority', 'supermovetime', 'time', 'trans', 'under', 'vel.x', 'vel.y', 'velocity.x', 'velocity.y'])],
+  ['explod', new Set(['anim', 'behind', 'bindtime', 'blend', 'facing', 'gravity', 'id', 'ontop', 'opacity', 'ownpal', 'pausemovetime', 'pos', 'pos.x', 'pos.y', 'postype', 'postype.x', 'postype.y', 'projanim', 'removeongethit', 'removetime', 'scale', 'sprpriority', 'supermovetime', 'time', 'trans', 'under', 'vel', 'vel.x', 'vel.y', 'velocity.x', 'velocity.y'])],
   ['explodbindtime', new Set(['id', 'value'])],
   ['gravity', new Set(['value'])],
   ['guardbreakset', new Set(['value'])],
@@ -153,7 +160,8 @@ export const PARAMETER_KEYS: ReadonlyMap<string, ReadonlySet<string>> = new Map(
   ['guardpointsset', new Set(['value'])],
   ['helper', new Set(['anim', 'facing', 'gravity', 'helper.limit', 'helpertype', 'id', 'immortal', 'inheritjuggle', 'keyctrl', 'name', 'ownpal', 'pausemovetime', 'pos', 'pos.x', 'pos.y', 'pos.z', 'postype', 'postype.x', 'postype.y', 'projanim', 'projgravity', 'projremovetime', 'projscale', 'remappal', 'removetime', 'scale', 'size', 'size.xscale', 'size.yscale', 'startx', 'starty', 'stateno', 'supermovetime', 'time', 'value', 'velocity', 'xscale', 'yscale'])],
   ['hitadd', new Set(['value'])],
-  ['hitdef', new Set(['air.animtype', 'air.hittime', 'air.slidetime', 'air.velocity', 'animtype', 'attr', 'damage', 'dizzypoints', 'fall', 'fall.animtype', 'fall.recover', 'fall.recovertime', 'getpower', 'givepower', 'ground.hittime', 'ground.slidetime', 'ground.type', 'ground.velocity', 'guard.velocity', 'guardflag', 'guardpoints', 'guardsound', 'hitdamage', 'hitsound', 'p1stateno', 'p2getp1state', 'p2stateno', 'pausetime', 'priority', 'sparkno', 'sparkxy', 'yaccel'])],
+  ['hitby', new Set(['pos', 'time'])],
+  ['hitdef', new Set(['air.animtype', 'air.hittime', 'air.slidetime', 'air.velocity', 'animtype', 'attr', 'damage', 'dizzypoints', 'fall', 'fall.animtype', 'fall.recover', 'fall.recovertime', 'getpower', 'givepower', 'ground.hittime', 'ground.slidetime', 'ground.type', 'ground.velocity', 'guard.sparkno', 'guard.velocity', 'guardflag', 'guardpoints', 'guardsound', 'hitdamage', 'hitsound', 'p1stateno', 'p2getp1state', 'p2stateno', 'pausetime', 'priority', 'sparkno', 'yaccel'])],
   ['hitfalldamage', new Set(['value'])],
   ['hitfallset', new Set(['value', 'xvel', 'yvel'])],
   ['hitfallvel', new Set(['x', 'y'])],
@@ -164,28 +172,48 @@ export const PARAMETER_KEYS: ReadonlyMap<string, ReadonlySet<string>> = new Map(
   ['lifemulset', new Set(['value'])],
   ['lifeset', new Set(['value'])],
   ['makedust', new Set(['pos', 'spacing'])],
+  ['modifyexplod', new Set(['bindtime', 'facing', 'id', 'index', 'pos', 'pos.x', 'pos.y', 'postype', 'removetime', 'scale', 'vel.x', 'vel.y'])],
+  ['nothitby', new Set(['pos', 'time'])],
   ['offset', new Set(['value', 'x', 'y'])],
-  ['pause', new Set(['time'])],
+  ['palfx', new Set(['add', 'add2', 'mul', 'mul2', 'pos', 'sinadd', 'statetype', 'time'])],
+  ['pause', new Set(['pos', 'time'])],
+  ['playerpush', new Set(['pos', 'time'])],
   ['playsnd', new Set(['value'])],
   ['posset', new Set(['x', 'y'])],
   ['poweradd', new Set(['value'])],
   ['powerset', new Set(['value'])],
-  ['projectile', new Set(['anim', 'behind', 'bindtime', 'blend', 'gravity', 'id', 'ontop', 'opacity', 'ownpal', 'pausemovetime', 'pos', 'pos.x', 'pos.y', 'postype', 'postype.x', 'postype.y', 'projanim', 'projgravity', 'projremovetime', 'projscale', 'removetime', 'scale', 'sprpriority', 'startx', 'starty', 'supermovetime', 'time', 'trans', 'under', 'vel.x', 'vel.y', 'velocity', 'velocity.x', 'velocity.y'])],
+  ['projectile', new Set(['anim', 'behind', 'bindtime', 'blend', 'facing', 'gravity', 'id', 'ontop', 'opacity', 'ownpal', 'pausemovetime', 'pos', 'pos.x', 'pos.y', 'postype', 'postype.x', 'postype.y', 'projanim', 'projgravity', 'projremovetime', 'projscale', 'removeongethit', 'removetime', 'scale', 'sprpriority', 'startx', 'starty', 'supermovetime', 'time', 'trans', 'under', 'vel', 'vel.x', 'vel.y', 'velocity', 'velocity.x', 'velocity.y'])],
   ['redlifeadd', new Set(['value'])],
   ['redlifeset', new Set(['value'])],
   ['remappal', new Set(['dest', 'source'])],
   ['removeexplod', new Set(['id'])],
   ['reversaldef', new Set(['attr', 'p1stateno', 'reversal.attr'])],
   ['scoreadd', new Set(['value'])],
+  ['screenbound', new Set(['pos', 'time'])],
   ['selfstate', new Set(['value'])],
   ['sprpriority', new Set(['value'])],
   ['statetypeset', new Set(['movetype', 'physics', 'statetype'])],
+  ['superpause', new Set(['pos', 'time'])],
+  ['targetbind', new Set(['time', 'value'])],
   ['targetdrop', new Set(['x', 'y'])],
+  ['trans', new Set(['pos', 'time'])],
   ['velmul', new Set(['x', 'y'])],
   ['velset', new Set(['value', 'x', 'y'])],
-  ['width', new Set(['value'])],
+  ['width', new Set(['pos', 'time', 'value'])],
   ['zoom', new Set(['bound', 'scale', 'time', 'value'])],
 ]);
+
+
+
+
+
+
+
+
+
+
+
+
 
 
 

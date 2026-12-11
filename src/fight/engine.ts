@@ -619,8 +619,12 @@ export class FightEngine implements FightWorld {
     const posList = splitMugenList(get('pos') ?? '');
     const px = evalNumber(get('pos.x') ?? get('postype.x') ?? posList[0] ?? '0', context, 0) * units;
     const py = evalNumber(get('pos.y') ?? get('postype.y') ?? posList[1] ?? '0', context, 0) * units;
-    const vx = evalNumber(get('vel.x') ?? get('velocity.x') ?? '0', context, 0) * units;
-    const vy = evalNumber(get('vel.y') ?? get('velocity.y') ?? '0', context, 0) * units;
+    /* `vel` is a comma list, and characters write it both ways: bare `vel = 2, -3`
+       and the explicit `vel.x`/`vel.y` form. Reading only the dotted keys silently
+       dropped velocity on the bare form (519 references in the corpus). */
+    const velList = splitMugenList(get('vel') ?? '');
+    const vx = evalNumber(get('vel.x') ?? get('velocity.x') ?? velList[0] ?? '0', context, 0) * units;
+    const vy = evalNumber(get('vel.y') ?? get('velocity.y') ?? velList[1] ?? '0', context, 0) * units;
     const life = evalNumber(get('removetime') ?? get('time') ?? (helper ? '120' : '60'), context, helper ? 120 : 60);
     const scale = evalNumber(get('scale') ?? '1', context, 1) * units;
     const opacity = evalNumber(get('trans') ? '1' : (get('opacity') ?? '1'), context, 1);
@@ -676,6 +680,12 @@ export class FightEngine implements FightWorld {
       helper,
       facing: anchored.facing,
       gravity: evalNumber(get('gravity') ?? '0', context, 0) * units,
+      /* `facing`: 1/-1 pins the drawn facing, 0 (default) follows the owner. A
+         character uses it for an effect that must not mirror when they turn
+         around. `removeongethit` kills the explod when its owner is hit - the
+         usual way to clean up a wind-up glow. */
+      facingPin: get('facing') === undefined ? 0 : Math.sign(evalNumber(get('facing') ?? '0', context, 0)),
+      removeOnGetHit: evalNumber(get('removeongethit') ?? '0', context, 0) !== 0,
     });
     this.queueSound(helper ? 'select' : 'hit');
   }
@@ -1221,6 +1231,12 @@ export class FightEngine implements FightWorld {
          pause. These budgets are spent while the owner is paused, so an explod
          with 0 (the default) simply does not advance - which is what makes a
          hit spark sit still on the frozen frame. */
+      /* `removeongethit`: the explod dies the moment its owner is hit. Checked
+         before anything else so the effect does not get one extra frame. */
+      if (explod.removeOnGetHit && explod.owner.isBeingHit()) {
+        explod.dead = true;
+        continue;
+      }
       const ownerPaused = explod.owner.hitstop > 0;
       if (ownerPaused) {
         if (explod.pauseMoveTime > 0) explod.pauseMoveTime--;
@@ -1238,7 +1254,9 @@ export class FightEngine implements FightWorld {
         );
         explod.x = bound.x;
         explod.y = bound.y;
-        explod.facing = bound.facing;
+        explod.facing = explod.facingPin !== 0
+          ? (explod.facingPin > 0 ? 1 : -1)
+          : bound.facing;
         if (explod.bindTime > 0) {
           explod.bindTime--;
           if (explod.bindTime === 0) explod.bindTime = 0;

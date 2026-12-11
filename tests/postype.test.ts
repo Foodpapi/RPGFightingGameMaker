@@ -409,6 +409,39 @@ describe('explod identity', () => {
     expect(engine.explods[1]!.pauseMoveTime).toBe(4);
   });
 
+  it('reads a comma-list vel and a pinned facing', async () => {
+    /* `vel = 2, -3` and `vel.x = 2` are both valid, and reading only the dotted
+       form dropped velocity on the bare form (519 references). */
+    const engine = makeEngine(kfm());
+    const owner = engine.fighters[0]!;
+    const context = (owner as unknown as { createTriggerContext: () => never }).createTriggerContext();
+
+    engine.addExplodFrom(owner,
+      new Map([['anim', '5000'], ['bindtime', '0'], ['vel', '2, -3']]), context, false);
+    engine.addExplodFrom(owner,
+      new Map([['anim', '5000'], ['facing', '-1'], ['removetime', '20']]), context, false);
+
+    expect(engine.explods[0]!.vx).not.toBe(0);
+    expect(engine.explods[0]!.vy).not.toBe(0);
+    expect(engine.explods[1]!.facingPin).toBe(-1);
+  });
+
+  it('dies when its owner is hit if removeongethit is set', async () => {
+    /* The idiom for cancelling a wind-up glow the moment its owner is
+       interrupted. */
+    const engine = makeEngine(kfm());
+    const owner = engine.fighters[0]!;
+    const context = (owner as unknown as { createTriggerContext: () => never }).createTriggerContext();
+    engine.addExplodFrom(owner, new Map([['anim', '5000'], ['removetime', '200'], ['removeongethit', '1']]),
+      context, false);
+    expect(engine.explods).toHaveLength(1);
+
+    owner.setState(5000, true);
+    expect(owner.isBeingHit()).toBe(true);
+    engine.update(neutral(), neutral());
+    expect(engine.explods).toHaveLength(0);
+  });
+
   it('records sprpriority so an explod can draw behind its fighter', async () => {
     const { FightEngine } = await import('../src/fight/engine');
     const engine = makeEngine(kfm());
@@ -528,7 +561,7 @@ describe('HitDef priority in a trade', () => {
       p2StateNo: null, p1StateNo: null, p2GetP1State: true,
       getPower: [0, 0], givePower: [0, 0],
       hitSound: 0, hitSoundIndex: 0, guardSound: 0, guardSoundIndex: 0,
-      sparkNo: 0, airGuard: false, sparkOffset: [0, 0],
+      sparkNo: 0, guardSparkNo: 0, airGuard: false, sparkOffset: [0, 0],
     });
 
     p1!.hitDef = hitDef('miss');

@@ -39,21 +39,109 @@ function parameterVocabulary(source, startMarker, endMarker, defaultName) {
      the regex for "next method" silently matched an arrow function inside the
      body and cut every controller after it, which is why `Helper` and `Explod`
      reported as reading no parameters at all. */
-  const end = endMarker ? source.indexOf(endMarker, start + startMarker.length) : -1;
+  /* With no explicit end marker, find the next method declaration after this
+     one - a method body is delimited by the next `  name(` at the same indent.
+     Passing a fixed string instead is how the `ModifyExplod` region swallowed
+     `HitDef` and `PalFX` and reported their parameters under the wrong name. */
+  let end = -1;
+  if (endMarker) {
+    end = source.indexOf(endMarker, start + startMarker.length);
+  } else {
+    /* Anchor on the access modifier. Without it the pattern matched prose in
+       the doc comment above the *next* method ("`bindtime` re-resolves the..."),
+       so the region ran long and reported a neighbour's parameters. */
+    const nextMethod = /\n  (?:private|public|protected|static)\s/g;
+    nextMethod.lastIndex = start + startMarker.length;
+    const match = nextMethod.exec(source);
+    if (match) end = match.index;
+  }
   const body = source.slice(start, end > start ? end : undefined);
 
   const byController = new Map();
-  let current = [];
-  for (const line of body.split('\n')) {
-    const labels = [...line.matchAll(/case '([a-z0-9_.]+)'/g)];
-    if (labels.length > 0) current = labels.map((match) => match[1]);
-    const reads = [...line.matchAll(/(?:get|number|numbers|stringArg)\(\s*'([a-z0-9_.]+)'/g)];
-    if (reads.length === 0) continue;
-    // A spawner method has no `case` labels; its controller name is given.
-    for (const caseName of (current.length > 0 ? current : (defaultName ? [defaultName] : []))) {
-      const set = byController.get(caseName) ?? new Set();
-      for (const read of reads) set.add(read[1]);
-      byController.set(caseName, set);
+  const lines = body.split('\n');
+
+  /* Brace depth at the start of each line, ignoring braces inside strings and
+     comments. This is what delimits a `case` arm: the arm runs from its label
+     until the next label at the same depth. Tracking it line by line is the only
+     way to tell `case 'bgpalfx': { ... }` (arm ends at the closing brace) from a
+     fall-through group (`case 'a': case 'b': ...`). */
+  const depths = [];
+  let depth = 0;
+  let inBlockComment = false;
+  for (const line of lines) {
+    depths.push(depth);
+    let inString = null;
+    for (let i = 0; i < line.length; i++) {
+      const ch = line[i];
+      const next = line[i + 1];
+      if (inBlockComment) {
+        if (ch === '*' && next === '/') { inBlockComment = false; i++; }
+        continue;
+      }
+      if (inString) {
+        if (ch === '\\') { i++; continue; }
+        if (ch === inString) inString = null;
+        continue;
+      }
+      if (ch === '/' && next === '*') { inBlockComment = true; i++; continue; }
+      if (ch === '/' && next === '/') break;
+      if (ch === '"' || ch === "'" || ch === '`') { inString = ch; continue; }
+      if (ch === '{') depth++;
+      else if (ch === '}') depth--;
+    }
+  }
+
+  const labels = lines.map((line) => [...line.matchAll(/case '([a-z0-9_.]+)'/g)].map((m) => m[1]));
+  const reads = lines.map((line) => [...line.matchAll(/(?:get|number|numbers|stringArg)\(\s*'([a-z0-9_.]+)'/g)].map((m) => m[1]));
+
+  /* Build the arms: consecutive label lines at the same depth form one group,
+     and the group owns everything up to the next label at that depth. */
+  for (let i = 0; i < lines.length; i++) {
+    if (labels[i].length === 0) continue;
+    /* The arm's depth is the depth *at the label*, not at the end of the line:
+       `case 'x': {` opens a brace on the same line, so comparing end-of-line
+       depths made two fall-through labels look like different arms. */
+    /* `depths[i]` is the depth at the *start* of the line, which is exactly the
+       depth the label sits at - a trailing `{` has not been counted yet. An
+       earlier version tried to re-scan the line for the `case` keyword and its
+       slice test never matched, so every arm depth came back as the end-of-line
+       depth and fall-through groups were split apart. */
+    const armDepth = depths[i];
+
+    /* Collect the whole fall-through group first: consecutive label lines at the
+       same depth, each optionally followed by another label line. Then the arm
+       body is everything up to the next label line at this depth. */
+    const group = [];
+    let j = i;
+    while (j < lines.length && labels[j].length > 0 && depths[j] === armDepth) {
+      group.push(...labels[j]);
+      j++;
+    }
+    let armEnd = j;
+    while (armEnd < lines.length) {
+      if (labels[armEnd].length > 0 && depths[armEnd] <= armDepth) break;
+      armEnd++;
+    }
+    for (let k = j; k < armEnd; k++) {
+      for (const key of reads[k]) {
+        for (const caseName of group) {
+          const set = byController.get(caseName) ?? new Set();
+          set.add(key);
+          byController.set(caseName, set);
+        }
+      }
+    }
+    i = armEnd - 1;
+  }
+
+  // A spawner method has no `case` labels; its controller name is given.
+  if (defaultName) {
+    const all = new Set();
+    for (const line of reads) for (const key of line) all.add(key);
+    if (all.size > 0) {
+      const set = byController.get(defaultName) ?? new Set();
+      for (const key of all) set.add(key);
+      byController.set(defaultName, set);
     }
   }
   return byController;
@@ -71,11 +159,22 @@ for (const path of SOURCES) {
   const text = readFileSync(path, 'utf8');
   // Where each controller's parameters are actually read.
   const regions = path === RUNTIME
-    ? [['*', 'private executeController(', '\n  private ']]
+    ? [
+        ['*', 'private executeController(', '\n  private '],
+        /* These two are reached from the switch but read their own parameters,
+           so the switch alone reports them as reading nothing. Following one
+           level of delegation is what makes `ModifyExplod` and the target
+           controllers measurable. */
+        ['targetbind', '  private applyTargetController(', null],
+      ]
     : [
-        ['helper', 'addHelperFrom(', 'addExplodFrom('],
-        ['explod', 'addExplodFrom(', 'addProjectileFrom('],
-        ['projectile', 'addProjectileFrom(', '/* ------------------------------ palettes'],
+        // These must be listed in source order: each region ends where the next
+        // one begins, so `ModifyExplod` has to precede `Helper` (it does in the
+        // file) or its region swallows the helper spawner.
+        ['modifyexplod', '  modifyExplodFrom(', '  addHelperFrom('],
+        ['helper', '  addHelperFrom(', '  addExplodFrom('],
+        ['explod', '  addExplodFrom(', '  addProjectileFrom('],
+        ['projectile', '  addProjectileFrom(', '/* ------------------------------ palettes'],
       ];
   // The spawner regions come from `engine.ts` but live in `text`, which is the
   // file being scanned; the runtime switch keeps the controller names it finds.
