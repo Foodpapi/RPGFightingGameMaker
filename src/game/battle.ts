@@ -10,7 +10,7 @@ import {
 import { getBuiltinStage } from '../data/art';
 import { createNativeFighter } from '../fight/nativeArt';
 import { FightEngine } from '../fight/engine';
-import { FightRenderer } from '../fight/render';
+import { FightRenderer, preloadFighterImages } from '../fight/render';
 import { FightKeyboard, P1_CONTROLS } from '../fight/input';
 import { FightAudio } from '../fight/audio';
 import { button, h, icon, iconButton } from '../ui';
@@ -234,6 +234,11 @@ export class BattleSession {
 
       const render = (): void => {
         body.replaceChildren();
+        const notices = [
+          notice ? h('div', { class: 'menu-notice', text: notice }) : null,
+          this.pendingDamage > 0 ? h('p', { class: 'field-hint', text: `The next opponent begins with ${Math.round(this.pendingDamage)}% less life.` }) : null,
+          buffLines.length ? h('p', { class: 'field-hint', text: `Active: ${buffLines.join(' · ')}` }) : null,
+        ].filter((node): node is HTMLDivElement | HTMLParagraphElement => node !== null);
         body.append(
           h('div', { class: 'battle-prep-head' },
             h('div', { class: 'battle-prep-actor' },
@@ -252,14 +257,14 @@ export class BattleSession {
               h('small', { text: `Lv ${enemy?.level ?? 1} · ${enemy?.description ?? ''}` }),
             ),
           ),
-          notice ? h('div', { class: 'menu-notice', text: notice }) : null,
-          this.pendingDamage > 0 ? h('p', { class: 'field-hint', text: `The next opponent begins with ${Math.round(this.pendingDamage)}% less life.` }) : null,
-          buffLines.length ? h('p', { class: 'field-hint', text: `Active: ${buffLines.join(' · ')}` }) : null,
+          ...notices,
           h('div', { class: 'battle-prep-actions' },
             button('Fight!', { icon: 'sword', variant: 'primary', onClick: () => { close(); resolve('fight'); } }),
             button('Items', { icon: 'database', variant: 'ghost', onClick: () => this.prepItems(body, render) }),
             button('Skills', { icon: 'sparkles', variant: 'ghost', onClick: () => this.prepSkills(body, render) }),
-            this.options.canEscape ? button('Retreat', { icon: 'undo', variant: 'ghost', onClick: () => { close(); resolve('escape'); } }) : null,
+            ...(this.options.canEscape
+              ? [button('Retreat', { icon: 'undo', variant: 'ghost', onClick: () => { close(); resolve('escape'); } })]
+              : []),
           ),
           h('p', { class: 'field-hint', text: 'Items and skills used here happen before the duel. Offensive ones weaken the next opponent.' }),
         );
@@ -312,6 +317,7 @@ export class BattleSession {
             back();
           },
         },
+      },
         h('span', { class: 'party-copy' },
           h('strong', { text: `${item.name} ×${count}` }),
           h('small', { text: item.description || 'Battle item' }),
@@ -421,6 +427,13 @@ export class BattleSession {
       difficulty: enemy?.aiDifficulty ?? this.project.system.fightDifficulty,
       autoStart: true,
     });
+    // Warm the characters' voices during the round intro so the first hit of
+    // the duel is audible; decoding is asynchronous in every browser.
+    preloadFighterImages([playerFighter, enemyFighter]);
+    this.fightAudio.preload([
+      ...Object.values(playerFighter.sounds ?? {}).map((sample) => sample.src),
+      ...Object.values(enemyFighter.sounds ?? {}).map((sample) => sample.src),
+    ]);
     this.duelActive = true;
     this.keyboard.attach();
     this.keyboard.clear();
@@ -438,6 +451,7 @@ export class BattleSession {
           while (this.accumulated >= DUEL_STEP && steps < 6) {
             this.engine.update(this.keyboard.getInput(0), null);
             for (const sound of this.engine.drainSounds()) this.fightAudio.play(sound);
+            for (const sample of this.engine.drainSamples()) this.fightAudio.playSample(sample.src, sample.volume);
             this.accumulated -= DUEL_STEP;
             steps++;
           }
@@ -573,10 +587,11 @@ export class BattleSession {
     veil.append(
       h('div', { class: `fight-result-title ${title === 'DEFEAT' ? 'defeat' : title === 'ESCAPED' ? 'escape' : ''}`, text: title }),
       h('div', { class: 'fight-result-sub', text }),
-      details.length ? h('div', { class: 'battle-rewards' }, ...details.map((line) => h('div', { text: line }))) : null,
-      hint,
-      h('div', { class: 'inline-row', style: { marginTop: '14px' } }, continueButton),
     );
+    if (details.length) {
+      veil.append(h('div', { class: 'battle-rewards' }, ...details.map((line) => h('div', { text: line }))));
+    }
+    veil.append(hint, h('div', { class: 'inline-row', style: { marginTop: '14px' } }, continueButton));
     this.overlay.append(veil);
   }
 

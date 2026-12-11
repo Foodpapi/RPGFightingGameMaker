@@ -9,6 +9,7 @@ import {
   createNativeFighter, FIGHTER_PALETTES, FIGHTER_STYLES,
 } from '../fight/nativeArt';
 import { filesFromBrowser, importMugenFighter, importMugenStage, MugenFile } from '../fight/mugen/import';
+import { bundledSamples, loadBundledSample } from '../fight/mugen/samples';
 import { nextStringId, uid } from '../util';
 import {
   button, confirmDialog, field, h, icon, iconButton, numberInput, openModal,
@@ -542,6 +543,32 @@ export class FightLabView {
         toast(error instanceof Error ? error.message : 'Could not read the selected files.', 'error');
       }
     });
+    // Complete character folders that ship with the maker, so a fresh install
+    // has something real to import without hunting for MUGEN content.
+    const samples = bundledSamples();
+    const sampleRows = samples.map((sample) => h('button', {
+      class: 'list-row',
+      style: { textAlign: 'left', width: '100%' },
+      on: {
+        click: async () => {
+          try {
+            modal.close();
+            toast(`Loading ${sample.name}…`, 'info');
+            const files = await loadBundledSample(sample);
+            this.showImportDialog(files);
+          } catch (error) {
+            toast(error instanceof Error ? error.message : 'Could not load the sample.', 'error');
+          }
+        },
+      },
+    },
+      h('div', { class: 'list-row-main' },
+        h('strong', { text: sample.name }),
+        h('small', { text: sample.description }),
+      ),
+      icon('upload', 15),
+    ));
+
     const modal = openModal({
       title: 'Import MUGEN Content',
       subtitle: 'Select a character or stage folder from your MUGEN installation.',
@@ -551,6 +578,12 @@ export class FightLabView {
           h('div', { text: 'Choose a folder' }),
           h('small', { text: 'The importer reads the DEF file and every referenced asset.' }),
         ),
+        samples.length > 0
+          ? h('div', { class: 'form-stack' },
+            h('div', { class: 'field-label', text: 'Bundled samples' }),
+            ...sampleRows,
+          )
+          : null,
         h('p', { class: 'field-hint', text: 'MUGEN content belongs to its original authors. Import only characters and stages you have permission to use.' }),
       ),
       actions: [button('Cancel', { variant: 'ghost', onClick: () => modal.close() })],
@@ -560,6 +593,9 @@ export class FightLabView {
 
   private showImportDialog(files: MugenFile[]): void {
     let kind: 'fighter' | 'stage' = files.some((f) => /\.air$/i.test(f.path)) ? 'fighter' : 'stage';
+    // Characters and stages legitimately ship several DEF files (shared/common
+    // definitions live next to the main one), so let the author pick.
+    let preferredDef: string | undefined = files.find((f) => /\.def$/i.test(f.path))?.path;
     const resultHost = h('div');
     const warningsHost = h('div');
     const importButton = button('Import', {
@@ -568,7 +604,7 @@ export class FightLabView {
         try {
           this.ctx.checkpoint();
           if (kind === 'fighter') {
-            const result = importMugenFighter(files);
+            const result = importMugenFighter(files, preferredDef);
             const fighter = result.value;
             if (this.ctx.project.fighters.some((f) => f.id === fighter.id)) fighter.id = uid('fighter');
             this.ctx.project.fighters.push(fighter);
@@ -580,7 +616,7 @@ export class FightLabView {
             warningsHost.replaceChildren(this.warningList(result.warnings));
             resultHost.replaceChildren(h('p', { class: 'field-hint', text: `Imported ${fighter.displayName} with ${fighter.animations.length} animations, ${fighter.states.length} states and ${Object.keys(fighter.sprites).length} sprites.` }));
           } else {
-            const result = importMugenStage(files);
+            const result = importMugenStage(files, preferredDef);
             const stage = result.value;
             if (this.ctx.project.stages.some((s) => s.id === stage.id)) stage.id = uid('stage');
             this.ctx.project.stages.push(stage);
@@ -608,6 +644,7 @@ export class FightLabView {
       subtitle: `${files.length} file${files.length === 1 ? '' : 's'} selected`,
       body: h('div', { class: 'form-stack' },
         field('Import As', kindSelect),
+        this.defPicker(files, (path) => { preferredDef = path; }),
         h('div', { class: 'import-file-list' }, ...files.slice(0, 60).map((file) => h('div', { text: file.path })), files.length > 60 ? h('div', { text: `…and ${files.length - 60} more` }) : null),
         resultHost,
         warningsHost,
@@ -618,6 +655,15 @@ export class FightLabView {
         importButton,
       ],
     });
+  }
+
+  /** Pick which DEF file to import when a folder contains more than one. */
+  private defPicker(files: MugenFile[], onChange: (path: string) => void): HTMLElement | null {
+    const defs = files.filter((file) => /\.def$/i.test(file.path)).map((file) => file.path.replace(/\\/g, '/'));
+    if (defs.length <= 1) return null;
+    const preferred = defs.find((path) => /chars\//i.test(path)) ?? defs[0];
+    const select = selectInput(preferred, defs.map((path) => ({ value: path, label: path })), (value) => onChange(value));
+    return field('Definition File', select);
   }
 
   private warningList(warnings: string[]): HTMLElement {

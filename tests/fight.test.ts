@@ -116,8 +116,13 @@ loopstart
     const anim = air.animations.get(200);
     expect(anim).toBeTruthy();
     expect(anim?.frames.length).toBe(2);
-    expect(anim?.frames[0].clsn1[0]).toEqual({ x1: 10, y1: -80, x2: 60, y2: -40 });
-    expect(anim?.frames[0].clsn2.length).toBe(2);
+    // Box groups are declared *before* the frame they apply to, so this
+    // Clsn1/Clsn2 pair belongs to the second frame (the strike), not the
+    // start-up frame. Attaching it to the previous frame made attacks active
+    // one frame early.
+    expect(anim?.frames[0].clsn1).toHaveLength(0);
+    expect(anim?.frames[1].clsn1[0]).toEqual({ x1: 10, y1: -80, x2: 60, y2: -40 });
+    expect(anim?.frames[1].clsn2.length).toBe(2);
     expect(anim?.frames[0].flipH).toBe(true);
     expect(anim?.loopStart).toBe(1);
   });

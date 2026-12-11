@@ -399,11 +399,14 @@ export class MapScene {
 
   private runRouteCommand(state: EventState, command: MoveCommand): boolean {
     switch (command.type) {
-      case 'move':
-        if (!state.directionFix) this.eventTurn(state, command.dir);
-        this.tryEventMove(state, command.dir);
+      case 'move': {
+        // Diagonal steps are resolved to the horizontal component.
+        const dir: 2 | 4 | 6 | 8 = command.dir === 1 || command.dir === 7 ? 4 : command.dir === 3 || command.dir === 9 ? 6 : command.dir;
+        if (!state.directionFix) this.eventTurn(state, dir);
+        this.tryEventMove(state, dir);
         if (state.moving) state.routeWait = state.duration + 0.02;
         return true;
+      }
       case 'turn':
         this.eventTurn(state, command.dir);
         return true;

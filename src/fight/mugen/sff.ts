@@ -19,6 +19,12 @@ export interface SffSprite {
   /** RGBA pixels, kept for tests / tinting. */
   rgba?: Uint8Array;
   paletteIndex?: number;
+  /**
+   * Raw 8-bit palette indices, kept so an alternate `.act` palette can be
+   * applied later. `RemapPal`/`pal2`-`pal12` are meaningless without these: the
+   * RGBA conversion has already thrown the indices away.
+   */
+  indices?: Uint8Array;
 }
 
 export interface SffFile {
@@ -33,106 +39,144 @@ function i16(v: number): number {
   return v > 0x7fff ? v - 0x10000 : v;
 }
 
-function decodeRle8(data: Uint8Array, outSize: number): Uint8Array {
+/* -------------------------------------------------------------------------
+   The three compressed image formats.
+
+   Each one is a byte-for-byte port of Ikemen GO's decoders
+   (`Rle8Decode`, `Rle5Decode`, `Lz5Decode` in src/image.go), including its
+   odd but load-bearing `i < len - 1` index guards: the final byte of the
+   stream is sticky and gets re-read rather than running off the end. Getting
+   these wrong does not throw, it silently produces streaked, misaligned
+   images - which is exactly what a merely "reasonable" implementation does.
+   ------------------------------------------------------------------------- */
+
+/** Format 2. An 8-bit RLE stream: `0x40 | n` starts an n-byte run. */
+export function decodeRle8(data: Uint8Array, outSize: number): Uint8Array {
   const out = new Uint8Array(outSize);
+  if (data.length === 0) return out;
+  const last = data.length - 1;
   let i = 0;
   let j = 0;
-  while (j < out.length && i < data.length) {
+  while (j < out.length) {
     let n = 1;
-    let d = data[i++];
+    let d = data[i];
+    if (i < last) i++;
     if ((d & 0xc0) === 0x40) {
       n = d & 0x3f;
-      if (i < data.length) d = data[i++];
-      else break;
+      d = data[i];
+      if (i < last) i++;
     }
-    for (let k = 0; k < n && j < out.length; k++) out[j++] = d;
+    for (; n > 0; n--) {
+      if (j < out.length) out[j++] = d;
+    }
   }
   return out;
 }
 
-function decodeRle5(data: Uint8Array, outSize: number): Uint8Array {
+/**
+ * Format 3. A two-tier RLE where colours carry their own run length:
+ * `r:3 | dl:5` packed into one byte, with an optional colour byte.
+ */
+export function decodeRle5(data: Uint8Array, outSize: number): Uint8Array {
   const out = new Uint8Array(outSize);
+  if (data.length === 0) return out;
+  const last = data.length - 1;
   let i = 0;
   let j = 0;
-  while (j < out.length && i < data.length) {
-    let runLength = data[i++];
-    if (i >= data.length) break;
-    const dl = data[i] & 0x7f;
+  while (j < out.length) {
+    let runLength = data[i];
+    if (i < last) i++;
+    let dataLength = data[i] & 0x7f;
     let color = 0;
-    if (data[i] >> 7) {
-      i++;
-      if (i < data.length) color = data[i];
+    if (data[i] >> 7 !== 0) {
+      // An explicit colour does *not* reset the run length; the first byte's
+      // count still applies to it.
+      if (i < last) i++;
+      color = data[i];
     }
-    i++;
-    if (runLength === 0) runLength = 1;
-    let remaining = dl;
-    while (remaining >= 0 && j < out.length) {
-      for (let k = 0; k < runLength && j < out.length; k++) out[j++] = color;
-      remaining--;
-      if (remaining < 0) break;
-      if (i < data.length) {
+    if (i < last) i++;
+    for (;;) {
+      if (j < out.length) out[j++] = color;
+      runLength--;
+      if (runLength < 0) {
+        dataLength--;
+        if (dataLength < 0) break;
         color = data[i] & 0x1f;
         runLength = data[i] >> 5;
-        i++;
-      } else break;
+        if (i < last) i++;
+      }
     }
   }
   return out;
 }
 
-function decodeLz5(data: Uint8Array, outSize: number): Uint8Array {
+/**
+ * Format 4. MUGEN's LZ5: a bit mask selects literal runs (`n:3 | d:5`, or
+ * `n = next + 8` when the tag byte's top 3 bits are zero) versus
+ * back-references of 1..64 bytes, whose distance is split across bytes.
+ */
+export function decodeLz5(data: Uint8Array, outSize: number): Uint8Array {
   const out = new Uint8Array(outSize);
+  if (data.length === 0) return out;
+  const last = data.length - 1;
+  const next = (): number => data[i];
   let i = 0;
   let j = 0;
   let n = 0;
-  let ct = data[0] ?? 0;
-  let cts = 0;
-  let rb = 0;
-  let rbc = 0;
-  i++;
-  while (j < out.length && i < data.length) {
-    let d = data[i++];
-    if ((ct & (1 << cts)) !== 0) {
+  let control = data[0];
+  let controlShift = 0;
+  let runBuffer = 0;
+  let runShift = 0;
+  if (i < last) i++;
+  while (j < out.length) {
+    let d = data[i];
+    if (i < last) i++;
+    if ((control & (1 << controlShift)) !== 0) {
+      // Back-reference.
       if ((d & 0x3f) === 0) {
-        d = ((d << 2) | (data[i] ?? 0)) + 1;
-        i++;
-        n = (data[i] ?? 0) + 2;
-        i++;
-      } else if ((d & 0xc0) === 0) {
-        // Guard against malformed data.
-        n = 0;
+        d = ((d << 2) | next()) + 1;
+        if (i < last) i++;
+        n = next() + 2;
+        if (i < last) i++;
       } else {
-        rb |= (d & 0xc0) >> rbc;
-        rbc += 2;
+        runBuffer = (runBuffer | ((d & 0xc0) >> runShift)) & 0xff;
+        runShift += 2;
         n = d & 0x3f;
-        if (rbc < 8) {
-          d = (data[i] ?? 0) + 1;
-          i++;
+        if (runShift < 8) {
+          d = next() + 1;
+          if (i < last) i++;
         } else {
-          d = rb + 1;
-          rb = 0;
-          rbc = 0;
+          d = runBuffer + 1;
+          runBuffer = 0;
+          runShift = 0;
         }
       }
-      for (let k = 0; k <= n && j < out.length; k++) {
-        out[j] = j - d >= 0 ? out[j - d] : 0;
-        j++;
+      for (;;) {
+        if (j < out.length) {
+          out[j] = j - d >= 0 ? out[j - d] : 0;
+          j++;
+        }
+        n--;
+        if (n < 0) break;
       }
     } else {
+      // Literal run.
       if ((d & 0xe0) === 0) {
-        n = (data[i] ?? 0) + 8;
-        i++;
+        n = next() + 8;
+        if (i < last) i++;
       } else {
         n = d >> 5;
         d &= 0x1f;
       }
-      for (let k = 0; k < n && j < out.length; k++) out[j++] = d;
+      for (; n > 0; n--) {
+        if (j < out.length) out[j++] = d;
+      }
     }
-    cts++;
-    if (cts >= 8) {
-      ct = data[i] ?? 0;
-      i++;
-      cts = 0;
+    controlShift++;
+    if (controlShift >= 8) {
+      control = next();
+      controlShift = 0;
+      if (i < last) i++;
     }
   }
   return out;
@@ -165,7 +209,10 @@ function pngFromRgba(width: number, height: number, rgba: Uint8Array): string {
   return pix.toDataUrl();
 }
 
-function decodePcx(block: Uint8Array, warn: (msg: string) => void): { width: number; height: number; rgba: Uint8Array } | null {
+function decodePcx(
+  block: Uint8Array,
+  warn: (msg: string) => void,
+): { width: number; height: number; rgba: Uint8Array; indices: Uint8Array } | null {
   if (block.length < 128) return null;
   const manufacturer = block[0];
   if (manufacturer !== 0x0a) {
@@ -229,11 +276,13 @@ function decodePcx(block: Uint8Array, warn: (msg: string) => void): { width: num
     }
   }
   const rgba = indexedToRgba(pixels, paletteRgba, width, height);
-  return { width, height, rgba };
+  return { width, height, rgba, indices: pixels };
 }
 
 interface PaletteEntry {
   colors: Uint8Array;
+  /** Colours actually present in the header's `length` field. */
+  count: number;
 }
 
 export function parseSff(buffer: ArrayBuffer | Uint8Array): SffFile {
@@ -296,6 +345,7 @@ export function parseSff(buffer: ArrayBuffer | Uint8Array): SffFile {
           group, image, width: pcx.width, height: pcx.height, axisX, axisY,
           src: pngFromRgba(pcx.width, pcx.height, pcx.rgba),
           rgba: pcx.rgba,
+          indices: pcx.indices,
         };
         spriteList.push(sprite);
         const key = spriteKey(group, image);
@@ -320,6 +370,9 @@ export function parseSff(buffer: ArrayBuffer | Uint8Array): SffFile {
   const paletteCount = u32(48);
   const lofs = u32(52);
   const tofs = u32(60);
+  // Version 2.0.0.0 (and only 2.0.0.0) stores palettes as RGB with a padding
+  // byte; every other revision stores real RGBA. Keep the file's own alpha
+  // where it exists, because that is what MUGEN/Ikemen use for 8-bit pixels.
   const forceAlpha = bytes[13] === 0;
   const palettes: PaletteEntry[] = [];
   for (let i = 0; i < paletteCount; i++) {
@@ -328,24 +381,68 @@ export function parseSff(buffer: ArrayBuffer | Uint8Array): SffFile {
     const link = u16(h + 6);
     const offset = u32(h + 8);
     const size = u32(h + 12);
-    if (size === 0 && link < palettes.length) {
-      palettes.push({ colors: palettes[link].colors });
-      continue;
+    // A zero-length palette is a link: its contents are the linked entry's.
+    let colors: Uint8Array | null = null;
+    let count = 0;
+    if (size > 0) {
+      colors = new Uint8Array(1024);
+      const base = lofs + offset;
+      const n = Math.min(256, Math.floor(size / 4));
+      count = n;
+      for (let k = 0; k < n; k++) {
+        const o = base + k * 4;
+        if (o + 4 > bytes.length) { count = k; break; }
+        colors[k * 4] = bytes[o];
+        colors[k * 4 + 1] = bytes[o + 1];
+        colors[k * 4 + 2] = bytes[o + 2];
+        colors[k * 4 + 3] = forceAlpha ? (k === 0 ? 0 : 255) : bytes[o + 3];
+      }
+    } else if (link < palettes.length) {
+      colors = palettes[link].colors;
+      count = palettes[link].count;
     }
-    const colors = new Uint8Array(1024);
-    const base = lofs + offset;
-    const n = Math.min(256, Math.floor(size / 4));
-    for (let k = 0; k < n; k++) {
-      const o = base + k * 4;
-      if (o + 4 > bytes.length) break;
-      colors[k * 4] = bytes[o];
-      colors[k * 4 + 1] = bytes[o + 1];
-      colors[k * 4 + 2] = bytes[o + 2];
-      colors[k * 4 + 3] = forceAlpha ? (k === 0 ? 0 : 255) : bytes[o + 3];
+    if (!colors) {
+      warn(`Palette ${i} is empty and links to a palette that does not exist.`);
+      colors = new Uint8Array(1024);
     }
-    palettes.push({ colors });
+    palettes.push({ colors, count });
   }
-  const usedPng = new Set<string>();
+  /**
+   * Sprite headers reference palettes by their *declared* palette index
+   * (`palidx`), not by their position in the table, and that index can run
+   * past the last entry. Ikemen clamps to the last palette; do the same so a
+   * sprite never silently renders with the wrong colours.
+   */
+  const paletteFor = (index: number): PaletteEntry | undefined => {
+    if (palettes.length === 0) return undefined;
+    return palettes[Math.min(Math.max(0, index), palettes.length - 1)];
+  };
+  /**
+   * A v2 entry with `length == 0` holds no pixels of its own: it is a *link*
+   * to another entry (its own `group`/`number`/axis/size are kept, the pixels
+   * and palette come from the target). Ikemen follows `link` until it reaches
+   * an entry with data, so chains of links are legal.
+   *
+   * Missing this is what makes hits look broken rather than merely plain:
+   * Kung Fu Man's knockdown sprite `5040,0` links to `5030,20`, and every
+   * "hard hit" sprite links to its medium counterpart, so the whole falling
+   * and heavy-hit animation set draws nothing at all.
+   */
+  const resolveLink = (start: number): number | null => {
+    let index = start;
+    const seen = new Set<number>();
+    while (index >= 0 && index < count && !seen.has(index)) {
+      seen.add(index);
+      const at = firstSpriteHeader + index * 28;
+      if (at + 28 > bytes.length) return null;
+      if (u32(at + 20) > 0) return index;
+      const next = u16(at + 12);
+      if (next === index) return null;
+      index = next;
+    }
+    return null;
+  };
+
   for (let i = 0; i < count; i++) {
     const h = firstSpriteHeader + i * 28;
     if (h + 28 > bytes.length) break;
@@ -355,24 +452,34 @@ export function parseSff(buffer: ArrayBuffer | Uint8Array): SffFile {
     const height = u16(h + 6);
     const axisX = i16(u16(h + 8));
     const axisY = i16(u16(h + 10));
-    const link = u16(h + 12);
     const format = bytes[h + 14] ?? 0;
-    const colorDepth = bytes[h + 15] ?? 8;
-    const dataOffset = u32(h + 16);
     const dataLength = u32(h + 20);
-    const paletteIndex = u16(h + 24);
-    const flags = u16(h + 26);
     const key = spriteKey(group, image);
-    if (width <= 0 || height <= 0) {
-      // Linked sprite (usually a palette swap of an earlier entry)
-      if (link < i) {
-        const prev = sprites.get(spriteKey(u16(firstSpriteHeader + link * 28), u16(firstSpriteHeader + link * 28 + 2)));
-        if (prev && !sprites.has(key)) sprites.set(key, { ...prev, group, image, paletteIndex });
-      }
+    if (sprites.has(key)) {
+      warn(`Duplicate sprite ${key}.`);
       continue;
     }
-    const base = flags & 1 ? tofs : lofs;
-    const offset = base + dataOffset;
+    if (dataLength === 0 || width <= 0 || height <= 0) {
+      const target = resolveLink(i);
+      if (target === null) {
+        warn(`Sprite ${key} links to an entry with no data; it was skipped.`);
+        continue;
+      }
+      const t = firstSpriteHeader + target * 28;
+      const targetKey = spriteKey(u16(t), u16(t + 2));
+      const shared = sprites.get(targetKey);
+      if (!shared) {
+        warn(`Sprite ${key} links to ${targetKey}, which could not be decoded; it was skipped.`);
+        continue;
+      }
+      // Pixels and palette are the target's; the linked entry's own axis and
+      // declared size describe where they sit, so keep those.
+      sprites.set(key, { ...shared, group, image, axisX, axisY });
+      continue;
+    }
+    const base = (u16(h + 26) & 1) ? tofs : lofs;
+    const offset = base + u32(h + 16);
+    const paletteIndex = u16(h + 24);
     if (offset > bytes.length) {
       warn(`Sprite ${key} points outside the file.`);
       continue;
@@ -390,36 +497,25 @@ export function parseSff(buffer: ArrayBuffer | Uint8Array): SffFile {
     } else {
       let pixels: Uint8Array;
       if (format === 0) {
-        if (colorDepth === 8) {
+        const depth = bytes[h + 15] ?? 8;
+        if (depth === 8) {
           pixels = bytes.subarray(offset, Math.min(bytes.length, offset + width * height));
-        } else if (colorDepth === 24) {
-          const raw = bytes.subarray(offset, Math.min(bytes.length, offset + width * height * 3));
-          rgba = new Uint8Array(width * height * 4);
-          for (let k = 0; k < width * height; k++) {
-            rgba[k * 4] = raw[k * 3 + 2] ?? 0;
-            rgba[k * 4 + 1] = raw[k * 3 + 1] ?? 0;
-            rgba[k * 4 + 2] = raw[k * 3] ?? 0;
-            rgba[k * 4 + 3] = 255;
-          }
-          src = pngFromRgba(width, height, rgba);
-          const sprite = { group, image, width, height, axisX, axisY, src, rgba, paletteIndex };
-          if (!sprites.has(key)) sprites.set(key, sprite);
-          continue;
-        } else if (colorDepth === 32) {
-          const raw = bytes.subarray(offset, Math.min(bytes.length, offset + width * height * 4));
-          rgba = new Uint8Array(width * height * 4);
-          for (let k = 0; k < width * height; k++) {
-            rgba[k * 4] = raw[k * 4 + 2] ?? 0;
-            rgba[k * 4 + 1] = raw[k * 4 + 1] ?? 0;
-            rgba[k * 4 + 2] = raw[k * 4] ?? 0;
-            rgba[k * 4 + 3] = raw[k * 4 + 3] ?? 255;
-          }
-          src = pngFromRgba(width, height, rgba);
-          const sprite = { group, image, width, height, axisX, axisY, src, rgba, paletteIndex };
-          if (!sprites.has(key)) sprites.set(key, sprite);
-          continue;
         } else {
-          warn(`Sprite ${key} has unsupported color depth ${colorDepth}.`);
+          const bpp = depth === 24 ? 3 : depth === 32 ? 4 : 0;
+          if (bpp === 0) {
+            warn(`Sprite ${key} has unsupported color depth ${depth}.`);
+            continue;
+          }
+          const raw = bytes.subarray(offset, Math.min(bytes.length, offset + width * height * bpp));
+          rgba = new Uint8Array(width * height * 4);
+          for (let k = 0; k < width * height; k++) {
+            rgba[k * 4] = raw[k * bpp + 2] ?? 0;
+            rgba[k * 4 + 1] = raw[k * bpp + 1] ?? 0;
+            rgba[k * 4 + 2] = raw[k * bpp] ?? 0;
+            rgba[k * 4 + 3] = bpp === 4 ? raw[k * 4 + 3] ?? 255 : 255;
+          }
+          src = pngFromRgba(width, height, rgba);
+          sprites.set(key, { group, image, width, height, axisX, axisY, src, rgba, paletteIndex });
           continue;
         }
       } else if (format === 2 || format === 3 || format === 4) {
@@ -433,29 +529,81 @@ export function parseSff(buffer: ArrayBuffer | Uint8Array): SffFile {
         warn(`Sprite ${key} uses unsupported SFF format ${format}.`);
         continue;
       }
-      const palette = palettes[Math.min(paletteIndex, Math.max(0, palettes.length - 1))]?.colors ?? palettes[0]?.colors;
-      rgba = indexedToRgba(pixels, palette, width, height);
+      const entry = paletteFor(paletteIndex);
+      if (entry && paletteIndex >= palettes.length) {
+        warn(`Sprite ${key} references palette ${paletteIndex}, but the file has ${palettes.length}.`);
+      }
+      rgba = indexedToRgba(pixels, entry?.colors, width, height);
       src = pngFromRgba(width, height, rgba);
+      // Paletted sprite: keep the indices so an alternate .act can be applied.
+      sprites.set(key, { group, image, width, height, axisX, axisY, src, rgba, paletteIndex, indices: pixels });
+      continue;
     }
-    if (!sprites.has(key)) {
-      sprites.set(key, { group, image, width, height, axisX, axisY, src, rgba, paletteIndex });
-      usedPng.add(key);
-    } else {
-      warn(`Duplicate sprite ${key}.`);
-    }
+    sprites.set(key, { group, image, width, height, axisX, axisY, src, rgba, paletteIndex });
   }
   return { version: 2, sprites, warnings };
 }
 
-/** Minimal palette support for ACT files (768 RGB bytes). */
-export function parseAct(bytes: Uint8Array): Uint8Array {
-  const rgba = new Uint8Array(256 * 4);
-  const count = Math.min(256, Math.floor(bytes.length / 3));
-  for (let i = 0; i < count; i++) {
-    rgba[i * 4] = bytes[i * 3];
-    rgba[i * 4 + 1] = bytes[i * 3 + 1];
-    rgba[i * 4 + 2] = bytes[i * 3 + 2];
-    rgba[i * 4 + 3] = i === 0 ? 0 : 255;
+/* -------------------------------------------------------------------------
+   Alternate palettes (.act).
+
+   A MUGEN character ships `pal1.act` .. `pal12.act`; the DEF's `pal1` names the
+   default and `RemapPal`/`PalSelect` switch between them at runtime. Supporting
+   them means retaining each sprite's 8-bit indices (which `parseSff` now does)
+   and re-running the index -> RGBA conversion with the new table.
+   ------------------------------------------------------------------------- */
+
+/** A 256-entry RGB palette, as stored in a Photoshop-compatible `.act` file. */
+export interface ActPalette {
+  colors: Uint8Array;
+  /** MUGEN ignores the colour count in the footer; 256 is the useful answer. */
+  count: number;
+}
+
+/**
+ * Parse an `.act` palette. The format is a flat 768-byte RGB table, optionally
+ * followed by a 4-byte count and a 2-byte transparency index. The count is
+ * advisory: plenty of MUGEN palettes declare 0 or a stale value, and the table
+ * is always 768 bytes, so a long-enough buffer is what matters.
+ */
+export function parseAct(buffer: ArrayBuffer | Uint8Array): ActPalette | null {
+  const bytes = buffer instanceof Uint8Array ? buffer : new Uint8Array(buffer);
+  if (bytes.length < 768) return null;
+  const colors = new Uint8Array(768);
+  colors.set(bytes.subarray(0, 768));
+  return { colors, count: 256 };
+}
+
+/** Render indices to RGBA through a palette, preserving index 0 as transparent. */
+export function indicesToRgba(indices: Uint8Array, palette: Uint8Array): Uint8Array {
+  const rgba = new Uint8Array(indices.length * 4);
+  for (let i = 0; i < indices.length; i++) {
+    const idx = indices[i] ?? 0;
+    if (idx === 0) continue;
+    rgba[i * 4] = palette[idx * 3];
+    rgba[i * 4 + 1] = palette[idx * 3 + 1];
+    rgba[i * 4 + 2] = palette[idx * 3 + 2];
+    rgba[i * 4 + 3] = 255;
   }
   return rgba;
+}
+
+/**
+ * Re-render every sprite in an SFF through a new palette. Sprites that were
+ * authored as true-colour PNGs (no indices) are left alone, which is what SFFv2
+ * alpha sprites expect: they already carry final colours.
+ */
+export function recolorSff(sff: SffFile, palette: ActPalette): { sprites: Map<string, SffSprite>; recolored: number } {
+  const sprites = new Map<string, SffSprite>();
+  let recolored = 0;
+  for (const [key, sprite] of sff.sprites) {
+    if (!sprite.indices) {
+      sprites.set(key, sprite);
+      continue;
+    }
+    const rgba = indicesToRgba(sprite.indices, palette.colors);
+    sprites.set(key, { ...sprite, rgba, src: pngFromRgba(sprite.width, sprite.height, rgba) });
+    recolored++;
+  }
+  return { sprites, recolored };
 }

@@ -500,6 +500,11 @@ export interface AnimFrame {
   alpha: number;
   clsn1: Box[];
   clsn2: Box[];
+  /**
+   * MUGEN's Clsn3 size box (push box). Drives `Width`, `p2bodydist` and the
+   * edge distances; optional so existing authored art keeps working.
+   */
+  clsn3?: Box[];
 }
 
 export interface FighterAnimation {
@@ -521,8 +526,18 @@ export interface StateController {
   /** MUGEN controller name, e.g. ChangeState, HitDef, VelSet. */
   type: string;
   params: { key: string; value: string }[];
+  /** `triggerall` lines: every one must be true. */
   triggerAll: string[];
+  /**
+   * `trigger1`, `trigger2`, ... lines grouped by number. All of the `trigger1`
+   * lines must hold, or all of the `trigger2` lines, and so on - the groups are
+   * alternatives. Flattening them into one list would OR the conditions and
+   * fire moves that should never happen (e.g. Kung Fu Man running on a punch
+   * because `statetype = S` was satisfied by the run's own trigger).
+   */
   triggers: string[];
+  /** Per-number trigger groups. When present this supersedes `triggers`. */
+  triggerGroups?: string[][];
 }
 
 export interface FighterState {
@@ -536,6 +551,21 @@ export interface FighterState {
   velset?: { x: number; y: number };
   faceP2?: boolean;
   sprPriority?: number;
+  /**
+   * `poweradd` in a [Statedef] header: power granted once, when the state is
+   * entered. MUGEN characters (including Kung Fu Man) use this on attack
+   * states, so it must not be mistaken for a PowerAdd controller.
+   */
+  powerAdd?: number;
+  /**
+   * True when the importer supplied this state from MUGEN's common1.cns rather
+   * than the character's own files. The runtime needs the distinction: the
+   * get-hit timeline belongs to the engine only for the common states, while a
+   * state a character authored (even one that overrides common1.cns) runs its
+   * own controllers. Inferring it from "has controllers" is wrong now that the
+   * common states carry transcribed controller bodies.
+   */
+  common?: boolean;
   controllers: StateController[];
 }
 
@@ -564,6 +594,47 @@ export interface FighterStats {
   lieDownTime: number;
   koEchoTime: number;
   airjuggle: number;
+  /**
+   * `[Size]` widths in world units, split by stance like MUGEN's own size
+   * boxes. `ground.front`/`ground.back` are `Width` controller defaults and the
+   * source of `p2bodydist`; `height` is what the opponent jumps over.
+   */
+  size?: FighterSize;
+  /**
+   * `[Data]` dizzy/guard point pools. MUGEN defaults both to 1000, and they are
+   * the meters behind the Dizzy and Guard Break systems: they drain while you
+   * are hit or blocking and refill on their own once you are left alone.
+   */
+  dizzyPoints?: number;
+  guardPoints?: number;
+  /**
+   * Base colour multipliers from `[Palette Keymap]`/`PalFx` defaults. `PalFX`
+   * controller values are relative to these in MUGEN (`mul` defaults to 256),
+   * so dividing the controller value by 256 is enough; they exist here so an
+   * importer can carry a character's default tint through.
+   */
+  paletteMul?: { r: number; g: number; b: number };
+}
+
+export interface FighterSize {
+  groundFront: number;
+  groundBack: number;
+  airFront: number;
+  airBack: number;
+  height: number;
+  /** `attack.dist` - how close the AI (and `inguarddist`) treat the enemy. */
+  attackDist: number;
+  headPos: [number, number];
+  midPos: [number, number];
+}
+
+/** One WAV sample from a MUGEN sound bank, ready for the audio graph. */
+export interface FighterSound {
+  /** `data:audio/wav;base64,...` */
+  src: string;
+  /** Playback length in seconds, from the WAV chunk headers. */
+  duration: number;
+  sampleRate: number;
 }
 
 export interface Fighter {
@@ -575,6 +646,13 @@ export interface Fighter {
   source: 'native' | 'mugen';
   sourceInfo?: string;
   sprites: Record<string, FighterSprite>;
+  /**
+   * Alternate sprite sets from the DEF's `pal2`..`pal12` .act files, keyed by
+   * palette name (e.g. `pal2`). Each entry is a full recoloured sprite map, so
+   * `RemapPal` can swap a character's colours at runtime. Absent when the
+   * character ships no alternates.
+   */
+  palettes?: Record<string, Record<string, FighterSprite>>;
   animations: FighterAnimation[];
   states: FighterState[];
   commands: FighterCommand[];
@@ -582,7 +660,22 @@ export interface Fighter {
   palette: string[];
   portrait?: string;
   icon?: string;
+  /** Visual scale applied when drawing (1 = native 320x240 art). */
   scale: number;
+  /**
+   * Local coordinate space factor. 1 means the fighter is authored in the
+   * engine's own 320x240 world; 0.25 means the DEF declared `localcoord =
+   * 1280,720`, so every authored length is four times the world unit.
+   * The importer bakes this into stats, hitboxes and sprite scale, and the
+   * runtime applies it to state controller values and trigger distances.
+   */
+  coordScale?: number;
+  /**
+   * Sound bank, keyed `"group,index"` - the coordinates PlaySnd and
+   * HitDef `hitsound` / `guardsound` use. Sounds owned by the fighter are
+   * silent `F` entries (`F5,2`), which resolve through here.
+   */
+  sounds?: Record<string, FighterSound>;
   ai: FighterAI;
   /** MUGEN constants (data section and constants) used by expressions. */
   constants: Record<string, number>;

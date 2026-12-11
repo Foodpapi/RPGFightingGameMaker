@@ -17,6 +17,12 @@ export interface AirFrame {
   scaleY: number;
   clsn1: Box[];
   clsn2: Box[];
+  /**
+   * Clsn3 is MUGEN's *size box*: the push box and the source of the `Width`
+   * parameters, `p2bodydist` and the screen-edge distances. Without it every
+   * body-distance trigger has to fall back to a constant guess.
+   */
+  clsn3: Box[];
 }
 
 export interface AirAnimation {
@@ -50,9 +56,12 @@ export function parseAir(text: string): AirFile {
   let current: AirAnimation | null = null;
   let defaultClsn1: Box[] = [];
   let defaultClsn2: Box[] = [];
+  let defaultClsn3: Box[] = [];
   let lastFrame: AirFrame | null = null;
-  let expectingClsn: 1 | 2 | null = null;
+  let expectingClsn: 1 | 2 | 3 | null = null;
   let expectingClsnCount = 0;
+  // Per-frame box groups opened since the last frame line, one per Clsn type.
+  const pending = new Map<1 | 2 | 3, Box[]>();
 
   const finish = () => {
     if (!current) return;
@@ -62,7 +71,7 @@ export function parseAir(text: string): AirFile {
       return;
     }
     current.holdLast = current.frames[current.frames.length - 1].ticks === -1;
-    if (current.loopStart >= current.frames.length) current.loopStart = 0;
+    if (current.loopStart >= current.frames.length) current.loopStart = -1;
     animations.set(current.id, current);
   };
 
@@ -77,11 +86,17 @@ export function parseAir(text: string): AirFile {
       finish();
       const m = /\[begin\s+action\s+(-?\d+)\]/i.exec(line);
       if (m) {
-        current = { id: Number(m[1]), frames: [], loopStart: 0, holdLast: false };
+        // MUGEN animations do not loop unless the block declares a LoopStart
+        // line; -1 therefore means "play once and hold the last frame". Using
+        // 0 here made every attack animation loop forever, so states such as
+        // Kung Fu Man's stand light punch never reached their ChangeState end.
+        current = { id: Number(m[1]), frames: [], loopStart: -1, holdLast: false };
         defaultClsn1 = [];
         defaultClsn2 = [];
+        defaultClsn3 = [];
         lastFrame = null;
         expectingClsn = null;
+        pending.clear();
       } else {
         current = null;
       }
@@ -93,39 +108,74 @@ export function parseAir(text: string): AirFile {
       current.loopStart = current.frames.length;
       continue;
     }
+    // Hitbox declarations arrive in four flavours:
+    //   Clsn2Default: 2      followed by plain "x1,y1,x2,y2" lines
+    //   Clsn2: 2             same, but only for the next frame
+    //   Clsn2Default: 2      followed by indexed "Clsn2[0] = x1,y1,x2,y2" lines
+    //   Clsn1[2] = x1,y1,x2,y2   a single inline box
+    // Kung Fu Man mixes the "Default:" header with indexed entries, which the
+    // original reader silently skipped, leaving him with no hurtboxes.
     if (/^clsn/i.test(line)) {
-      const m = /^clsn(1|2)(default)?\s*:\s*(\d+)/i.exec(line);
+      const inline = /^clsn(1|2|3)\s*\[\s*\d+\s*\]\s*=\s*(-?\d+)\s*,\s*(-?\d+)\s*,\s*(-?\d+)\s*,\s*(-?\d+)/i.exec(line);
+      if (inline) {
+        const type = Number(inline[1]) as 1 | 2 | 3;
+        const box: Box = {
+          x1: Number(inline[2]), y1: Number(inline[3]), x2: Number(inline[4]), y2: Number(inline[5]),
+        };
+        // Indexed entries extend the group that is currently open. A group is
+        // opened by a Clsn header and closed by the next frame line. Clsn1 and
+        // Clsn2 groups are tracked independently.
+        const group = pending.get(type) ?? [];
+        group.push(box);
+        pending.set(type, group);
+        continue;
+      }
+      const m = /^clsn(1|2|3)(default)?\s*:\s*(\d+)/i.exec(line);
       if (!m) continue;
-      const type = m[1] === '1' ? 1 : 2;
+      const type = Number(m[1]) as 1 | 2 | 3;
       const isDefault = !!m[2];
       const count = Number(m[3]);
-      const boxText: string[] = [];
+      const boxes: Box[] = [];
       let got = 0;
       for (let j = li + 1; j < lines.length && got < count; j++) {
         const candidate = lines[j].split(';')[0].trim();
         if (!candidate) continue;
-        if (!/^[-\d]/.test(candidate)) break;
-        const nums = candidate.split(',').map((s) => s.trim());
-        if (nums.length < 4) break;
-        boxText.push(candidate);
+        const indexed = /^clsn[123]\s*\[\s*\d+\s*\]\s*=\s*(-?\d+)\s*,\s*(-?\d+)\s*,\s*(-?\d+)\s*,\s*(-?\d+)/i.exec(candidate);
+        if (indexed) {
+          boxes.push({
+            x1: Number(indexed[1]), y1: Number(indexed[2]), x2: Number(indexed[3]), y2: Number(indexed[4]),
+          });
+        } else if (/^[-\d]/.test(candidate)) {
+          const nums = candidate.split(',').map((value) => value.trim());
+          if (nums.length < 4) break;
+          boxes.push({ x1: Number(nums[0]), y1: Number(nums[1]), x2: Number(nums[2]), y2: Number(nums[3]) });
+        } else {
+          break;
+        }
         got++;
         li = j;
       }
-      const boxes = parseClsn(boxText.join('\n'));
       if (isDefault) {
         if (type === 1) defaultClsn1 = boxes;
-        else defaultClsn2 = boxes;
-      } else if (lastFrame) {
-        if (type === 1) lastFrame.clsn1 = boxes;
-        else lastFrame.clsn2 = boxes;
+        else if (type === 2) defaultClsn2 = boxes;
+        else defaultClsn3 = boxes;
       }
+      // Whether default or per-frame, this group applies to the next frame
+      // (a default is also remembered for every later frame).
+      pending.set(type, [...boxes]);
       expectingClsn = null;
       continue;
     }
+
     const first = line[0];
     if (!(first >= '0' && first <= '9') && first !== '-') continue;
     const parts = line.split(',').map((s) => s.trim());
     if (parts.length < 5) continue;
+    // Boxes declared before the first frame belong to that frame only; boxes
+    // declared after a frame belong to the *next* one.
+    const carried1 = pending.get(1) ?? null;
+    const carried2 = pending.get(2) ?? null;
+    const carried3 = pending.get(3) ?? null;
     const frame: AirFrame = {
       group: readInt(parts[0]),
       image: readInt(parts[1]),
@@ -137,9 +187,11 @@ export function parseAir(text: string): AirFile {
       blend: 'normal',
       scaleX: 1,
       scaleY: 1,
-      clsn1: defaultClsn1.map((b) => ({ ...b })),
-      clsn2: defaultClsn2.map((b) => ({ ...b })),
+      clsn1: (carried1 ?? defaultClsn1).map((b) => ({ ...b })),
+      clsn2: (carried2 ?? defaultClsn2).map((b) => ({ ...b })),
+      clsn3: (carried3 ?? defaultClsn3).map((b) => ({ ...b })),
     };
+    pending.clear();
     if (parts[5]) {
       if (/h/i.test(parts[5])) frame.flipH = true;
       if (/v/i.test(parts[5])) frame.flipV = true;

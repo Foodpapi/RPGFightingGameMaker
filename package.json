@@ -6,20 +6,33 @@
   "main": "electron/main.cjs",
   "scripts": {
     "dev": "vite",
-    "build": "vite build",
+    "build": "node scripts/check-standalone.mjs && node scripts/gen-sample-assets.mjs --check && vite build",
+    "build:standalone": "node scripts/build-standalone.mjs",
+    "build:all": "npm run build:standalone && npm run build",
     "preview": "vite preview",
     "start": "npm run build && electron .",
     "electron": "electron .",
     "test": "vitest run",
     "test:watch": "vitest",
-    "typecheck": "tsc --noEmit"
+    "typecheck": "tsc --noEmit",
+    "gen:support": "node scripts/gen-support.mjs",
+    "audit:corpus": "node --experimental-strip-types scripts/audit-corpus.ts",
+    "evidence:render": "node scripts/render-evidence.mjs",
+    "evidence:afterimage": "node scripts/render-afterimage-evidence.mjs",
+    "evidence:explod": "node scripts/render-explod-order-evidence.mjs",
+    "gen:samples": "node scripts/gen-sample-assets.mjs",
+    "package:desktop": "node scripts/package-desktop.mjs",
+    "package:desktop:all": "node scripts/package-desktop.mjs --all"
   },
   "dependencies": {
     "fflate": "^0.8.2"
   },
   "devDependencies": {
+    "@electron/packager": "^20.3.1",
+    "@types/jsdom": "^30.0.0",
     "@types/node": "^24.10.1",
     "electron": "^45.7.0",
+    "jsdom": "^27.4.0",
     "typescript": "^5.9.3",
     "vite": "^8.4.2",
     "vitest": "^4.0.15"

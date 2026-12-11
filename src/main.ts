@@ -4,6 +4,7 @@
    ========================================================================= */
 
 import './styles.css';
+import './styles-game.css';
 import { Project } from './data/types';
 import { WelcomeScreen } from './editor/welcome';
 import { EditorApp } from './editor/editor';
@@ -20,6 +21,7 @@ function disposeCurrent(): void {
   editor?.dispose();
   editor = null;
   welcome = null;
+  delete window.__rfgmOpenNewProject;
   for (const binding of welcomeBindings) binding();
   welcomeBindings = [];
   root!.replaceChildren();
@@ -34,7 +36,12 @@ async function showWelcome(): Promise<void> {
   });
   welcome = screen;
   await screen.mount();
+  window.__rfgmOpenNewProject = () => screen.openNewProjectDialog();
   bindWelcomeMenus(screen);
+  if (window.__rfgmPendingNewProject) {
+    delete window.__rfgmPendingNewProject;
+    screen.openNewProjectDialog();
+  }
 }
 
 function openEditor(project: Project): void {
