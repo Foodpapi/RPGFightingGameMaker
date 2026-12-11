@@ -29,6 +29,7 @@ import { join, relative } from 'node:path';
 import { getBuiltinStage } from '../src/data/art';
 import { FightStage, Fighter, StateController } from '../src/data/types';
 import { FightEngine } from '../src/fight/engine';
+import type { ResolvedHitDef } from '../src/fight/runtime';
 import { importMugenFighter, MugenFile } from '../src/fight/mugen/import';
 
 const KFM_DIR = 'samples/mugen/kfm720';
@@ -366,5 +367,126 @@ describe('explod identity', () => {
     engine.addExplodFrom(owner, new Map([['anim', '5000'], ['sprpriority', '-2']]), context, false);
     engine.addExplodFrom(owner, new Map([['anim', '5000'], ['sprpriority', '3']]), context, false);
     expect(engine.explods.map((explod) => explod.sprPriority)).toEqual([-2, 3]);
+  });
+});
+
+describe('HitDef priority', () => {
+  /* When two attacks connect on the same tick, MUGEN compares HitDef
+     `priority` and only the winner lands. Resolving hits inline in list order
+     meant the fighter earlier in the array always won the trade, so a boss
+     whose whole design leans on priority traded blows it should have won. */
+
+  it('parses priority type and value from the controller', async () => {
+    const { resolveHitDef } = await import('../src/fight/runtime');
+    const engine = makeEngine(kfm());
+    const owner = engine.fighters[0]!;
+    const context = (owner as unknown as { createTriggerContext: () => never }).createTriggerContext();
+    const fighter = kfm();
+
+    const resolved = resolveHitDef(
+      new Map([['attr', 'S, NA'], ['priority', 'Hit, 4']]), fighter, context,
+    );
+    expect(resolved.priorityType).toBe('hit');
+    expect(resolved.priorityValue).toBe(4);
+
+    const dodge = resolveHitDef(new Map([['priority', 'dodge']]), fighter, context);
+    expect(dodge.priorityType).toBe('dodge');
+    expect(dodge.priorityValue).toBe(0);
+
+    /* MUGEN 1.0 characters write the value first - Kung Fu Man ships
+       `priority = 3, Hit`. Reading only the documented `Hit, 3` order fed the
+       word "Hit" to the expression evaluator, which resolved it as an
+       unimplemented trigger: priority was lost and the coverage report gained a
+       phantom missing trigger named `hit`. */
+    const legacy = resolveHitDef(
+      new Map([['attr', 'S, NA'], ['priority', '3, Hit']]), fighter, context,
+    );
+    expect(legacy.priorityType).toBe('hit');
+    expect(legacy.priorityValue).toBe(3);
+
+    const none = resolveHitDef(new Map(), fighter, context);
+    expect(none.priorityType).toBe('none');
+    expect(none.priorityValue).toBe(0);
+  });
+});
+
+describe('EnvShake', () => {
+  it('scales the shake by ampl and honours freq and phase', async () => {
+    const engine = makeEngine(kfm());
+    const owner = engine.fighters[0]!;
+    const context = (owner as unknown as { createTriggerContext: () => never }).createTriggerContext();
+
+    (owner as unknown as { executeController: (c: unknown, x: unknown) => void }).executeController({
+      type: 'EnvShake',
+      params: [
+        { key: 'ampl', value: '-8' },
+        { key: 'time', value: '40' },
+        { key: 'freq', value: '120' },
+        { key: 'phase', value: '90' },
+      ],
+      triggerAll: [], triggers: ['Time = 0'], triggerGroups: [['Time = 0']],
+    }, context);
+
+    // Amplitude is signed in MUGEN but only its magnitude sets the swing.
+    expect(engine.shake).toBe(8);
+    expect(engine.shakeTime).toBe(40);
+    expect(engine.shakeFreq).toBe(120);
+    expect(engine.shakePhase).toBe(90);
+
+    // The offset is a deterministic function of tick and phase, not per-frame
+    // randomness, so two calls at the same tick agree.
+    const first = engine.shakeOffset();
+    expect(engine.shakeOffset()).toEqual(first);
+  });
+
+  it('does not start a shake for a zero amplitude', async () => {
+    const engine = makeEngine(kfm());
+    const owner = engine.fighters[0]!;
+    const context = (owner as unknown as { createTriggerContext: () => never }).createTriggerContext();
+    (owner as unknown as { executeController: (c: unknown, x: unknown) => void }).executeController({
+      type: 'EnvShake',
+      params: [{ key: 'ampl', value: '0' }, { key: 'time', value: '20' }],
+      triggerAll: [], triggers: ['Time = 0'], triggerGroups: [['Time = 0']],
+    }, context);
+    expect(engine.shake).toBe(0);
+    expect(engine.shakeOffset()).toEqual({ x: 0, y: 0 });
+  });
+});
+
+describe('HitDef priority in a trade', () => {
+  it('lets only the higher-priority blow land when both connect', async () => {
+    /* This is the case `priority` exists for: both fighters' attacks overlap on
+       the same tick. Before the two-pass resolution the fighter earlier in the
+       array won regardless of what the character data said. */
+    const engine = makeEngine(kfm());
+    const [p1, p2] = engine.fighters;
+    // Put them in each other's face so both attack boxes overlap both hurt boxes.
+    p1!.x = 360;
+    p2!.x = 380;
+
+    const hitDef = (priority: string): ResolvedHitDef => ({
+      attr: 'S, NA', guardFlags: 'MA', damage: 40, guardDamage: 0,
+      dizzyPoints: 0, guardPoints: 0, pauseAttacker: 0, pauseDefender: 0,
+      groundType: 'High', groundHittime: 12, airHittime: 12,
+      priorityType: priority === 'hit' ? 'hit' : 'miss',
+      priorityValue: 2,
+      animType: 'light', airAnimType: 'light', fallAnimType: 'light',
+      groundSlideTime: 0, airSlideTime: 0,
+      groundVelocity: [0, 0], airVelocity: [0, 0], guardVelocity: [0, 0],
+      yaccel: 0.44, fall: false, fallRecover: true, fallRecoverTime: 60,
+      p2StateNo: null, p1StateNo: null, p2GetP1State: true,
+      getPower: [0, 0], givePower: [0, 0],
+      hitSound: 0, hitSoundIndex: 0, guardSound: 0, guardSoundIndex: 0,
+      sparkNo: 0, airGuard: false, sparkOffset: [0, 0],
+    });
+
+    p1!.hitDef = hitDef('miss');
+    p2!.hitDef = hitDef('hit');
+    const before = { p1: p1!.life, p2: p2!.life };
+    engine.update(neutral(), neutral());
+
+    // p2 has priority, so only p2's blow lands: p1 takes damage, p2 does not.
+    expect(p1!.life).toBeLessThan(before.p1);
+    expect(p2!.life).toBe(before.p2);
   });
 });

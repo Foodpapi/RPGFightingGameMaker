@@ -100,6 +100,10 @@ export class FightEngine implements FightWorld {
   timeRemaining = 99;
   shake = 0;
   shakeTime = 0;
+  /** `EnvShake` parameters: cycles per second, 0-180 degree offset, start tick. */
+  shakeFreq = 60;
+  shakePhase = 0;
+  shakeStart = 0;
   /** 1 = intro, 2 = fight, 3 = round over, 4 = match over. */
   roundState = 1;
   result: FightResult | null = null;
@@ -518,9 +522,33 @@ export class FightEngine implements FightWorld {
     this.zoomRequest = { scale: clamped, time: Math.max(1, time) };
   }
 
-  addShake(power: number, time: number): void {
-    this.shake = Math.max(this.shake, power * 0.05);
+  /**
+   * Screen shake, in MUGEN's own units.
+   *
+   * `ampl` is a signed amplitude (negative shakes in the opposite direction on
+   * the first frame, which is why characters pass `-6` as often as `6`), `freq`
+   * is cycles per second and `phase` is a 0-180 degree start offset. The
+   * renderer used to treat the whole thing as a random jitter of one scalar;
+   * driving it from a real sine keeps a long shake from looking like noise and
+   * makes `freq` mean what the author wrote.
+   */
+  addShake(power: number, time: number, freq = 60, phase = 0): void {
+    const amplitude = Math.abs(power);
+    if (amplitude <= 0 || time <= 0) return;
+    this.shake = Math.max(this.shake, amplitude);
     this.shakeTime = Math.max(this.shakeTime, time);
+    this.shakeFreq = freq > 0 ? freq : 60;
+    this.shakePhase = phase;
+    this.shakeStart = this.gameTime;
+  }
+
+  /** Current shake offset in stage pixels, as a (horizontal, vertical) pair. */
+  shakeOffset(): { x: number; y: number } {
+    if (this.shake <= 0 || this.shakeTime <= 0) return { x: 0, y: 0 };
+    /* `freq` in MUGEN is cycles per *second*; the tick rate is 60. */
+    const cycles = (this.gameTime - this.shakeStart) * (this.shakeFreq / 60);
+    const angle = (cycles + this.shakePhase / 180) * Math.PI;
+    return { x: Math.sin(angle) * this.shake, y: Math.cos(angle) * this.shake * 0.7 };
   }
 
   addProjectileFrom(owner: FighterRuntime, params: Map<string, string>, context: TriggerContext): void {
@@ -1040,6 +1068,11 @@ export class FightEngine implements FightWorld {
     // per-target set, and `applyHit` credits the helper as the attacker, which
     // is exactly what MUGEN's GetHitVar(hitter) reports.
     const attackers: FighterRuntime[] = [...this.fighters, ...this.helpers];
+    /* First pass: find every attack that connects this tick, without applying
+       it. Two attacks landing on the same tick have to be compared by HitDef
+       `priority` before either is resolved - doing it inline meant the fighter
+       earlier in the list always won the trade, whoever had priority. */
+    const landing: { attacker: FighterRuntime; defender: FighterRuntime; hitDef: ResolvedHitDef }[] = [];
     for (const attacker of attackers) {
       if (attacker.dead) continue;
       if (attacker.parent && attacker.parent.dead) continue;
@@ -1059,7 +1092,36 @@ export class FightEngine implements FightWorld {
         if (hit) break;
       }
       if (!hit) continue;
-      const hitDef = attacker.hitDef;
+      landing.push({ attacker, defender, hitDef: attacker.hitDef });
+    }
+    /* Second pass: drop the loser of any trade. A fighter can appear as both
+       attacker and defender in the same list, which is exactly the case the
+       priority comparison exists for. `hit` beats `miss`; equal types fall back
+       to the greater value, and a tie lands both blows. */
+    const suppressed = new Set<FighterRuntime>();
+    for (const a of landing) {
+      for (const b of landing) {
+        if (a === b || a.attacker === b.attacker) continue;
+        // Only a genuine mutual trade is resolved here.
+        if (a.attacker !== b.defender || b.attacker !== a.defender) continue;
+        const pa = a.hitDef;
+        const pb = b.hitDef;
+        const rank = (type: string): number => (type === 'hit' ? 2 : type === 'miss' ? 1 : 0);
+        const ra = rank(pa.priorityType);
+        const rb = rank(pb.priorityType);
+        if (ra === rb) {
+          if (pa.priorityValue === pb.priorityValue) continue;
+          if (pa.priorityValue > pb.priorityValue) suppressed.add(b.attacker);
+          else suppressed.add(a.attacker);
+          continue;
+        }
+        if (ra > rb) suppressed.add(b.attacker);
+        else suppressed.add(a.attacker);
+      }
+    }
+
+    for (const { attacker, defender, hitDef } of landing) {
+      if (suppressed.has(attacker)) continue;
       // A `ReversalDef`/`HitOverride` window gets first refusal: counters and
       // parries redirect the blow instead of taking it.
       if (defender.checkReversal(attacker)) continue;

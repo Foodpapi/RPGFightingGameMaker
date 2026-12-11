@@ -168,9 +168,11 @@ export class FightRenderer {
     ctx.fillStyle = '#08090d';
     ctx.fillRect(0, 0, this.canvas.width, this.canvas.height);
 
-    const shakeX = engine.shake > 0 ? (Math.random() - 0.5) * engine.shake * 26 : 0;
-    const shakeY = engine.shake > 0 ? (Math.random() - 0.5) * engine.shake * 18 : 0;
-    ctx.translate(shakeX, shakeY);
+    /* Driven by the shake's own frequency and phase rather than per-frame
+       randomness: a `freq = 60, time = 40` shake is a deliberate 40-frame
+       rumble, and a random jitter of the same magnitude reads as noise. */
+    const shake = engine.shakeOffset();
+    if (shake.x !== 0 || shake.y !== 0) ctx.translate(shake.x, shake.y);
 
     const layers = [...stage.layers].sort((a, b) => a.z - b.z);
     for (const layer of layers) if (layer.layerNo === 0) this.drawLayer(layer, engine);

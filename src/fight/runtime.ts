@@ -38,7 +38,8 @@ export interface FightWorld {
   queueSample(src: string, volume?: number): void;
   /** `Pause` / `SuperPause`: freeze both fighters for `frames` ticks. */
   queuePause(frames: number, shake: number): void;
-  addShake(power: number, time: number): void;
+  /** Screen shake. `ampl` is signed, `freq` cycles per second, `phase` 0-180. */
+  addShake(power: number, time: number, freq?: number, phase?: number): void;
   /** `EnvironmentColor`: tint the whole scene for a while. */
   setEnvironmentColor(color: string, under: boolean, time: number): void;
   /** `RemoveExplod`: drop this owner's explods, optionally only one anim id. */
@@ -293,6 +294,18 @@ export interface ResolvedHitDef {
   animType: 'light' | 'medium' | 'hard' | 'back' | 'up' | 'diagup';
   airAnimType: 'light' | 'medium' | 'hard' | 'back' | 'up' | 'diagup';
   fallAnimType: 'light' | 'medium' | 'hard' | 'back' | 'up' | 'diagup';
+  /**
+   * `priority = hit, 3` / `priority = miss, 2` / `priority = dodge`.
+   *
+   * When two attacks connect on the same tick, MUGEN compares priority and only
+   * the winner lands; the loser's attack is consumed. Without this the fight is
+   * decided by iteration order, so a character whose design leans on priority
+   * (421 uses in the reference corpus, concentrated in the boss characters)
+   * trades blows it should win. `hit` beats `miss`; `dodge` is not resolved here
+   * because it needs the clash pass.
+   */
+  priorityType: 'none' | 'hit' | 'miss' | 'dodge';
+  priorityValue: number;
   /** `ground.slidetime` / `air.slidetime`: ticks of slide before recovery. */
   groundSlideTime: number;
   airSlideTime: number;
@@ -566,6 +579,24 @@ export function resolveHitDef(
     ? evalNumber(get('guardpoints') ?? '0', context, 0)
     : Math.trunc(guardMul * damageForPower);
   const groundType = (get('ground.type') ?? 'High').toUpperCase();
+  /* Both argument orders are legal and both are common: MUGEN 1.0 writes
+     `priority = 3, Hit` (value first) and the documented newer form is
+     `priority = Hit, 3`. Assuming one order fed the *word* to the expression
+     evaluator, which then tried to resolve `Hit` as a trigger - so priority was
+     silently lost on exactly the characters that use the original syntax, and
+     polluted the unimplemented-trigger report at the same time. Pick whichever
+     token is the type word. */
+  const priorityRaw = get('priority') !== undefined
+    ? (get('priority') ?? '').split(',').map((part) => part.trim()).filter((part) => part.length > 0)
+    : [];
+  const priorityKinds = ['hit', 'miss', 'dodge'];
+  const kindIndex = priorityRaw.findIndex((part) => priorityKinds.includes(part.toLowerCase()));
+  const priorityType = ((): 'none' | 'hit' | 'miss' | 'dodge' => {
+    if (kindIndex < 0) return 'none';
+    return priorityRaw[kindIndex]!.toLowerCase() as 'hit' | 'miss' | 'dodge';
+  })();
+  const valueToken = priorityRaw.find((_part, index) => index !== kindIndex);
+  const priorityValue = valueToken === undefined ? 0 : evalNumber(valueToken, context, 0);
   /* MUGEN spells the animation class as a word (Light/Medium/Hard/Back/Up) or
      as a number 0-5 in the same order. */
   const animTypeOf = (raw: string | undefined, fallback: string): 'light' | 'medium' | 'hard' | 'back' | 'up' | 'diagup' => {
@@ -598,6 +629,8 @@ export function resolveHitDef(
     pauseAttacker: pauseValues[0] ?? 2,
     pauseDefender: pauseValues[1] ?? 2,
     groundType,
+    priorityType,
+    priorityValue,
     animType: animTypeOf(get('animtype'), 'light'),
     airAnimType: animTypeOf(get('air.animtype') ?? get('animtype'), 'light'),
     fallAnimType: animTypeOf(get('fall.animtype') ?? get('air.animtype') ?? get('animtype'), 'light'),
@@ -2520,7 +2553,15 @@ export class FighterRuntime {
         this.world.modifyExplodFrom(this, params, context);
         return false;
       case 'envshake':
-        this.world.addShake(number('time', 20), number('freq', 60));
+        /* `ampl` (aliased `amplitude`) is the amplitude in pixels; `freq` is
+           cycles per second and `phase` a 0-180 degree offset. Only `time` and
+           `freq` used to be read, so every shake was the same size. */
+        this.world.addShake(
+          number('ampl', number('amplitude', 6)),
+          number('time', 20),
+          number('freq', 60),
+          number('phase', 0),
+        );
         return false;
       case 'fallenvshake':
         this.world.addShake(30, 40);
