@@ -222,12 +222,18 @@ export class FightEngine implements FightWorld {
    * `Pause` and `SuperPause` freeze the whole match, not one fighter: both
    * sides stop for the duration, which is what sells a super move.
    */
-  queuePause(frames: number, shake = 0): void {
+  queuePause(frames: number, shake = 0, isSuper = false): void {
+    if (isSuper) this.inSuperPause = true;
     for (const fighter of this.fighters) {
       if (fighter.life <= 0) continue;
       fighter.hitstop = Math.max(fighter.hitstop, Math.round(frames));
     }
     if (shake > 0) this.addShake(Math.min(8, shake / 4), Math.round(frames));
+  }
+
+  /** True while any fighter is still frozen by a pause. */
+  get pausing(): boolean {
+    return this.fighters.some((fighter) => fighter.hitstop > 0);
   }
 
   queueSample(src: string, volume = 100): void {
@@ -539,6 +545,17 @@ export class FightEngine implements FightWorld {
    * driving it from a real sine keeps a long shake from looking like noise and
    * makes `freq` mean what the author wrote.
    */
+  /**
+   * True on ticks spent in a `SuperPause` rather than a hit pause.
+   *
+   * `Explod.supermove` and `Helper.supermove` are the "keep going during a super
+   * freeze" switches, and they are separate from `supermovetime`, which is a
+   * *tick budget* for the same idea. Characters use the flag for effects that
+   * should always run through a super (a full-screen flash) and the budget when
+   * they want a specific number of frames.
+   */
+  inSuperPause = false;
+
   addShake(power: number, time: number, freq = 60, phase = 0): void {
     const amplitude = Math.abs(power);
     if (amplitude <= 0 || time <= 0) return;
@@ -654,6 +671,7 @@ export class FightEngine implements FightWorld {
       ownPal: evalNumber(get('ownpal') ?? '0', context, 0) !== 0,
       paletteSlot: evalNumber(get('ownpal') ?? '0', context, 0) !== 0 ? null : owner.paletteSlot,
       pauseMoveTime: Math.max(0, Math.round(evalNumber(get('pausemovetime') ?? '0', context, 0))),
+      superMove: evalNumber(get('supermove') ?? '0', context, 0) !== 0,
       superMoveTime: Math.max(0, Math.round(evalNumber(get('supermovetime') ?? '0', context, 0))),
       sprPriority: get('sprpriority') !== undefined
         ? Math.round(evalNumber(get('sprpriority') ?? '0', context, 0))
@@ -1239,7 +1257,12 @@ export class FightEngine implements FightWorld {
       }
       const ownerPaused = explod.owner.hitstop > 0;
       if (ownerPaused) {
-        if (explod.pauseMoveTime > 0) explod.pauseMoveTime--;
+        /* `supermove = 1` runs through a SuperPause but not a normal hit pause;
+           the time budgets cover both. */
+        const superFree = explod.superMove && this.inSuperPause;
+        if (superFree) {
+          /* runs, and does not spend a budget */
+        } else if (explod.pauseMoveTime > 0) explod.pauseMoveTime--;
         else continue;
       }
       /* `bindtime` pins the explod to its anchor character: it re-resolves the

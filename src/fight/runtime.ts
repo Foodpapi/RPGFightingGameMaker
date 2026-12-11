@@ -37,7 +37,7 @@ export interface FightWorld {
    */
   queueSample(src: string, volume?: number): void;
   /** `Pause` / `SuperPause`: freeze both fighters for `frames` ticks. */
-  queuePause(frames: number, shake: number): void;
+  queuePause(frames: number, shake: number, isSuper?: boolean): void;
   /** Screen shake. `ampl` is signed, `freq` cycles per second, `phase` 0-180. */
   addShake(power: number, time: number, freq?: number, phase?: number): void;
   /** `EnvironmentColor`: tint the whole scene for a while. */
@@ -252,6 +252,8 @@ export interface ExplodInstance {
    */
   pauseMoveTime: number;
   superMoveTime: number;
+  /** `supermove`: keep moving through a `SuperPause` (but not a hit pause). */
+  superMove: boolean;
   /** `facing`: 1/-1 pins the drawn facing; 0 follows the owner. */
   facingPin: number;
   /** `removeongethit`: die when the owner is hit. */
@@ -369,6 +371,17 @@ export interface ResolvedHitDef {
   guardSound: number;
   guardSoundIndex: number;
   sparkNo: number;
+  /**
+   * `envshake.time` / `envshake.ampl` / `envshake.freq` inside a HitDef.
+   *
+   * The shake a *landed hit* causes, as opposed to the `EnvShake` controller
+   * which a state may call at any time. Characters put the shake on the HitDef so
+   * it fires exactly when the blow connects, and heavy attacks are separated from
+   * light ones by this alone. `time = 0` means no shake.
+   */
+  envShakeTime: number;
+  envShakeAmpl: number;
+  envShakeFreq: number;
   /**
    * `guard.sparkno`: the spark shown on a *blocking* hit.
    *
@@ -703,6 +716,9 @@ export function resolveHitDef(
     guardSoundIndex: guardSoundPair[1],
     sparkNo: evalNumber(get('sparkno') ?? '0', context, 0),
     guardSparkNo: evalNumber(get('guard.sparkno') ?? get('sparkno') ?? '0', context, 0),
+    envShakeTime: evalNumber(get('envshake.time') ?? '0', context, 0),
+    envShakeAmpl: evalNumber(get('envshake.ampl') ?? get('envshake.amplitude') ?? '6', context, 6),
+    envShakeFreq: evalNumber(get('envshake.freq') ?? '60', context, 60),
     airGuard: guardFlags.includes('A'),
     sparkOffset: (() => {
       const spark = parseNumberList(get('sparkxy') ?? '-10, -74', context, [-10, -74]);
@@ -2710,7 +2726,13 @@ export class FighterRuntime {
         // Global hitstop for a super or a scripted pause. The engine applies
         // it to both fighters, which is what makes a super feel like one.
         const time = Math.max(0, number('time', 0));
-        if (time > 0) this.world.queuePause(time, type === 'superpause' ? Math.max(4, time * 0.5) : time);
+        if (time > 0) {
+          this.world.queuePause(
+            time,
+            type === 'superpause' ? Math.max(4, time * 0.5) : time,
+            type === 'superpause',
+          );
+        }
         return false;
       }
       case 'selfstate':
@@ -4098,6 +4120,12 @@ export class FighterRuntime {
     if (GUARD_STATES.has(this.stateNo)) blocked = true;
     const damageScale = (attacker.attackScale ?? 1) / Math.max(0.25, this.defenceScale ?? 1);
     const snd: FightSound = blocked ? 'block' : 'hit';
+    /* `envshake.*` on the HitDef fires when the blow connects - on a block too,
+       which is how a guarded super still reads as heavy. Placed before the
+       blocked/unblocked split so both paths get it. */
+    if (hit.envShakeTime > 0) {
+      this.world.addShake(hit.envShakeAmpl, Math.round(hit.envShakeTime), hit.envShakeFreq, 0);
+    }
     this.lastHitBy = attacker;
     this.comboReceived = attacker.side === this.side ? 0 : this.comboReceived + 1;
     this.comboTimer = 100;

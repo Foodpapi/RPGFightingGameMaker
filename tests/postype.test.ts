@@ -537,6 +537,94 @@ describe('EnvShake', () => {
   });
 });
 
+/** A do-nothing HitDef, for tests that only care about one or two fields. */
+function neutralHit(): ResolvedHitDef {
+  return {
+    attr: 'S, NA', guardFlags: 'MA', damage: 40, guardDamage: 0,
+    dizzyPoints: 0, guardPoints: 0, pauseAttacker: 0, pauseDefender: 0,
+    groundType: 'High', groundHittime: 12, airHittime: 12,
+    hitFlag: 'MAF',
+    envShakeTime: 0, envShakeAmpl: 6, envShakeFreq: 60,
+    priorityType: 'none', priorityValue: 0,
+    animType: 'light', airAnimType: 'light', fallAnimType: 'light',
+    groundSlideTime: 0, airSlideTime: 0,
+    groundVelocity: [0, 0], airVelocity: [0, 0], guardVelocity: [0, 0],
+    yaccel: 0.44, fall: false, fallRecover: true, fallRecoverTime: 60,
+    p2StateNo: null, p1StateNo: null, p2GetP1State: true,
+    getPower: [0, 0], givePower: [0, 0],
+    hitSound: 0, hitSoundIndex: 0, guardSound: 0, guardSoundIndex: 0,
+    sparkNo: 0, guardSparkNo: 0, airGuard: false, sparkOffset: [0, 0],
+  };
+}
+
+describe('HitDef envshake', () => {
+  it('reads the shake the blow itself causes', async () => {
+    /* Characters put the shake on the HitDef so it fires exactly when the blow
+       connects, and heavy attacks are separated from light ones by this alone. */
+    const { resolveHitDef } = await import('../src/fight/runtime');
+    const engine = makeEngine(kfm());
+    const owner = engine.fighters[0]!;
+    const context = (owner as unknown as { createTriggerContext: () => never }).createTriggerContext();
+    const fighter = kfm();
+
+    const hit = resolveHitDef(new Map([
+      ['attr', 'S, NA'],
+      ['envshake.time', '12'],
+      ['envshake.ampl', '4'],
+      ['envshake.freq', '90'],
+    ]), fighter, context);
+    expect(hit.envShakeTime).toBe(12);
+    expect(hit.envShakeAmpl).toBe(4);
+    expect(hit.envShakeFreq).toBe(90);
+
+    // Absent means no shake - a light jab must not rumble the screen.
+    expect(resolveHitDef(new Map(), fighter, context).envShakeTime).toBe(0);
+  });
+
+  it('shakes the screen when the hit lands', async () => {
+    const engine = makeEngine(kfm());
+    const [p1] = engine.fighters;
+    engine.update(neutral(), neutral());
+    expect(engine.shake).toBe(0);
+
+    const victim = engine.fighters[1]!;
+    victim.applyHit(p1!, {
+      ...neutralHit(),
+      envShakeTime: 14,
+      envShakeAmpl: 6,
+      envShakeFreq: 60,
+    });
+    expect(engine.shake).toBe(6);
+    expect(engine.shakeTime).toBe(14);
+  });
+});
+
+describe('explod supermove during a super pause', () => {
+  it('keeps animating through a SuperPause when supermove is set', async () => {
+    const engine = makeEngine(kfm());
+    const owner = engine.fighters[0]!;
+    const context = (owner as unknown as { createTriggerContext: () => never }).createTriggerContext();
+    // No time budget: only the supermove flag can carry these through.
+    engine.addExplodFrom(owner,
+      new Map([['anim', '5000'], ['removetime', '60'], ['bindtime', '0'], ['vel.x', '3']]),
+      context, false);
+    engine.addExplodFrom(owner,
+      new Map([['anim', '5000'], ['removetime', '60'], ['bindtime', '0'], ['vel.x', '3'],
+        ['supermove', '1']]),
+      context, false);
+    expect(engine.explods.map((e) => e.superMove)).toEqual([false, true]);
+
+    engine.queuePause(20, 0, true);
+    expect(engine.inSuperPause).toBe(true);
+    const before = engine.explods.map((e) => e.x);
+    engine.update(neutral(), neutral());
+    const after = engine.explods.map((e) => e.x);
+
+    expect(after[0]).toBe(before[0]);
+    expect(after[1]).not.toBe(before[1]);
+  });
+});
+
 describe('HitDef hitflag', () => {
   /* `hitflag` decides *whether* an attack can connect at all. Ignoring it meant
      an anti-air could hit a standing opponent and a ground combo could juggle
@@ -606,20 +694,9 @@ describe('HitDef priority in a trade', () => {
     p2!.x = 380;
 
     const hitDef = (priority: string): ResolvedHitDef => ({
-      attr: 'S, NA', guardFlags: 'MA', damage: 40, guardDamage: 0,
-      dizzyPoints: 0, guardPoints: 0, pauseAttacker: 0, pauseDefender: 0,
-      groundType: 'High', groundHittime: 12, airHittime: 12,
-      hitFlag: 'MAF',
+      ...neutralHit(),
       priorityType: priority === 'hit' ? 'hit' : 'miss',
       priorityValue: 2,
-      animType: 'light', airAnimType: 'light', fallAnimType: 'light',
-      groundSlideTime: 0, airSlideTime: 0,
-      groundVelocity: [0, 0], airVelocity: [0, 0], guardVelocity: [0, 0],
-      yaccel: 0.44, fall: false, fallRecover: true, fallRecoverTime: 60,
-      p2StateNo: null, p1StateNo: null, p2GetP1State: true,
-      getPower: [0, 0], givePower: [0, 0],
-      hitSound: 0, hitSoundIndex: 0, guardSound: 0, guardSoundIndex: 0,
-      sparkNo: 0, guardSparkNo: 0, airGuard: false, sparkOffset: [0, 0],
     });
 
     p1!.hitDef = hitDef('miss');
