@@ -628,7 +628,22 @@ export function importMugenFighter(files: MugenFile[], preferredDef?: string): M
     commands,
     stats,
     palette: ['#3f78d8', '#24488c', '#f3ad3a', '#f0c48f', '#5b3a24'],
-    palettes: palettes.size > 0 ? Object.fromEntries([...palettes].map(([key, value]) => [key, value.sprites])) : undefined,
+    /* Only keep the sprites the character can actually draw. An alternate
+       palette is a full recolour of the SFF, and storing all of it would
+       multiply a project's size by the number of palettes for art that is never
+       referenced. */
+    palettes: palettes.size > 0
+      ? Object.fromEntries(
+          [...palettes].map(([key, value]) => {
+            const used: Record<string, FighterSprite> = {};
+            for (const spriteKey of usedKeys) {
+              const sprite = value.sprites[spriteKey];
+              if (sprite) used[spriteKey] = sprite;
+            }
+            return [key, used];
+          }),
+        )
+      : undefined,
     portrait,
     icon: portrait,
     scale: coordScale,

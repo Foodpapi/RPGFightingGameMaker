@@ -35,7 +35,7 @@ app via Electron (`electron/main.cjs`, `electron/preload.cjs`). Tests use Vitest
 
 ## 2. Current status (one screen)
 
-* **94/94 tests pass** across 13 files, `tsc --noEmit` is clean, `vite build`
+* **95/95 tests pass** across 13 files, `tsc --noEmit` is clean, `vite build`
   succeeds and fingerprints the bundled MUGEN sample (`.sff` and `.snd`).
 * The real MUGEN character **Kung Fu Man (720p)** now imports and genuinely
   fights: he walks, runs (double-tap), jumps with a correct arc, punches,
@@ -344,7 +344,7 @@ Notes and traps:
 $ node node_modules/typescript/bin/tsc --noEmit      # clean, no output
 $ node node_modules/vitest/vitest.mjs run
   Test Files  11 passed (11)
-       Tests  94 passed (94)
+       Tests  95 passed (95)
 $ node node_modules/vite/bin/vite.js build           # built in ~216ms
 ```
 

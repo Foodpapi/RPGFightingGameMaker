@@ -444,3 +444,41 @@ describe('Alternate palettes (.act)', () => {
     expect(engine.fighters[0].paletteSlot).toBe('pal2');
   });
 });
+
+describe('Alternate palette payload', () => {
+  it('stores only referenced sprites, not the whole SFF per palette', () => {
+    const files = loadFolder(KFM_DIR);
+    const def = files.find((file) => file.path.endsWith('kfm720.def'))!;
+    def.data = new TextEncoder().encode(
+      new TextDecoder().decode(def.data).replace(
+        'sprite  = kfm720.sff',
+        'sprite  = kfm720.sff\npal2    = pal2.act\npal3    = pal3.act',
+      ),
+    );
+    const act = () => {
+      const bytes = new Uint8Array(768);
+      for (let i = 0; i < 256; i++) {
+        bytes[i * 3] = 20;
+        bytes[i * 3 + 1] = i;
+        bytes[i * 3 + 2] = 30;
+      }
+      return bytes;
+    };
+    files.push({ path: 'samples/mugen/kfm720/pal2.act', data: act() });
+    files.push({ path: 'samples/mugen/kfm720/pal3.act', data: act() });
+
+    const kfm = importMugenFighter(files, 'kfm720.def').value;
+    const defaultKeys = Object.keys(kfm.sprites).length;
+    expect(defaultKeys).toBeGreaterThan(0);
+    for (const slot of ['pal2', 'pal3']) {
+      // Roughly one entry per referenced sprite: a few sprites are placeholder
+      // art that only exists in the default map, hence the tolerance.
+      expect(Object.keys(kfm.palettes![slot]).length).toBeGreaterThan(defaultKeys * 0.9);
+      expect(Object.keys(kfm.palettes![slot]).length).toBeLessThanOrEqual(defaultKeys);
+    }
+    // The point of the exercise: palettes must not dwarf the base sprite set.
+    const spritesBytes = JSON.stringify(kfm.sprites).length;
+    const paletteBytes = JSON.stringify(kfm.palettes).length;
+    expect(paletteBytes).toBeLessThan(spritesBytes * 2.5);
+  });
+});
