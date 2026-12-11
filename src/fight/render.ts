@@ -562,11 +562,22 @@ export class FightRenderer {
   }
 
   private drawExplod(explod: ExplodInstance, engine: FightEngine): void {
+    const ctx = this.ctx;
+    ctx.save();
+    /* `vfacing`: a vertical flip independent of the horizontal one, for effects
+       authored to hang or spray in a fixed direction. Applied as a scale around
+       the explod's own anchor so the offset is not mirrored too. */
+    if (explod.vfacingPin !== 0) {
+      ctx.translate(0, this.screenY(explod.y, engine));
+      ctx.scale(1, explod.vfacingPin);
+      ctx.translate(0, -this.screenY(explod.y, engine));
+    }
     this.drawLoadedAnimation(
       explod.owner, explod.animNo, explod.frameIndex,
       explod.x, explod.y, engine, explod.scale, explod.facing, explod.opacity, explod.blend,
       explod.paletteSlot,
     );
+    ctx.restore();
   }
 
   /* ------------------------------- sparks ------------------------------ */

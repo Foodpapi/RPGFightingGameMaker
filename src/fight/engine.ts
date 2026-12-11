@@ -700,6 +700,11 @@ export class FightEngine implements FightWorld {
     /* MUGEN's Explod `bindtime` defaults to 1, not 0 - an undocumented but
        confirmed default (char.go: "Not documented but confirmed"). So every
        explod binds to its anchor for its first tick unless told otherwise. */
+    /* `random` is a percentage chance of spawning at all, rolled once. */
+    if (get('random') !== undefined) {
+      const chance = Math.max(0, Math.min(100, evalNumber(get('random') ?? '100', context, 100)));
+      if (Math.random() * 100 >= chance) return;
+    }
     const bindTime = Math.round(evalNumber(get('bindtime') ?? '1', context, 1));
     this.explods.push({
       owner,
@@ -748,6 +753,14 @@ export class FightEngine implements FightWorld {
          usual way to clean up a wind-up glow. */
       facingPin: get('facing') === undefined ? 0 : Math.sign(evalNumber(get('facing') ?? '0', context, 0)),
       removeOnGetHit: evalNumber(get('removeongethit') ?? '0', context, 0) !== 0,
+      /* `vfacing`: the vertical flip, independent of `facing`. A character uses
+         it for an effect that hangs from a ceiling or a blood spray that falls
+         upward-out of frame. */
+      vfacingPin: get('vfacing') === undefined ? 0 : Math.sign(evalNumber(get('vfacing') ?? '0', context, 0)),
+      /* `random`: a percentage chance of *not* spawning. Read here rather than in
+         the update loop because the roll has to happen once, at spawn. */
+      spawnChance: Math.max(0, Math.min(100,
+        evalNumber(get('random') ?? '100', context, 100))),
     });
     this.queueSound(helper ? 'select' : 'hit');
   }

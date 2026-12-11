@@ -92,7 +92,7 @@ function parameterVocabulary(source, startMarker, endMarker, defaultName) {
   }
 
   const labels = lines.map((line) => [...line.matchAll(/case '([a-z0-9_.]+)'/g)].map((m) => m[1]));
-  const reads = lines.map((line) => [...line.matchAll(/(?:get|number|numbers|stringArg)\(\s*'([a-z0-9_.]+)'/g)].map((m) => m[1]));
+  const reads = lines.map((line) => [...line.matchAll(/(?:get|numbers?|number|stringArg|pair)\(\s*'([a-z0-9_.]+)'/g)].map((m) => m[1]));
 
   /* Build the arms: consecutive label lines at the same depth form one group,
      and the group owns everything up to the next label at that depth. */

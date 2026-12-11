@@ -668,6 +668,32 @@ describe('explod supermove during a super pause', () => {
   });
 });
 
+describe('explod vfacing and random', () => {
+  it('records a vertical facing pin and a spawn chance', async () => {
+    const engine = makeEngine(kfm());
+    const owner = engine.fighters[0]!;
+    const context = (owner as unknown as { createTriggerContext: () => never }).createTriggerContext();
+    engine.addExplodFrom(owner, new Map([['anim', '5000'], ['vfacing', '-1']]), context, false);
+    // 100 is "always", so this asserts the recorded chance without a coin flip.
+    engine.addExplodFrom(owner, new Map([['anim', '5000'], ['random', '100']]), context, false);
+
+    expect(engine.explods[0]!.vfacingPin).toBe(-1);
+    expect(engine.explods[1]!.spawnChance).toBe(100);
+  });
+
+  it('never spawns when random is 0', async () => {
+    /* `random` is a percentage chance, rolled once at spawn. Rolling it 40 times
+       makes an accidental per-frame roll effectively certain to show up. */
+    const engine = makeEngine(kfm());
+    const owner = engine.fighters[0]!;
+    const context = (owner as unknown as { createTriggerContext: () => never }).createTriggerContext();
+    for (let i = 0; i < 40; i++) {
+      engine.addExplodFrom(owner, new Map([['anim', '5000'], ['random', '0']]), context, false);
+    }
+    expect(engine.explods).toHaveLength(0);
+  });
+});
+
 describe('HitDef hitflag', () => {
   /* `hitflag` decides *whether* an attack can connect at all. Ignoring it meant
      an anti-air could hit a standing opponent and a ground combo could juggle

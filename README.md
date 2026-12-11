@@ -173,7 +173,7 @@ Parameter coverage is measured the same way as the vocabulary, and it is the
 number that was previously invisible:
 
 ```
-parameter references  36116  (91.12% read)
+parameter references  36116  (91.90% read)
 ```
 
 That is newly measurable — the audit reads which keys `runtime.ts` and

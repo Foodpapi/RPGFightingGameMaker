@@ -256,6 +256,15 @@ export interface ExplodInstance {
   superMove: boolean;
   /** `facing`: 1/-1 pins the drawn facing; 0 follows the owner. */
   facingPin: number;
+  /** `vfacing`: the same for the vertical flip. */
+  vfacingPin: number;
+  /**
+   * `random`: the percentage chance this explod spawns.
+   *
+   * Rolled once at spawn, not per frame - an effect that re-rolled each frame
+   * would flicker instead of appearing or not.
+   */
+  spawnChance: number;
   /** `removeongethit`: die when the owner is hit. */
   removeOnGetHit: boolean;
   animNo: number;

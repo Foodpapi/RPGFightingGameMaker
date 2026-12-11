@@ -152,7 +152,7 @@ export const PARAMETER_KEYS: ReadonlyMap<string, ReadonlySet<string>> = new Map(
   ['dizzyset', new Set(['value'])],
   ['envcolor', new Set(['color', 'time', 'under'])],
   ['envshake', new Set(['ampl', 'amplitude', 'freq', 'phase', 'time'])],
-  ['explod', new Set(['anim', 'behind', 'bindtime', 'blend', 'facing', 'gravity', 'id', 'ontop', 'opacity', 'ownpal', 'pausemovetime', 'pos', 'pos.x', 'pos.y', 'postype', 'postype.x', 'postype.y', 'projanim', 'removeongethit', 'removetime', 'scale', 'sprpriority', 'supermove', 'supermovetime', 'time', 'trans', 'under', 'vel', 'vel.x', 'vel.y', 'velocity.x', 'velocity.y'])],
+  ['explod', new Set(['anim', 'behind', 'bindtime', 'blend', 'facing', 'gravity', 'id', 'ontop', 'opacity', 'ownpal', 'pausemovetime', 'pos', 'pos.x', 'pos.y', 'postype', 'postype.x', 'postype.y', 'projanim', 'random', 'removeongethit', 'removetime', 'scale', 'sprpriority', 'supermove', 'supermovetime', 'time', 'trans', 'under', 'vel', 'vel.x', 'vel.y', 'velocity.x', 'velocity.y', 'vfacing'])],
   ['explodbindtime', new Set(['id', 'value'])],
   ['gravity', new Set(['value'])],
   ['guardbreakset', new Set(['value'])],
@@ -182,7 +182,7 @@ export const PARAMETER_KEYS: ReadonlyMap<string, ReadonlySet<string>> = new Map(
   ['posset', new Set(['x', 'y'])],
   ['poweradd', new Set(['value'])],
   ['powerset', new Set(['value'])],
-  ['projectile', new Set(['anim', 'behind', 'bindtime', 'blend', 'facing', 'gravity', 'id', 'ontop', 'opacity', 'ownpal', 'pausemovetime', 'pos', 'pos.x', 'pos.y', 'postype', 'postype.x', 'postype.y', 'projanim', 'projgravity', 'projremovetime', 'projscale', 'removeongethit', 'removetime', 'scale', 'sprpriority', 'startx', 'starty', 'supermove', 'supermovetime', 'time', 'trans', 'under', 'vel', 'vel.x', 'vel.y', 'velocity', 'velocity.x', 'velocity.y'])],
+  ['projectile', new Set(['anim', 'behind', 'bindtime', 'blend', 'facing', 'gravity', 'id', 'ontop', 'opacity', 'ownpal', 'pausemovetime', 'pos', 'pos.x', 'pos.y', 'postype', 'postype.x', 'postype.y', 'projanim', 'projgravity', 'projremovetime', 'projscale', 'random', 'removeongethit', 'removetime', 'scale', 'sprpriority', 'startx', 'starty', 'supermove', 'supermovetime', 'time', 'trans', 'under', 'vel', 'vel.x', 'vel.y', 'velocity', 'velocity.x', 'velocity.y', 'vfacing'])],
   ['redlifeadd', new Set(['value'])],
   ['redlifeset', new Set(['value'])],
   ['remappal', new Set(['dest', 'source'])],
@@ -194,7 +194,7 @@ export const PARAMETER_KEYS: ReadonlyMap<string, ReadonlySet<string>> = new Map(
   ['sprpriority', new Set(['value'])],
   ['statetypeset', new Set(['movetype', 'physics', 'statetype'])],
   ['superpause', new Set(['pos', 'time'])],
-  ['targetbind', new Set(['time', 'value'])],
+  ['targetbind', new Set(['pos', 'time', 'value'])],
   ['targetdrop', new Set(['x', 'y'])],
   ['trans', new Set(['pos', 'time'])],
   ['velmul', new Set(['x', 'y'])],
@@ -202,6 +202,8 @@ export const PARAMETER_KEYS: ReadonlyMap<string, ReadonlySet<string>> = new Map(
   ['width', new Set(['pos', 'time', 'value'])],
   ['zoom', new Set(['bound', 'scale', 'time', 'value'])],
 ]);
+
+
 
 
 
