@@ -173,12 +173,27 @@ script can change them:
   only on macOS.
 
 So the recommended path for "everything, everywhere" is **CI, not a bigger
-script**: `.github/workflows/build-desktop.yml` builds all six targets on their
-own runners — `windows-latest` for win32 x64/arm64, `macos-13` for darwin x64,
-`macos-latest` for darwin arm64, `ubuntu-latest` for linux x64/arm64 — and
-uploads one archive per target. Nothing is cross-built, so nothing depends on
-Wine, and signing secrets can be added per-platform later without changing the
-matrix. It runs on tag pushes (`v*`) and by hand.
+script**: `ci/build-desktop.yml` builds all six targets on their own runners —
+`windows-latest` for win32 x64/arm64, `macos-13` for darwin x64, `macos-latest`
+for darwin arm64, `ubuntu-latest` for linux x64/arm64 — and uploads one archive
+per target. Nothing is cross-built, so nothing depends on Wine, and signing
+secrets can be added per-platform later without changing the matrix. It runs on
+tag pushes (`v*`) and by hand.
+
+**One manual step to activate it.** GitHub only reads workflows from
+`.github/workflows/`, and the automation that committed this did not have the
+token scope to write there:
+
+```
+mkdir -p .github/workflows
+git mv ci/build-desktop.yml .github/workflows/build-desktop.yml
+git commit -m "Activate the desktop build matrix" && git push
+```
+
+The file in `ci/` is a complete workflow, not a fragment —
+`tests/desktopPackaging.test.ts` reads it wherever it lives and fails if a target
+goes missing, if a platform is assigned to the wrong host, or if the packaging
+script and the matrix disagree about which targets exist.
 
 ## Status
 
