@@ -145,16 +145,24 @@ describe.skipIf(!existsSync(KFM_DIR))('Kung Fu Man 720 sample', () => {
       timerSeconds: 90,
     });
     const seen = new Set<number>();
+    /* Count bad values instead of asserting every frame. A pair of `expect`
+       calls per frame is ~14k assertions on this 7k-frame soak, which pushed the
+       test past vitest's 5s default whenever the full suite ran in parallel -
+       it passed alone and failed under load. The AI is deliberately
+       unseeded, so the frames a match lasts vary a lot run to run; the checks
+       below are about the invariants, not the timeline. */
+    let bad = 0;
     for (let i = 0; i < 7000 && engine.roundState < 3; i++) {
       engine.update(neutral(), neutral());
       engine.drainSounds();
       seen.add(engine.fighters[0].stateNo);
       seen.add(engine.fighters[1].stateNo);
       for (const fighter of engine.fighters) {
-        expect(Number.isFinite(fighter.x)).toBe(true);
-        expect(Number.isFinite(fighter.y)).toBe(true);
+        if (!Number.isFinite(fighter.x) || !Number.isFinite(fighter.y)
+          || !Number.isFinite(fighter.life) || !Number.isFinite(fighter.power)) bad++;
       }
     }
+    expect(bad, 'no fighter may reach a NaN position, life or meter').toBe(0);
     // He must actually attack, block, and get knocked down - not just walk.
     expect([...seen].some((id) => id >= 200 && id < 1000)).toBe(true);
     expect(engine.roundState).toBeGreaterThanOrEqual(3);

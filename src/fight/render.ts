@@ -688,32 +688,43 @@ export class FightRenderer {
     ctx.restore();
   }
 
+  /* One super bar is 1/3 of the meter (MUGEN's `power >= 1000` against a 3000
+     default), and the old bar drew an unexplained tick exactly at the halfway
+     point - which reads as "one bar" and is not. Ticks at each 1/3 tell a player
+     when the next level is affordable, which is the only question the bar
+     answers mid-match. */
+  private static readonly POWER_LEVELS = 3;
+
   private drawPowerBar(x: number, y: number, width: number, height: number, pct: number, mirrored: boolean): void {
     const ctx = this.ctx;
+    const fill = Math.max(0, Math.min(1, pct));
+    const filled = width * fill;
     ctx.save();
     ctx.fillStyle = 'rgba(6, 9, 16, 0.8)';
     this.roundRect(x - 2, y - 2, width + 4, height + 4, 4);
     ctx.fill();
+
+    // The filled part glows a little once a whole level is available.
     const gradient = ctx.createLinearGradient(x, y, x + width, y);
     gradient.addColorStop(0, '#3e88ff');
     gradient.addColorStop(0.5, '#68d8ff');
     gradient.addColorStop(1, '#b18cff');
     ctx.fillStyle = gradient;
-    if (!mirrored) {
-      ctx.fillRect(x, y, width * Math.max(0, Math.min(1, pct)), height);
-      ctx.strokeStyle = 'rgba(255,255,255,0.6)';
-      ctx.lineWidth = 1;
+    const fillX = mirrored ? x + width - filled : x;
+    ctx.fillRect(fillX, y, filled, height);
+    if (fill >= 1 / FightRenderer.POWER_LEVELS) {
+      ctx.fillStyle = 'rgba(255, 255, 255, 0.22)';
+      ctx.fillRect(fillX, y, filled, height * 0.4);
+    }
+
+    // Level ticks, drawn over the fill so they stay visible when full.
+    ctx.strokeStyle = 'rgba(255,255,255,0.5)';
+    ctx.lineWidth = 1;
+    for (let level = 1; level < FightRenderer.POWER_LEVELS; level++) {
+      const px = Math.round(x + (width * level) / FightRenderer.POWER_LEVELS) + 0.5;
       ctx.beginPath();
-      ctx.moveTo(x + width * 0.5, y - 1);
-      ctx.lineTo(x + width * 0.5, y + height + 1);
-      ctx.stroke();
-    } else {
-      ctx.fillRect(x + width * (1 - Math.max(0, Math.min(1, pct))), y, width * Math.max(0, Math.min(1, pct)), height);
-      ctx.strokeStyle = 'rgba(255,255,255,0.6)';
-      ctx.lineWidth = 1;
-      ctx.beginPath();
-      ctx.moveTo(x + width * 0.5, y - 1);
-      ctx.lineTo(x + width * 0.5, y + height + 1);
+      ctx.moveTo(px, y - 1);
+      ctx.lineTo(px, y + height + 1);
       ctx.stroke();
     }
     ctx.restore();

@@ -35,7 +35,7 @@ app via Electron (`electron/main.cjs`, `electron/preload.cjs`). Tests use Vitest
 
 ## 2. Current status (one screen)
 
-* **147/147 tests pass** across 18 files, `tsc --noEmit` is clean, `vite build`
+* **149/149 tests pass** across 18 files, `tsc --noEmit` is clean, `vite build`
   succeeds and fingerprints the bundled MUGEN sample (`.sff` and `.snd`).
 * The real MUGEN character **Kung Fu Man (720p)** now imports and genuinely
   fights: he walks, runs (double-tap), jumps with a correct arc, punches,
@@ -433,7 +433,7 @@ Notes and traps:
 $ node node_modules/typescript/bin/tsc --noEmit      # clean, no output
 $ node node_modules/vitest/vitest.mjs run
   Test Files  18 passed (18)
-       Tests  147 passed (147)
+       Tests  149 passed (149)
 $ node node_modules/vite/bin/vite.js build           # built in ~216ms
 ```
 
@@ -446,6 +446,21 @@ Reported-bug verification (last run):
 POWER start=0 peak=26        # landing KFM's jab fills the bar
 ART   frames=80 framesWithoutArtwork=0   # defender art resolves every frame
 ```
+
+Power bar (the user's complaint was "it should fill when you hit the enemy" -
+the runtime number was already right, but nothing checked that the HUD *painted*
+it, so "fixed" could not be confirmed). `tests/render.test.ts` now reads the fill
+rectangles the renderer actually issues:
+
+```
+power 0.0 -> fill widths [0, 0]        (nothing painted, safe)
+power 0.5 -> fill widths [150, 150]    (both sides, mirrored)
+power 1.0 -> fill widths [300, 300]
+```
+
+The bar also shows level ticks at each 1/3 of the meter, which is where
+`power >= 1000` makes a super affordable - the old bar drew an unexplained tick
+at 1/2, which reads as "one bar" and is not.
 
 Throws (the fix that took the longest to find three separate bugs to explain):
 

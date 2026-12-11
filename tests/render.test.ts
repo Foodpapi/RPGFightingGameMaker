@@ -13,6 +13,7 @@ import { FightStage } from '../src/data/types';
 import { getBuiltinStage } from '../src/data/art';
 import { FightEngine } from '../src/fight/engine';
 import { FightRenderer, clearImageCache } from '../src/fight/render';
+import { createNativeFighter } from '../src/fight/nativeArt';
 
 /* ----------------------------- draw recorder ---------------------------- */
 
@@ -238,5 +239,135 @@ describe.skipIf(!existsSync('samples/mugen/kfm720'))('fighter rendering never di
     // Two fighters, the helper body, and the stage layers.
     const draws = log.calls.filter((call) => call.op === 'drawImage').length;
     expect(draws).toBeGreaterThanOrEqual(4);
+  });
+});
+
+/* The power bar is drawn from `fighter.power`, but the meters live in the HUD
+   and the HUD used to be the one part of the renderer with no assertions at all:
+   the value could drive the simulation perfectly and still paint nothing. These
+   tests read the fill rectangles the renderer actually issues, so "the bar
+   fills when you hit" is checked as geometry, not as a number in the runtime. */
+describe('power bar rendering', () => {
+  /* drawHud: barHeight 22 at y 26, then the power strip 8px below it. */
+  const POWER_BAR = { y: 56, width: 300, height: 10 };
+
+  /** Fill rectangles issued inside the power-bar strip of the HUD. */
+  function powerBars(log: Recorded): Array<{ x: number; y: number; w: number; h: number }> {
+    return log.calls
+      .filter((call) => call.op === 'fillRect')
+      .map((call) => ({ x: call.args[0], y: call.args[1], w: call.args[2], h: call.args[3] }))
+      // The HUD's power strip: 10px tall, at most 300 wide, at y = 56.
+      .filter((r) => r.h === POWER_BAR.height && r.y === POWER_BAR.y && r.w <= POWER_BAR.width + 0.01);
+  }
+
+  /** Fill every meter to `fraction` of that fighter's own maximum. */
+  /** Same as `renderWithPower`, keeping the raw call log for the tick check. */
+  function renderWithPowerDetailed(fraction: number) {
+    const { renderer, log } = makeRenderer(() => false);
+    const engine = new FightEngine({
+      stage: stage(),
+      sides: [
+        { fighter: createNativeFighter({ name: 'A', palette: 'crimson' }), ai: false },
+        { fighter: createNativeFighter({ name: 'B', palette: 'azure' }), ai: false },
+      ],
+      rounds: 1,
+      timerSeconds: 90,
+      autoStart: true,
+    });
+    settle(engine);
+    for (const fighter of engine.fighters) fighter.power = fighter.maxPower * fraction;
+    log.calls.length = 0;
+    renderer.render(engine);
+    return { rects: powerBars(log), log };
+  }
+
+  function renderWithPower(fraction: number) {
+    const { renderer, log } = makeRenderer(() => false);
+    const engine = new FightEngine({
+      stage: stage(),
+      sides: [
+        { fighter: createNativeFighter({ name: 'A', palette: 'crimson' }), ai: false },
+        { fighter: createNativeFighter({ name: 'B', palette: 'azure' }), ai: false },
+      ],
+      rounds: 1,
+      timerSeconds: 90,
+      autoStart: true,
+    });
+    settle(engine);
+    for (const fighter of engine.fighters) fighter.power = fighter.maxPower * fraction;
+    log.calls.length = 0;
+    renderer.render(engine);
+    return powerBars(log);
+  }
+
+  it('paints an empty trough and a filled bar that grows with power', () => {
+    const empty = renderWithPower(0);
+    const full = renderWithPower(1);
+    /* The trough is a rounded path (`roundRect` + `fill`), so the only fillRect
+       calls in the strip are the two fills - one per side. Reading those means
+       an unpowered meter really paints nothing, rather than relying on the
+       runtime's number being right. */
+    const fills = (rects: typeof empty) => rects.map((r) => r.w);
+    expect(empty).toHaveLength(2);
+    expect(fills(empty).every((w) => w <= 0.01)).toBe(true);
+    expect(fills(full)).toHaveLength(2);
+    for (const w of fills(full)) expect(w).toBeGreaterThan(POWER_BAR.width * 0.9);
+
+    // A partly filled meter paints a proportionally shorter bar.
+    const { rects: part, log } = renderWithPowerDetailed(0.5);
+    expect(fills(part)).toHaveLength(2);
+    for (const w of fills(part)) {
+      expect(w).toBeGreaterThan(POWER_BAR.width * 0.3);
+      expect(w).toBeLessThan(POWER_BAR.width * 0.7);
+    }
+    // Mirrored for P2: a fill never leaves its own strip.
+    for (const rect of part) {
+      expect(rect.w).toBeLessThanOrEqual(POWER_BAR.width + 0.01);
+      expect(rect.x).toBeGreaterThanOrEqual(0);
+      expect(rect.x + rect.w).toBeLessThanOrEqual(960);
+    }
+
+    /* The strip shows where the next level becomes affordable: `power >= 1000`
+       against a 3000 meter is one super, so the ticks sit at 1/3 and 2/3 of each
+       bar (300 wide -> 100 and 200 in, the second pair mirrored for P2). */
+    const ticks = log.calls
+      .filter((call) => call.op === 'moveTo' && call.args[1] === POWER_BAR.y - 1)
+      .map((call) => Math.round(call.args[0]));
+    // Rounded up to a crisp half-pixel for the 1px stroke.
+    expect(ticks.sort((a, b) => a - b)).toEqual([213, 313, 649, 749]);
+  });
+
+  it('fills when the player lands a hit, not when they press attack', () => {
+    const { renderer, log } = makeRenderer(() => false);
+    const engine = new FightEngine({
+      stage: stage(),
+      sides: [
+        { fighter: createNativeFighter({ name: 'A', palette: 'crimson' }), ai: false },
+        { fighter: createNativeFighter({ name: 'B', palette: 'azure' }), ai: false },
+      ],
+      rounds: 1,
+      timerSeconds: 90,
+      autoStart: true,
+    });
+    settle(engine);
+    engine.fighters[0].x = 360;
+    engine.fighters[1].x = 420;
+    expect(engine.fighters[0].power).toBe(0);
+
+    // Pressing the attack button alone must not move the meter.
+    engine.update({ ...neutral(), buttons: ['x'] }, neutral());
+    expect(engine.fighters[0].power).toBe(0);
+
+    // Landing it does, and the bar the renderer paints widens with it.
+    for (let i = 0; i < 40; i++) {
+      engine.update({ ...neutral(), right: true }, neutral());
+      engine.drainSounds();
+    }
+    expect(engine.fighters[0].power).toBeGreaterThan(0);
+    log.calls.length = 0;
+    renderer.render(engine);
+    const widest = Math.max(...powerBars(log).map((r) => r.w));
+    expect(widest).toBeGreaterThan(1);
+    expect(widest).toBeLessThanOrEqual(POWER_BAR.width);
   });
 });
