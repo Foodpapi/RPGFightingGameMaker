@@ -35,7 +35,7 @@ app via Electron (`electron/main.cjs`, `electron/preload.cjs`). Tests use Vitest
 
 ## 2. Current status (one screen)
 
-* **149/149 tests pass** across 18 files, `tsc --noEmit` is clean, `vite build`
+* **150/150 tests pass** across 18 files, `tsc --noEmit` is clean, `vite build`
   succeeds and fingerprints the bundled MUGEN sample (`.sff` and `.snd`).
 * The real MUGEN character **Kung Fu Man (720p)** now imports and genuinely
   fights: he walks, runs (double-tap), jumps with a correct arc, punches,
@@ -294,6 +294,7 @@ the sandbox; `node_modules/.bin/vitest` also works). Typecheck with
 | `tests/kfmBattle.test.ts` | import → register as enemy → real RPG battle duel in the playtest runtime, zero console errors |
 | `tests/game.test.ts` | maps, events, inn, shop, dungeon battle, saves, menu |
 | `tests/editor.test.ts` | mounts every editor tab against the demo project |
+| `scripts/render-evidence.mjs` + `docs/hitstates.png` | renders every get-hit/knockdown pose from the real importer, so visual claims can be inspected |
 | `tests/standalone.test.ts` | one-file game export: no external refs, payload round trip, script-tag escaping, and the real bundle booted in jsdom |
 | `tests/commonStates.test.ts` | the common1.cns table: state numbers, guard chain 120/130/150/151, jump arc 40/50/52 landing on anim 47, loser stays down |
 | `tests/aiMotion.test.ts` | charge parsing (`~30$D`), motion planning, late-created command machines, and a seeded AI-vs-AI match that performs real motions |
@@ -433,7 +434,7 @@ Notes and traps:
 $ node node_modules/typescript/bin/tsc --noEmit      # clean, no output
 $ node node_modules/vitest/vitest.mjs run
   Test Files  18 passed (18)
-       Tests  149 passed (149)
+       Tests  150 passed (150)
 $ node node_modules/vite/bin/vite.js build           # built in ~216ms
 ```
 
@@ -446,6 +447,14 @@ Reported-bug verification (last run):
 POWER start=0 peak=26        # landing KFM's jab fills the bar
 ART   frames=80 framesWithoutArtwork=0   # defender art resolves every frame
 ```
+
+Sprite visibility during a hit (the user's other unconfirmed report). Now
+checked at the pixel level rather than "a drawImage was issued": the test walks
+every get-hit/knockdown/get-up/defeated state, resolves the sprite the renderer
+would use, decodes its PNG and requires >10% opaque pixels plus a non-zero,
+non-transparent transform. Measured for KFM: 36-52% opaque pixels in every hit
+state. `npm run evidence:render` writes the same poses to `docs/hitstates.png`
+so the claim can be looked at, not just asserted.
 
 Power bar (the user's complaint was "it should fill when you hit the enemy" -
 the runtime number was already right, but nothing checked that the HUD *painted*

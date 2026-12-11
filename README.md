@@ -150,6 +150,14 @@ Playable export:
   styles; `tests/standalone.test.ts` boots the real bundle to prove the export
   still runs.
 
+Visual evidence:
+
+* `npm run evidence:render` writes `docs/hitstates.png` - every pose a fighter
+  shows while being hit (get-hit, knocked back, launched, knockdown, get up,
+  lying defeated), composited from the real imported sprites at their real
+  anchors. Two reported bugs here were visual, and an assertion that a sprite
+  was *requested* cannot tell you it has pixels or that the pose is legible.
+
 Not yet built:
 
 * ACT palette-swap authoring UI — characters import with the palette their

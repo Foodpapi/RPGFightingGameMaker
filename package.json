@@ -14,7 +14,8 @@
     "electron": "electron .",
     "test": "vitest run",
     "test:watch": "vitest",
-    "typecheck": "tsc --noEmit"
+    "typecheck": "tsc --noEmit",
+    "evidence:render": "node scripts/render-evidence.mjs"
   },
   "dependencies": {
     "fflate": "^0.8.2"

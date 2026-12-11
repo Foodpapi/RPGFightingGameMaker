@@ -151,6 +151,110 @@ describe.skipIf(!existsSync('samples/mugen/kfm720'))('fighter rendering never di
     expect(framesWithArtwork).toBe(40);
   });
 
+  /* The other half of "the defender disappears while being hit": asking for a
+     drawImage is not enough if the sprite is blank, scaled to zero or fully
+     transparent. This walks every state a victim passes through and checks the
+     pixels the renderer would composite, by decoding the PNG the import
+     produced. `npm run evidence:render` writes the same set of poses to a PNG
+     you can look at (docs/hitstates.png). */
+  it('has non-empty artwork and a visible transform in every get-hit state', async () => {
+    const { importMugenFighter } = await import('../src/fight/mugen/import');
+    const { readFileSync, readdirSync, statSync } = await import('node:fs');
+    const { join, relative } = await import('node:path');
+    const { inflateSync } = await import('node:zlib');
+    const files: { path: string; data: Uint8Array }[] = [];
+    const walk = (dir: string): void => {
+      for (const name of readdirSync(dir)) {
+        const path = join(dir, name);
+        if (statSync(path).isDirectory()) walk(path);
+        else files.push({ path: relative(process.cwd(), path).replace(/\\/g, '/'), data: new Uint8Array(readFileSync(path)) });
+      }
+    };
+    walk('samples/mugen/kfm720');
+    const kfm = importMugenFighter(files, 'kfm720.def').value;
+
+    /** Opaque-pixel count for a PNG data URL (RGBA/8-bit, the SFF export form). */
+    function opaquePixels(src: string): { w: number; h: number; opaque: number } {
+      const png = Buffer.from(src.split(',')[1], 'base64');
+      let off = 8;
+      const idat: Buffer[] = [];
+      let w = 0; let h = 0; let colorType = 0;
+      while (off < png.length) {
+        const len = png.readUInt32BE(off);
+        const type = png.toString('ascii', off + 4, off + 8);
+        const data = png.subarray(off + 8, off + 8 + len);
+        if (type === 'IHDR') { w = data.readUInt32BE(0); h = data.readUInt32BE(4); colorType = data[9]; }
+        if (type === 'IDAT') idat.push(data);
+        off += 12 + len;
+      }
+      const raw = inflateSync(Buffer.concat(idat));
+      const bpp = colorType === 6 ? 4 : colorType === 2 ? 3 : colorType === 4 ? 2 : 1;
+      const stride = w * bpp;
+      let opaque = 0;
+      let prev = Buffer.alloc(stride);
+      for (let y = 0; y < h; y++) {
+        const filter = raw[y * (stride + 1)];
+        const line = Buffer.from(raw.subarray(y * (stride + 1) + 1, (y + 1) * (stride + 1)));
+        for (let x = 0; x < stride; x++) {
+          const a = x >= bpp ? line[x - bpp] : 0;
+          const b = prev[x];
+          const c = x >= bpp ? prev[x - bpp] : 0;
+          let v = line[x];
+          if (filter === 1) v += a;
+          else if (filter === 2) v += b;
+          else if (filter === 3) v += (a + b) >> 1;
+          else if (filter === 4) {
+            const pa = Math.abs(b - c); const pb = Math.abs(a - c); const pc = Math.abs(a + b - 2 * c);
+            v += pa <= pb && pa <= pc ? a : pb <= pc ? b : c;
+          }
+          line[x] = v & 255;
+        }
+        for (let x = 0; x < w; x++) {
+          const alpha = bpp === 4 ? line[x * 4 + 3] : bpp === 2 ? line[x * 2 + 1] : 255;
+          if (alpha > 8) opaque++;
+        }
+        prev = line;
+      }
+      return { w, h, opaque };
+    }
+
+    const engine = new FightEngine({
+      stage: stage(),
+      sides: [{ fighter: kfm, ai: false }, { fighter: kfm, ai: false }],
+      rounds: 1,
+      timerSeconds: 90,
+      autoStart: true,
+    });
+    settle(engine);
+    const victim = engine.fighters[1];
+
+    // Every state a victim of a normal hit passes through, plus the knockdown
+    // chain, so a future state that ships an empty animation is caught here.
+    const states = [5000, 5001, 5010, 5011, 5020, 5030, 5040, 5050, 5100, 5110, 5120, 5150];
+    for (const state of states) {
+      victim.setState(state, true);
+      const frame = victim.currentFrame();
+      expect(frame, `state ${state} must resolve an animation frame`).toBeTruthy();
+      const sprite = victim.spriteFor(frame!.sprite);
+      expect(sprite, `state ${state} must resolve a sprite`).toBeTruthy();
+      // A real body, not a placeholder sliver.
+      expect(sprite!.w).toBeGreaterThan(8);
+      expect(sprite!.h).toBeGreaterThan(8);
+      // Visible transform: never zero or negative scale, never fully transparent.
+      expect(Math.abs(frame!.scaleX)).toBeGreaterThan(0.01);
+      expect(Math.abs(frame!.scaleY)).toBeGreaterThan(0.01);
+      expect(frame!.alpha ?? 255).toBeGreaterThan(8);
+      // ...and the artwork itself is not an empty bitmap.
+      const pixels = opaquePixels(sprite!.src);
+      expect(pixels.w).toBeGreaterThan(8);
+      expect(pixels.h).toBeGreaterThan(8);
+      expect(
+        pixels.opaque / (pixels.w * pixels.h),
+        `state ${state} sprite ${frame!.sprite} is blank`,
+      ).toBeGreaterThan(0.1);
+    }
+  });
+
   it('draws a silhouette instead of nothing when sprites fail to decode', async () => {
     const { importMugenFighter } = await import('../src/fight/mugen/import');
     const { readFileSync, readdirSync, statSync } = await import('node:fs');
