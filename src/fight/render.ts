@@ -117,8 +117,10 @@ export class FightRenderer {
     for (const explod of engine.explods) if (explod.behind) this.drawExplod(explod, engine);
 
     const fighters = [...engine.fighters].sort((a, b) => {
-      const pa = a.currentState.sprPriority ?? 0;
-      const pb = b.currentState.sprPriority ?? 0;
+      // Sprite priority combines the state's own value with any SprPriority
+      // controller the character ran; higher draws in front.
+      const pa = a.sprPriority + (a.currentState.sprPriority ?? 0);
+      const pb = b.sprPriority + (b.currentState.sprPriority ?? 0);
       if (pa !== pb) return pa - pb;
       return a.side - b.side;
     });

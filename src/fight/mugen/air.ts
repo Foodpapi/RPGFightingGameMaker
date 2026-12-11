@@ -17,6 +17,12 @@ export interface AirFrame {
   scaleY: number;
   clsn1: Box[];
   clsn2: Box[];
+  /**
+   * Clsn3 is MUGEN's *size box*: the push box and the source of the `Width`
+   * parameters, `p2bodydist` and the screen-edge distances. Without it every
+   * body-distance trigger has to fall back to a constant guess.
+   */
+  clsn3: Box[];
 }
 
 export interface AirAnimation {
@@ -50,11 +56,12 @@ export function parseAir(text: string): AirFile {
   let current: AirAnimation | null = null;
   let defaultClsn1: Box[] = [];
   let defaultClsn2: Box[] = [];
+  let defaultClsn3: Box[] = [];
   let lastFrame: AirFrame | null = null;
-  let expectingClsn: 1 | 2 | null = null;
+  let expectingClsn: 1 | 2 | 3 | null = null;
   let expectingClsnCount = 0;
   // Per-frame box groups opened since the last frame line, one per Clsn type.
-  const pending = new Map<1 | 2, Box[]>();
+  const pending = new Map<1 | 2 | 3, Box[]>();
 
   const finish = () => {
     if (!current) return;
@@ -86,6 +93,7 @@ export function parseAir(text: string): AirFile {
         current = { id: Number(m[1]), frames: [], loopStart: -1, holdLast: false };
         defaultClsn1 = [];
         defaultClsn2 = [];
+        defaultClsn3 = [];
         lastFrame = null;
         expectingClsn = null;
         pending.clear();
@@ -108,9 +116,9 @@ export function parseAir(text: string): AirFile {
     // Kung Fu Man mixes the "Default:" header with indexed entries, which the
     // original reader silently skipped, leaving him with no hurtboxes.
     if (/^clsn/i.test(line)) {
-      const inline = /^clsn(1|2)\s*\[\s*\d+\s*\]\s*=\s*(-?\d+)\s*,\s*(-?\d+)\s*,\s*(-?\d+)\s*,\s*(-?\d+)/i.exec(line);
+      const inline = /^clsn(1|2|3)\s*\[\s*\d+\s*\]\s*=\s*(-?\d+)\s*,\s*(-?\d+)\s*,\s*(-?\d+)\s*,\s*(-?\d+)/i.exec(line);
       if (inline) {
-        const type = inline[1] === '1' ? 1 : 2;
+        const type = Number(inline[1]) as 1 | 2 | 3;
         const box: Box = {
           x1: Number(inline[2]), y1: Number(inline[3]), x2: Number(inline[4]), y2: Number(inline[5]),
         };
@@ -122,9 +130,9 @@ export function parseAir(text: string): AirFile {
         pending.set(type, group);
         continue;
       }
-      const m = /^clsn(1|2)(default)?\s*:\s*(\d+)/i.exec(line);
+      const m = /^clsn(1|2|3)(default)?\s*:\s*(\d+)/i.exec(line);
       if (!m) continue;
-      const type = m[1] === '1' ? 1 : 2;
+      const type = Number(m[1]) as 1 | 2 | 3;
       const isDefault = !!m[2];
       const count = Number(m[3]);
       const boxes: Box[] = [];
@@ -132,7 +140,7 @@ export function parseAir(text: string): AirFile {
       for (let j = li + 1; j < lines.length && got < count; j++) {
         const candidate = lines[j].split(';')[0].trim();
         if (!candidate) continue;
-        const indexed = /^clsn[12]\s*\[\s*\d+\s*\]\s*=\s*(-?\d+)\s*,\s*(-?\d+)\s*,\s*(-?\d+)\s*,\s*(-?\d+)/i.exec(candidate);
+        const indexed = /^clsn[123]\s*\[\s*\d+\s*\]\s*=\s*(-?\d+)\s*,\s*(-?\d+)\s*,\s*(-?\d+)\s*,\s*(-?\d+)/i.exec(candidate);
         if (indexed) {
           boxes.push({
             x1: Number(indexed[1]), y1: Number(indexed[2]), x2: Number(indexed[3]), y2: Number(indexed[4]),
@@ -149,7 +157,8 @@ export function parseAir(text: string): AirFile {
       }
       if (isDefault) {
         if (type === 1) defaultClsn1 = boxes;
-        else defaultClsn2 = boxes;
+        else if (type === 2) defaultClsn2 = boxes;
+        else defaultClsn3 = boxes;
       }
       // Whether default or per-frame, this group applies to the next frame
       // (a default is also remembered for every later frame).
@@ -166,6 +175,7 @@ export function parseAir(text: string): AirFile {
     // declared after a frame belong to the *next* one.
     const carried1 = pending.get(1) ?? null;
     const carried2 = pending.get(2) ?? null;
+    const carried3 = pending.get(3) ?? null;
     const frame: AirFrame = {
       group: readInt(parts[0]),
       image: readInt(parts[1]),
@@ -179,6 +189,7 @@ export function parseAir(text: string): AirFile {
       scaleY: 1,
       clsn1: (carried1 ?? defaultClsn1).map((b) => ({ ...b })),
       clsn2: (carried2 ?? defaultClsn2).map((b) => ({ ...b })),
+      clsn3: (carried3 ?? defaultClsn3).map((b) => ({ ...b })),
     };
     pending.clear();
     if (parts[5]) {

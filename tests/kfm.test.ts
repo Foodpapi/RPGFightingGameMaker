@@ -587,4 +587,92 @@ describe.skipIf(!existsSync(KFM_DIR))('Kung Fu Man 720 sample', () => {
     // never lands in a standing hit state it did not earn.
     expect([0, 5010, 5011]).toContain(crouchState);
   });
+
+  /* ------------------------------------------------------------------ size */
+
+  // KFM declares [Size] ground.front = 64 and ground.back = 60 in 720p space.
+  // Ignoring it made `p2bodydist X` (which gates KFM's throw at < 12) fall back
+  // to a guessed constant, so the throw never fired.
+  it('imports the [Size] block and uses it for body distances', () => {
+    const kfm = importFile().value;
+    expect(kfm.stats.size).toBeTruthy();
+    const size = kfm.stats.size!;
+    // 64 and 60 authored at localcoord 1280x720 become 320x240 world units.
+    expect(size.groundFront).toBeCloseTo(64 * (240 / 720), 4);
+    expect(size.groundBack).toBeCloseTo(60 * (240 / 720), 4);
+    expect(size.height).toBeCloseTo(240 * (240 / 720), 4);
+
+    const engine = new FightEngine({
+      stage: stage(),
+      sides: [
+        { fighter: kfm, ai: false },
+        { fighter: createNativeFighter({ name: 'Dummy', palette: 'crimson' }), ai: false },
+      ],
+      rounds: 1,
+      timerSeconds: 90,
+      autoStart: true,
+    });
+    for (let i = 0; i < 130; i++) engine.update(neutral(), neutral());
+    engine.fighters[0].x = 300;
+    engine.fighters[1].x = 340;
+    const near = (engine.fighters[0] as unknown as { callTrigger: (n: string, a: string[]) => number })
+      .callTrigger('p2bodydist', ['x']);
+    engine.fighters[1].x = 400;
+    const far = (engine.fighters[0] as unknown as { callTrigger: (n: string, a: string[]) => number })
+      .callTrigger('p2bodydist', ['x']);
+    // Reported in the fighter's own (1280x720) units, so ~30 world units of gap
+    // reads as ~90 authored units.
+    expect(near).toBeGreaterThan(0);
+    expect(far).toBeGreaterThan(near);
+  });
+
+  /* ----------------------------------------------------------------- throw */
+
+  it('runs KFM\'s throw: close-range y grabs and the victim runs his state 820', () => {
+    const kfm = importFile().value;
+    const engine = new FightEngine({
+      stage: stage(),
+      sides: [
+        { fighter: kfm, ai: false },
+        { fighter: createNativeFighter({ name: 'Dummy', palette: 'crimson' }), ai: false },
+      ],
+      rounds: 1,
+      timerSeconds: 90,
+      autoStart: true,
+    });
+    for (let i = 0; i < 130; i++) engine.update(neutral(), neutral());
+    // Inside throw range (p2bodydist X < 12) but outside normal poke range.
+    engine.fighters[0].x = 300;
+    engine.fighters[1].x = 308;
+    engine.update({ ...neutral(), right: true }, neutral());
+    engine.update({ ...neutral(), right: true }, neutral());
+    engine.update({ ...neutral(), right: true, buttons: ['y'] }, neutral());
+
+    const attacker = engine.fighters[0];
+    const victim = engine.fighters[1];
+    // Not the standing strong punch (210): the throw wins at this range.
+    // The throw's HitDef lands a few frames into state 800.
+    let grabbed = false;
+    for (let i = 0; i < 10 && !grabbed; i++) {
+      if (victim.stateNo === 820) grabbed = true;
+      else engine.update({ ...neutral(), right: true }, neutral());
+    }
+    expect(attacker.stateNo).toBe(800);
+    expect(grabbed, 'the victim should enter the attacker\'s state 820').toBe(true);
+
+    const attackerSeq: number[] = [];
+    const victimSeq: number[] = [];
+    for (let i = 0; i < 120; i++) {
+      engine.update({ ...neutral(), right: true }, neutral());
+      if (attackerSeq[attackerSeq.length - 1] !== attacker.stateNo) attackerSeq.push(attacker.stateNo);
+      if (victimSeq[victimSeq.length - 1] !== victim.stateNo) victimSeq.push(victim.stateNo);
+    }
+    // The throw lands damage, then the victim is released down to the floor and
+    // gets up under its own power.
+    expect(victim.life).toBeLessThan(victim.maxLife);
+    expect(victimSeq).toContain(820);
+    expect(victimSeq).toContain(5040);
+    expect(victimSeq).toContain(5120);
+    expect(victim.stateNo).toBe(0);
+  });
 });

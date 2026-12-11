@@ -355,6 +355,7 @@ export function importMugenFighter(files: MugenFile[], preferredDef?: string): M
         alpha: 255,
         clsn1: frame.clsn1.map((box) => scaleBox(box, coordScale)),
         clsn2: frame.clsn2.map((box) => scaleBox(box, coordScale)),
+        clsn3: frame.clsn3.length > 0 ? frame.clsn3.map((box) => scaleBox(box, coordScale)) : undefined,
       };
     });
     animations.push({
@@ -456,6 +457,32 @@ export function importMugenFighter(files: MugenFile[], preferredDef?: string): M
     lieDownTime: dataNumber('Data', 'liedown.time', 60),
     airjuggle: dataNumber('Data', 'airjuggle', 15),
   });
+  /* `[Size]` is what MUGEN uses for the push box, `Width` defaults, jump-over
+     height and the body distances. KFM declares all of it and none of it was
+     being read, so body-distance triggers fell back to a guessed constant. */
+  const sizeNumber = (key: string, fallback: number): number => {
+    const raw = readSource('Size', key);
+    if (raw === undefined || raw.trim() === '') return fallback;
+    return readFloat(splitList(raw)[0], fallback);
+  };
+  const readPos = (key: string, fallback: [number, number]): [number, number] => {
+    const raw = readSource('Size', key);
+    if (!raw) return fallback;
+    const parts = splitList(raw);
+    return [readFloat(parts[0], fallback[0]), readFloat(parts[1], fallback[1])];
+  };
+  const sizeScale = coordScale;
+  stats.size = {
+    // MUGEN authors widths as positive distances from the axis.
+    groundFront: Math.abs(sizeNumber('ground.front', 64)) * sizeScale,
+    groundBack: Math.abs(sizeNumber('ground.back', 60)) * sizeScale,
+    airFront: Math.abs(sizeNumber('air.front', 48)) * sizeScale,
+    airBack: Math.abs(sizeNumber('air.back', 48)) * sizeScale,
+    height: Math.abs(sizeNumber('height', 240)) * sizeScale,
+    attackDist: Math.abs(sizeNumber('attack.dist', 160)) * sizeScale,
+    headPos: readPos('head.pos', [0, 0]),
+    midPos: readPos('mid.pos', [0, 0]),
+  };
   // MUGEN jump velocities are negative (up); normalise to positive magnitudes.
   stats.jumpNeutral = Math.abs(stats.jumpNeutral);
   stats.jumpBack = Math.abs(stats.jumpBack);

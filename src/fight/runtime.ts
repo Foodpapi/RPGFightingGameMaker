@@ -118,6 +118,15 @@ export interface ResolvedHitDef {
   fall: boolean;
   fallRecover: boolean;
   fallRecoverTime: number;
+  /**
+   * `p2stateno`/`p1stateno` from a throw HitDef: on contact the victim is sent
+   * to the *attacker's* state number (a custom thrown state such as KFM's 820),
+   * and the attacker continues in `p1stateno`.
+   */
+  p2StateNo: number | null;
+  p1StateNo: number | null;
+  /** `p2clsncheck`/`p2getp1state` - the victim runs the attacker's states. */
+  p2GetP1State: boolean;
   getPower: [number, number];
   givePower: [number, number];
   hitSound: number;
@@ -298,6 +307,14 @@ export function resolveHitDef(
   const attr = (get('attr') ?? 'S, NA').toUpperCase();
   const guardFlags = (get('guardflag') ?? 'MA').toUpperCase();
   const fall = evalNumber(get('fall') ?? '0', context, 0) !== 0;
+  const p2StateRaw = get('p2stateno');
+  const p1StateRaw = get('p1stateno');
+  const p2StateNo = p2StateRaw !== undefined ? Math.round(evalNumber(p2StateRaw, context, 0)) : null;
+  const p1StateNo = p1StateRaw !== undefined ? Math.round(evalNumber(p1StateRaw, context, 0)) : null;
+  const p2GetP1StateRaw = get('p2getp1state');
+  const p2GetP1State = p2GetP1StateRaw === undefined
+    ? p2StateNo !== null
+    : evalNumber(p2GetP1StateRaw, context, 1) !== 0;
   const hitSoundPair = pairOf(parseNumberList(get('hitsound') ?? '0,0', context, [0, 0]), 0, 0);
   const guardSoundPair = pairOf(parseNumberList(get('guardsound') ?? '0,0', context, [0, 0]), 0, 0);
   return {
@@ -317,6 +334,9 @@ export function resolveHitDef(
     fall,
     fallRecover: evalNumber(get('fall.recover') ?? '1', context, 1) !== 0,
     fallRecoverTime: evalNumber(get('fall.recovertime') ?? '60', context, 60),
+    p2StateNo,
+    p1StateNo,
+    p2GetP1State,
     getPower: pairOf(getPower, 0, Math.trunc((getPower[0] ?? 0) / 2)),
     givePower: pairOf(givePower, 0, Math.trunc((givePower[0] ?? 0) / 2)),
     // `hitsound = 5,3` is a (group, index) pair into the attacker's own bank.
@@ -462,10 +482,20 @@ export class FighterRuntime {
   hitShakeTime = 0;
   /** Knockback held back until the victim's hit shake ends. */
   pendingHitVelocity: { x: number; y: number } | null = null;
+  /**
+   * Set when a throw HitDef sent this fighter into the attacker's state
+   * (`p2stateno`). `stateOwner` decides whose state table and whose
+   * animation table the victim reads until it releases itself.
+   */
+  pendingHitState: { stateNo: number; owner: FighterRuntime } | null = null;
+  /** Whose state table `stateNo` refers to; `null` means this fighter's own. */
+  stateOwner: FighterRuntime | null = null;
   falling = false;
   downTimer = 0;
   hitstop = 0;
   invisible = false;
+  /** Draw order offset, set by the `SprPriority` controller. */
+  sprPriority = 0;
   aiControlled: boolean;
   aiLevel = 0.5;
   aiCommand: string | null = null;
@@ -577,6 +607,11 @@ export class FighterRuntime {
   }
 
   resolveState(id: number): FighterState {
+    // A bound throw victim runs the attacker's state definitions.
+    if (this.stateOwner && this.stateOwner !== this) {
+      const owned = this.stateOwner.stateMap.get(id);
+      if (owned) return owned;
+    }
     const existing = this.stateMap.get(id);
     if (existing) return existing;
     // A character can reference state numbers that live in a common file we do
@@ -613,7 +648,18 @@ export class FighterRuntime {
   /* ------------------------------ state/anim ---------------------------- */
 
   setState(id: number, byEngine = false, keepVelocity = false): void {
-    const state = this.resolveState(id);
+    // Entering any state of our own releases a borrowed (throw) state table.
+    const borrowed = this.stateOwner && this.stateOwner !== this ? this.stateOwner : null;
+    this.stateOwner = null;
+    this.applyStateDefinition(id, borrowed ? borrowed.resolveState(id) : this.resolveState(id), byEngine, keepVelocity);
+  }
+
+  private applyStateDefinition(
+    id: number,
+    state: FighterState,
+    byEngine = false,
+    keepVelocity = false,
+  ): void {
     this.lastStateNo = this.stateNo;
     this.stateNo = id;
     this.stateTime = -1;
@@ -638,6 +684,8 @@ export class FighterRuntime {
       const opp = this.world.opponentOf(this);
       this.facing = opp.x >= this.x ? 1 : -1;
     }
+    // A [Statedef] header `sprpriority` applies on entry, like MUGEN.
+    if (state.sprPriority !== undefined) this.sprPriority = state.sprPriority;
     if (state.powerAdd) {
       // A [Statedef] header `poweradd` is granted once on entry, before the
       // state's own controllers run.
@@ -839,9 +887,17 @@ export class FighterRuntime {
       // Distance triggers are compared against authored constants such as
       // `p2bodydist X < 160`, so they are reported in the fighter's own units.
       case 'p2bodydist': {
-        const dx = Math.abs(opp.x - this.x) - 24;
-        const dy = Math.abs(opp.y - this.y);
-        return axis() === 'x' ? Math.max(0, dx) / this.unitScale : dy / this.unitScale;
+        /* Ikemen measures from size boxes (Clsn3): `bodyDistX` returns
+           `dist - ownFrontWidth + opponentWidth` (char.go bodyDistX). A
+           character that declares Clsn3 uses it; otherwise the DEF's `[Size]`
+           widths are the same numbers, so they stand in. A constant would be
+           badly wrong for an import authored at 1280x720. */
+        if (axis() === 'y') return Math.abs(opp.y - this.y) / this.unitScale;
+        const dxWorld = Math.abs(opp.x - this.x);
+        const ownFront = this.frontBodyWidth();
+        const oppFront = opp.frontBodyWidth();
+        const gap = dxWorld - ownFront - oppFront;
+        return Math.max(0, gap) / this.unitScale;
       }
       case 'frontedgebodydist': {
         const bound = this.facing === 1 ? this.world.stage.rightBound : this.world.stage.leftBound;
@@ -970,16 +1026,25 @@ export class FighterRuntime {
     return false;
   }
 
-  private runControllers(state: FighterState | undefined, context: TriggerContext): void {
+  private runControllers(
+    state: FighterState | undefined,
+    context: TriggerContext,
+    /** Owner of a borrowed (thrown) state table. */
+    owner: FighterRuntime | null = null,
+  ): void {
     if (!state) return;
     for (const controller of state.controllers) {
       if (!this.triggersPass(controller, context)) continue;
-      const changed = this.executeController(controller, context);
+      const changed = this.executeController(controller, context, owner);
       if (changed) break;
     }
   }
 
-  private executeController(controller: StateController, context: TriggerContext): boolean {
+  private executeController(
+    controller: StateController,
+    context: TriggerContext,
+    owner: FighterRuntime | null = null,
+  ): boolean {
     const type = controller.type.toLowerCase();
     const params = controllerParams(controller);
     const get = (...keys: string[]): string | undefined => {
@@ -1013,6 +1078,55 @@ export class FighterRuntime {
       case 'changeanim': {
         const value = Math.round(evalNumber(get('value', 'anim') ?? '0', context, 0));
         this.startAnim(value);
+        return false;
+      }
+      // `ChangeAnim2` is `ChangeAnim` against the *opponent's* animation table:
+      // a character playing its own version of the attacker's throw pose. Only
+      // the animation table differs; if the opponent has no such animation the
+      // engine falls back to the character's own, which keeps shared common
+      // animations correct in the common case.
+      case 'changeanim2': {
+        const value = Math.round(evalNumber(get('value', 'anim') ?? '0', context, 0));
+        const anim2Elem = get('elem');
+        const opp = this.world.opponentOf(this);
+        const shared = opp && opp !== this ? opp.animationFor(value) : undefined;
+        if (shared && shared.frames.length > 0) {
+          // Borrow the opponent's frames but keep them in this fighter's table.
+          this.animMap.set(value, shared);
+        }
+        this.startAnim(value);
+        if (anim2Elem !== undefined) {
+          const elem = Math.round(evalNumber(anim2Elem, context, 0));
+          const target = this.animStarts[Math.max(0, elem - 1)] ?? 0;
+          this.frameIndex = Math.max(0, elem - 1);
+          this.animElapsed = target;
+          this.animTime = Math.max(0, this.animTotal - target);
+        }
+        return false;
+      }
+      // `HitVelSet` restores the velocity stored in GetHitVar. Characters use it
+      // in custom get-hit states (KFM's throw and 1026 use it) to resume a launch
+      // without re-deriving the HitDef.
+      case 'hitvelset': {
+        const vars = this.lastHitVars;
+        if (get('x') !== undefined && truthy(evalNumber(get('x') ?? '0', context, 0))) {
+          this.vx = vars.xvel ?? this.vx;
+        }
+        if (get('y') !== undefined && truthy(evalNumber(get('y') ?? '0', context, 0))) {
+          this.vy = vars.yvel ?? this.vy;
+        }
+        const original = get('value');
+        if (original !== undefined) {
+          const values = lengths('value');
+          if (values[0]) this.vx = vars.xvel ?? this.vx;
+          if (values[1]) this.vy = vars.yvel ?? this.vy;
+        }
+        return false;
+      }
+      case 'sprpriority': {
+        // Sprite priority persists until changed again - including across a
+        // state change - so it belongs to the fighter, not the state template.
+        this.sprPriority = Math.round(number('value', this.sprPriority));
         return false;
       }
       case 'velset':
@@ -1370,7 +1484,13 @@ export class FighterRuntime {
     const serialBefore = this.stateSerial;
     this.runControllers(this.resolveState(-1), context);
     if (this.stateSerial === serialBefore) {
-      this.runControllers(this.currentState, context);
+      if (this.stateOwner && this.stateOwner !== this) {
+        // Thrown states belong to the attacker: its controllers drive the pose,
+        // the damage and the release (`gethitvar(isbound)` / SelfState).
+        this.runControllers(this.stateOwner.resolveState(this.stateNo), context, this.stateOwner);
+      } else {
+        this.runControllers(this.currentState, context);
+      }
     }
 
     if (this.hitstop > 0) {
@@ -1559,6 +1679,10 @@ export class FighterRuntime {
   }
 
   private handleAutomaticTransitions(): void {
+    // A thrown victim is running the attacker's state table, so the engine must
+    // not apply its own get-hit / get-up timeline on top of it. The borrow ends
+    // when the attacker's controllers call SelfState, which clears `stateOwner`.
+    if (this.stateOwner && this.stateOwner !== this) return;
     // A state the character never defined (usually a common1.cns state we do
     // not ship) must not trap the fighter forever. Engine-owned states are
     // exempt, so authored 100/105 runs still behave normally.
@@ -1680,6 +1804,24 @@ export class FighterRuntime {
     }
 
     if (this.stateNo === 5040 || this.stateNo === 5050) {
+      // 5040 is "already down": it counts down the lie-down time set on entry.
+      // 5050 is "falling to the ground" and must fall before it can get up - a
+      // character that SelfStates out of a throw into 5050 would otherwise be
+      // picked up off the floor the same frame it was thrown.
+      if (this.stateNo === 5050) {
+        this.vy += this.fighter.stats.yaccel;
+        this.y += this.vy;
+        if (this.y >= 0) {
+          this.y = 0;
+          this.vx = 0;
+          this.vy = 0;
+          this.setState(5040);
+          this.statetype = 'L';
+          this.physics = 'N';
+          this.downTimer = Math.max(1, this.fighter.stats.lieDownTime);
+        }
+        return;
+      }
       if (this.grounded || this.y >= 0) {
         this.y = 0;
         this.vx = 0;
@@ -1693,12 +1835,50 @@ export class FighterRuntime {
     }
   }
 
+  /**
+   * Enter a state number that lives in the *attacker's* table (`p2stateno`).
+   * Only the state definition is borrowed; the victim keeps its own sprites and
+   * animation lookup, exactly as MUGEN's P2GetP1State does.
+   */
+  setStateFromAttacker(id: number, attacker: FighterRuntime): void {
+    // Keep ownership set: `applyStateDefinition` is reached directly here so a
+    // borrowed state is not mistaken for one of our own.
+    this.applyStateDefinition(id, attacker.resolveState(id));
+    this.stateOwner = attacker;
+  }
+
   private applyPendingHitVelocity(): void {
     if (!this.pendingHitVelocity) return;
     this.vx = this.pendingHitVelocity.x;
     this.vy = this.pendingHitVelocity.y;
     if (this.vy > -1 && this.statetype === 'A') this.vy = -3;
     this.pendingHitVelocity = null;
+  }
+
+  /** Front body width from Clsn3 when authored, else the DEF `[Size]` value. */
+  frontBodyWidth(): number {
+    const boxes = this.currentFrame()?.clsn3;
+    if (boxes && boxes.length > 0) {
+      return Math.max(...boxes.map((box) => Math.abs(this.facing === 1 ? box.x2 : box.x1)));
+    }
+    const size = this.fighter.stats.size;
+    if (size) {
+      return this.statetype === 'A' ? size.airFront : size.groundFront;
+    }
+    return 18 * this.unitScale;
+  }
+
+  /** Back body width, the mirror of `frontBodyWidth`. */
+  backBodyWidth(): number {
+    const boxes = this.currentFrame()?.clsn3;
+    if (boxes && boxes.length > 0) {
+      return Math.max(...boxes.map((box) => Math.abs(this.facing === 1 ? box.x1 : box.x2)));
+    }
+    const size = this.fighter.stats.size;
+    if (size) {
+      return this.statetype === 'A' ? size.airBack : size.groundBack;
+    }
+    return 18 * this.unitScale;
   }
 
   private faceOpponent(): void {
@@ -1908,6 +2088,23 @@ export class FighterRuntime {
        and the knockback velocity is applied when that expires, which is why a
        MUGEN character visibly reacts before it moves. */
 
+    // A throw HitDef redirects the victim into the *attacker's* state
+    // (`p2stateno`, e.g. KFM's 820) instead of a get-hit state. That state owns
+    // the victim's pose, sound and damage from then on, and its SelfState /
+    // gethitvar(isbound) checks release the victim, so no shake timer is set.
+    if (hit.p2StateNo !== null && hit.p2GetP1State) {
+      this.hitShakeTime = 0;
+      this.pendingHitVelocity = null;
+      this.pendingHitState = { stateNo: hit.p2StateNo, owner: attacker };
+      this.lastHitVars.isbound = 1;
+      this.setStateFromAttacker(hit.p2StateNo, attacker);
+      this.statetype = this.statetype ?? 'S';
+      this.movetype = 'H';
+      this.physics = 'N';
+      this.ctrl = false;
+      return;
+    }
+
     // The hit shake lasts exactly as long as the victim's own pause. Note the
     // pause already freezes the victim, so the shake timer must not tick down
     // while `hitstop` is running.
@@ -1963,12 +2160,24 @@ export class FighterRuntime {
       this.world.addSpark(this.x, this.y - 70, 'ko', '#ffd166');
       this.world.queueSound('ko');
     }
+    // Full GetHitVar set. Characters read these from custom get-hit states;
+    // `HitVelSet` in particular needs xvel/yvel to restore a launch impulse.
     this.lastHitVars = {
       damage: hit.damage,
       hitcount: this.comboReceived,
       fall: hit.fall ? 1 : 0,
+      fallflag: hit.fall ? 1 : 0,
       hitter: attacker.side,
       groundtype: hit.groundType === 'LOW' ? 1 : 0,
+      airtype: hit.groundType === 'LOW' ? 2 : 1,
+      xvel: this.pendingHitVelocity?.x ?? 0,
+      yvel: this.pendingHitVelocity?.y ?? 0,
+      yaccel: hit.yaccel,
+      hittime: this.hitStun,
+      hitshaketime: this.hitShakeTime,
+      slidetime: Math.max(0, Math.round(hit.groundHittime)),
+      ctrltime: Math.max(0, Math.round(hit.groundHittime)),
+      falltime: Math.max(0, Math.round(hit.airHittime)),
     };
   }
 

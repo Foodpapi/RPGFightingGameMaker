@@ -500,6 +500,11 @@ export interface AnimFrame {
   alpha: number;
   clsn1: Box[];
   clsn2: Box[];
+  /**
+   * MUGEN's Clsn3 size box (push box). Drives `Width`, `p2bodydist` and the
+   * edge distances; optional so existing authored art keeps working.
+   */
+  clsn3?: Box[];
 }
 
 export interface FighterAnimation {
@@ -580,6 +585,24 @@ export interface FighterStats {
   lieDownTime: number;
   koEchoTime: number;
   airjuggle: number;
+  /**
+   * `[Size]` widths in world units, split by stance like MUGEN's own size
+   * boxes. `ground.front`/`ground.back` are `Width` controller defaults and the
+   * source of `p2bodydist`; `height` is what the opponent jumps over.
+   */
+  size?: FighterSize;
+}
+
+export interface FighterSize {
+  groundFront: number;
+  groundBack: number;
+  airFront: number;
+  airBack: number;
+  height: number;
+  /** `attack.dist` - how close the AI (and `inguarddist`) treat the enemy. */
+  attackDist: number;
+  headPos: [number, number];
+  midPos: [number, number];
 }
 
 /** One WAV sample from a MUGEN sound bank, ready for the audio graph. */
