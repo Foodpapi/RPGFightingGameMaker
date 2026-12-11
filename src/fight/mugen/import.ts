@@ -521,6 +521,12 @@ export function importMugenFighter(files: MugenFile[], preferredDef?: string): M
     headPos: readPos('head.pos', [0, 0]),
     midPos: readPos('mid.pos', [0, 0]),
   };
+  // Dizzy and guard point pools. MUGEN's `[Data]` default for both is 1000 and
+  // they are plain scalars (never scaled by localcoord), so read them before the
+  // coordinate scaling below. `dizzypoints`/`guardpoints` are the only spellings
+  // the engine reads; a character that omits them gets the 1000 default.
+  stats.dizzyPoints = Math.max(1, Math.round(sizeNumber('dizzypoints', 1000)));
+  stats.guardPoints = Math.max(1, Math.round(sizeNumber('guardpoints', 1000)));
   // MUGEN jump velocities are negative (up); normalise to positive magnitudes.
   stats.jumpNeutral = Math.abs(stats.jumpNeutral);
   stats.jumpBack = Math.abs(stats.jumpBack);
@@ -553,6 +559,8 @@ export function importMugenFighter(files: MugenFile[], preferredDef?: string): M
   }
   Object.assign(dataConstants, cns.constants);
   dataConstants['data.life'] = stats.life;
+  dataConstants['data.dizzypoints'] = stats.dizzyPoints ?? 1000;
+  dataConstants['data.guardpoints'] = stats.guardPoints ?? 1000;
   dataConstants['data.attack'] = stats.attack;
   dataConstants['data.defence'] = stats.defence;
   dataConstants['data.walk.fwd'] = stats.walkFwd;

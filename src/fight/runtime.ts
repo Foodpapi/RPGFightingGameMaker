@@ -226,6 +226,10 @@ export interface ResolvedHitDef {
   guardFlags: string;
   damage: number;
   guardDamage: number;
+  /** Dizzy points this hit drains; defaults to `1.8 * damage` (non-super). */
+  dizzyPoints: number;
+  /** Guard points a block drains; defaults to `1.5 * damage` (non-super). */
+  guardPoints: number;
   pauseAttacker: number;
   pauseDefender: number;
   groundType: string;
@@ -285,6 +289,14 @@ const ENGINE_STATES: Record<number, Omit<FighterState, 'id'>> = {
   5100: { name: 'Knockdown', type: 'L', moveType: 'H', physics: 'N', anim: 5100, ctrl: false, controllers: [] },
   5110: { name: 'Down', type: 'L', moveType: 'H', physics: 'N', anim: 5100, ctrl: false, controllers: [] },
   5120: { name: 'Get Up', type: 'L', moveType: 'I', physics: 'N', anim: 5120, ctrl: false, controllers: [] },
+  /* Dizzy and Guard Break. MUGEN 1.1 authors these as 5300 (GuardBreakHit),
+     5400 (GuardBreakRecover) and 5300/5301 for dizzy; Ikemen GO's own
+     dizzy.zss/guardbreak.zss use the same slots and drive them from the point
+     meters. They are real states so a character may override them. */
+  5300: { name: 'Dizzy', type: 'S', moveType: 'I', physics: 'S', anim: 5300, ctrl: false, controllers: [] },
+  5301: { name: 'Dizzy End', type: 'S', moveType: 'I', physics: 'S', anim: 5301, ctrl: false, controllers: [] },
+  5400: { name: 'Guard Break', type: 'S', moveType: 'I', physics: 'N', anim: 5000, ctrl: false, controllers: [] },
+  5401: { name: 'Guard Break Recover', type: 'S', moveType: 'I', physics: 'S', anim: 5120, ctrl: false, controllers: [] },
   150: { name: 'Victory', type: 'S', moveType: 'I', physics: 'S', anim: 150, ctrl: false, controllers: [] },
   // Common-state locomotion authored in MUGEN's data/common1.cns. Characters
   // ship their animations (100 = run forward, 105 = run back) but the states
@@ -440,6 +452,17 @@ export function resolveHitDef(
     context,
     [defaultGivePower, Math.trunc(defaultGivePower / 2)],
   );
+  /* Dizzy/guard point damage. Authoring them in a HitDef is rare; when absent
+     they are derived from hit damage exactly as Ikemen does. Deliberately not
+     scaled by localcoord, like every other point value. */
+  const dizzyMul = isSuper ? DIZZY_MUL_SUPER : DIZZY_MUL_DEFAULT;
+  const guardMul = isSuper ? GUARD_MUL_SUPER : GUARD_MUL_DEFAULT;
+  const dizzyPoints = get('dizzypoints') !== undefined
+    ? evalNumber(get('dizzypoints') ?? '0', context, 0)
+    : Math.trunc(dizzyMul * damageForPower);
+  const guardPoints = get('guardpoints') !== undefined
+    ? evalNumber(get('guardpoints') ?? '0', context, 0)
+    : Math.trunc(guardMul * damageForPower);
   const groundType = (get('ground.type') ?? 'High').toUpperCase();
   const attr = (get('attr') ?? 'S, NA').toUpperCase();
   const guardFlags = (get('guardflag') ?? 'MA').toUpperCase();
@@ -459,6 +482,8 @@ export function resolveHitDef(
     guardFlags,
     damage: damageValues[0] ?? 20,
     guardDamage: damageValues[1] ?? 0,
+    dizzyPoints,
+    guardPoints,
     pauseAttacker: pauseValues[0] ?? 2,
     pauseDefender: pauseValues[1] ?? 2,
     groundType,
@@ -499,6 +524,14 @@ export function resolveHitDef(
 // used when a HitDef leaves getpower/givepower unspecified.
 const POWER_MUL_DEFAULT = { attack: 0.7, getHit: 0.6 };
 const POWER_MUL_SUPER = { attack: 0, getHit: 0.6 };
+/* Ikemen GO derives dizzy/guard point damage from hit damage when a HitDef omits
+   it (char.go ~1063-1091). Supers barely drain guard points (they break guards)
+   and drain no dizzy points at all - a super's point damage is a follow-up, not
+   a stun source. */
+const DIZZY_MUL_DEFAULT = 1.8;
+const DIZZY_MUL_SUPER = 0;
+const GUARD_MUL_DEFAULT = 1.5;
+const GUARD_MUL_SUPER = -0.33;
 
 const MUGEN_VAR_PARENTS = ['var', 'v'];
 const MUGEN_FVAR_PARENTS = ['fvar', 'fv'];
@@ -635,6 +668,26 @@ export class FighterRuntime {
   sprPriority = 0;
   /** Recoverable life (the red portion of the bar). Grows when damaged. */
   redLife = 0;
+  /* Dizzy and guard point pools. Both are clamped to their `[Data]` maxima and
+     refill on their own once the character is left alone; hitting zero is what
+     starts the Dizzy / Guard Break sequence. */
+  dizzyPoints = 1000;
+  dizzyPointsMax = 1000;
+  guardPoints = 1000;
+  guardPointsMax = 1000;
+  /**
+   * `DizzySet`/`GuardBreakSet` flags. A dizzy or guard-broken character cannot
+   * act even if `ctrl` says so - the engine's `ctrl` reads through these.
+   */
+  dizzy = false;
+  guardBreak = false;
+  /** Ticks before points start recovering again (Ikemen uses 60 for both). */
+  dizzyPointsTimer = 0;
+  guardPointsTimer = 0;
+  /** Ticks spent in Dizzy, so the 60-frame minimum can be honoured. */
+  dizzyTime = 0;
+  /** Button presses counted while dizzy: mashing shortens the stun. */
+  dizzyMash = 0;
   /** Running score, fed by `ScoreAdd` and hit/guard counters. */
   score = 0;
   /** Global damage scalars from `AttackMulSet` / `DefenceMulSet`. */
@@ -721,6 +774,10 @@ export class FighterRuntime {
     this.attackScale = options.attackScale ?? 1;
     this.defenceScale = options.defenceScale ?? 1;
     this.unitScale = options.fighter.coordScale && options.fighter.coordScale > 0 ? options.fighter.coordScale : 1;
+    this.dizzyPointsMax = Math.max(1, Math.round(options.fighter.stats.dizzyPoints ?? 1000));
+    this.guardPointsMax = Math.max(1, Math.round(options.fighter.stats.guardPoints ?? 1000));
+    this.dizzyPoints = this.dizzyPointsMax;
+    this.guardPoints = this.guardPointsMax;
     this.parent = options.parent ?? null;
     this.root = this.parent ? (this.parent.root ?? this.parent) : null;
     this.keyCtrl = options.keyCtrl ?? true;
@@ -1011,7 +1068,10 @@ export class FighterRuntime {
       case 'physics':
         return this.physics;
       case 'ctrl':
-        return this.ctrl ? 1 : 0;
+        // Ikemen's `ctrl` reads through the dizzy and guard-break flags: a
+        // stunned character cannot act even if a CtrlSet said otherwise
+        // (char.go `func (c *Char) ctrl()`).
+        return this.ctrl && !this.dizzy && !this.guardBreak ? 1 : 0;
       case 'life':
         return this.life;
       case 'power':
@@ -1086,6 +1146,20 @@ export class FighterRuntime {
         const gap = dxWorld - ownFront - oppFront;
         return Math.max(0, gap) / this.unitScale;
       }
+      /* Dizzy / guard-break state and meters. `dizzypoints` and `guardpoints`
+         are the live pools; the `max` variants are the `[Data]` ceilings. */
+      case 'dizzypoints':
+        return this.dizzyPoints;
+      case 'dizzypointsmax':
+        return this.dizzyPointsMax;
+      case 'guardpoints':
+        return this.guardPoints;
+      case 'guardpointsmax':
+        return this.guardPointsMax;
+      case 'dizzy':
+        return this.dizzy ? 1 : 0;
+      case 'guardbreak':
+        return this.guardBreak ? 1 : 0;
       // `PalFX` read-back. Characters gate follow-up moves on `palfx.time` or on
       // a specific channel, so these must reflect the live effect, not a no-op.
       case 'palfxvar': {
@@ -1771,10 +1845,36 @@ export class FighterRuntime {
       case 'customboundset':
       case 'runstate':
       case 'attackdist':
-      case 'guardpointsadd':
+      /* Point controllers. `absolute` (default 1) means "ignore defence"; a
+         relative add is divided by final defence, matching Ikemen's
+         guardPointsAdd/dizzyPointsAdd. Both clamp to [0, max]. */
+      case 'guardpointsadd': {
+        const add = number('value', 0);
+        const scaled = number('absolute', 1) !== 0 ? add : add / Math.max(0.25, this.defenceMul);
+        this.guardPoints = Math.max(0, Math.min(this.guardPointsMax, Math.round(this.guardPoints + scaled)));
+        return false;
+      }
       case 'guardpointsset':
-      case 'dizzypointsadd':
+        this.guardPoints = Math.max(0, Math.min(this.guardPointsMax, Math.round(number('value', 0))));
+        return false;
+      case 'dizzypointsadd': {
+        const add = number('value', 0);
+        const scaled = number('absolute', 1) !== 0 ? add : add / Math.max(0.25, this.defenceMul);
+        this.dizzyPoints = Math.max(0, Math.min(this.dizzyPointsMax, Math.round(this.dizzyPoints + scaled)));
+        return false;
+      }
       case 'dizzypointsset':
+        this.dizzyPoints = Math.max(0, Math.min(this.dizzyPointsMax, Math.round(number('value', 0))));
+        return false;
+      /* `DizzySet`/`GuardBreakSet` toggle the flags the scripts use to drive the
+         Dizzy and Guard Break sequences. `ctrl` reads through them below. */
+      case 'dizzyset':
+        this.dizzy = number('value', 1) !== 0;
+        if (this.dizzy) this.dizzyTime = 0;
+        return false;
+      case 'guardbreakset':
+        this.guardBreak = number('value', 1) !== 0;
+        return false;
       case 'guarddef':
         // Accepted so a character that uses them imports cleanly; each is a
         // no-op because the engine has no equivalent subsystem (guard points,
@@ -2114,8 +2214,29 @@ export class FighterRuntime {
     if (this.globalPalFx && this.globalPalFx.effect.time > 0) this.globalPalFx.effect.time--;
   }
 
+  /**
+   * Advance the dizzy/guard point pools one frame: cooldown countdown, then a
+   * slow refill once it has expired. Values mirror Ikemen's own script defaults
+   * (dizzy +3, guard +2 per tick) so a bar takes a comparable time to refill.
+   */
+  private tickPoints(): void {
+    if (this.dizzyPointsTimer > 0) this.dizzyPointsTimer--;
+    else if (!this.dizzy && this.dizzyPoints < this.dizzyPointsMax) {
+      this.dizzyPoints = Math.min(this.dizzyPointsMax, this.dizzyPoints + 3);
+    }
+    if (this.guardPointsTimer > 0) this.guardPointsTimer--;
+    else if (!this.guardBreak && this.guardPoints < this.guardPointsMax) {
+      this.guardPoints = Math.min(this.guardPointsMax, this.guardPoints + 2);
+    }
+    if (this.dizzy) this.dizzyTime++;
+  }
+
   tick(input: InputSnapshot): void {
     this.tickPalette();
+    this.tickPoints();
+    // `pressed` already holds only the buttons that went down this frame, so
+    // holding a button does not count as a mash.
+    if (this.dizzy && input.pressed.size > 0) this.dizzyMash += input.pressed.size;
     if (this.hitstop > 0) {
       this.hitstop--;
       this.prevDirUp = input.dir.includes('U');
@@ -2165,6 +2286,7 @@ export class FighterRuntime {
 
     this.applyPhysics();
     this.handleAutomaticTransitions();
+    this.handlePointStates();
     this.faceOpponent();
 
     if (this.comboTimer > 0) {
@@ -2334,6 +2456,116 @@ export class FighterRuntime {
     }
     if (this.stateNo === 0 || this.stateNo === 20 || this.stateNo === 21) return;
     if (this.statetype === 'A') this.setState(0);
+  }
+
+  /**
+   * Dizzy and Guard Break.
+   *
+   * Both meters drain while the character is being hit or is blocking, then
+   * refill after 60 quiet ticks. Reaching zero starts the corresponding state:
+   *
+   *  - Guard Break (guard points 0 while in a guard-hit state): 5400 -> 5401,
+   *    60 ticks total, then back to neutral. The character cannot act.
+   *  - Dizzy (dizzy points 0 while in a hit state): 5300 for a minimum of 60
+   *    ticks, then 5301 and back to neutral. Mashing recovers 3 ticks faster
+   *    per input, which is what the Ikemen script does.
+   *
+   * Both sequences reset their meter on the way out so the same character is not
+   * re-stunned on the next frame, which is how a 1-damage jab would otherwise
+   * lock a match forever.
+   */
+  private handlePointStates(): void {
+    if (this.stateOwner && this.stateOwner !== this) return;
+
+    /* Guard Break. The meter only feeds this while the character is actually
+       blocking a hit, so a character that never guards is never broken. */
+    if (!this.guardBreak && this.guardPoints <= 0) {
+      // Guard hit / guard shake states are where a block actually lands, and
+      // the character is still in the guard animation there. 130 is included for
+      // the first frame of a block, before applyHit moves to the shake state.
+      const guarding = this.stateNo === 120 || this.stateNo === 130 || this.stateNo === 140 ||
+        this.stateNo === 150 || this.stateNo === 151 || this.stateNo === 152 || this.stateNo === 153;
+      if (guarding) {
+        this.guardBreak = true;
+        this.setState(5400, true, true);
+        this.ctrl = false;
+        return;
+      }
+      // Not guarding, so nothing happens yet: the meter simply stays empty until
+      // the character blocks again. It is not nudged up, because a script is
+      // allowed to hold it at zero (GuardPointsSet 0).
+    }
+    if (this.guardBreak) {
+      /* The flag can be set by the controller (GuardBreakSet) as well as by the
+         meter, so the sequence is entered lazily: a broken character that is not
+         already in 5400/5401 gets moved there. Without this, a script-driven
+         GuardBreakSet was cleared again on the same frame it was set. */
+      if (this.stateNo !== 5400 && this.stateNo !== 5401) {
+        if (this.stateNo < 5000) {
+          this.setState(5400, true, true);
+          this.ctrl = false;
+          return;
+        }
+        // Stuck in a get-hit state: the sequence takes over once it ends.
+        return;
+      }
+      if (this.stateNo === 5400 && this.stateTime >= 20) {
+        this.setState(5401, true, true);
+        return;
+      }
+      if (this.stateNo === 5401 && this.stateTime >= 40) {
+        this.guardBreak = false;
+        this.guardPoints = this.guardPointsMax;
+        this.guardPointsTimer = 0;
+        this.setState(0, true, true);
+        return;
+      }
+      return;
+    }
+
+    /* Dizzy. Points only drain from hits, so zero means the character should be
+       stumbling. Held until it has been dizzy for at least 60 ticks. */
+    if (!this.dizzy && this.dizzyPoints <= 0) {
+      const inHitState = this.stateNo >= 5000 && this.stateNo < 5100;
+      const recovering = this.stateNo === 5120 || this.stateNo === 5110;
+      if (inHitState || recovering) {
+        this.dizzy = true;
+        this.dizzyTime = 0;
+        this.dizzyMash = 0;
+        this.setState(5300, true, true);
+        this.ctrl = false;
+        this.vx = 0;
+        this.vy = 0;
+        return;
+      }
+    }
+    if (this.dizzy) {
+      if (this.stateNo !== 5300 && this.stateNo !== 5301) {
+        // A `DizzySet` controller can set the flag directly; enter the sequence
+        // rather than clearing it out from under the script.
+        if (this.stateNo < 5000 && this.stateTime >= 1) {
+          this.dizzyTime = 0;
+          this.dizzyMash = 0;
+          this.setState(5300, true, true);
+          this.ctrl = false;
+          return;
+        }
+        return;
+      }
+      if (this.stateNo === 5300) {
+        // Mashing buttons shortens the stun, as it does in MUGEN.
+        if (this.dizzyTime >= Math.max(30, 60 - this.dizzyMash * 3)) {
+          this.setState(5301, true, true);
+        }
+        return;
+      }
+      if (this.stateNo === 5301 && this.stateTime >= 12) {
+        this.dizzy = false;
+        this.dizzyPoints = this.dizzyPointsMax;
+        this.dizzyPointsTimer = 0;
+        this.setState(0, true, true);
+      }
+    }
   }
 
   private handleAutomaticTransitions(): void {
@@ -2778,7 +3010,18 @@ export class FighterRuntime {
       // way MUGEN resolves it; the synthesized cue is the fallback for
       // characters that ship no bank.
       if (!attacker.playBankedSound(`${hit.guardSound},${hit.guardSoundIndex}`)) this.world.queueSound(snd);
-      this.lastHitVars = { damage: chip, guardcount: 1, hitter: attacker.side };
+      /* Guard points drain on a block, and the 60-tick cooldown starts so the
+         meter cannot refill while the character keeps blocking. Reaching zero
+         is the Guard Break trigger (handled in tick). */
+      this.guardPoints = Math.max(0, this.guardPoints - Math.max(0, hit.guardPoints));
+      this.guardPointsTimer = 60;
+      this.lastHitVars = {
+        damage: chip,
+        guardcount: 1,
+        hitter: attacker.side,
+        guarded: 1,
+        guardpoints: Math.round(hit.guardPoints),
+      };
       attacker.moveGuarded = true;
       attacker.moveContact = true;
       return;
@@ -2788,6 +3031,13 @@ export class FighterRuntime {
       0,
       this.life - Math.max(1, hit.damage) * damageScale * attacker.attackMul / this.defenceMul,
     );
+    /* Dizzy points drain on a clean hit, and the cooldown restarts so the meter
+       only recovers once the character has been left alone for a while. A
+       character already dizzy does not accumulate further. */
+    if (!this.dizzy) {
+      this.dizzyPoints = Math.max(0, this.dizzyPoints - Math.max(0, hit.dizzyPoints));
+      this.dizzyPointsTimer = 60;
+    }
     this.gainHitPower(attacker, hit, false);
     this.hitstop = Math.max(3, hit.pauseDefender);
     attacker.hitstop = Math.max(3, hit.pauseAttacker);

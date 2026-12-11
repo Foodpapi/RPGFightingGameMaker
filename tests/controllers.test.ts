@@ -30,10 +30,10 @@ const DOCUMENTED_CONTROLLERS = `
 const ACCEPTED_NO_OPS = new Set([
   'appendtoclipboard', 'clearclipboard', 'displaytoclipboard', 'removetext',
   'forcefeedback', 'sndpan', 'gamemakeanim', 'victoryquote', 'customboundset',
-  'guardpointsadd', 'guardpointsset', 'dizzypointsadd', 'dizzypointsset',
   'guarddef', 'attackdist', 'bindtoroot', 'bindtoplayer', 'runstate', 'stopsnd',
-  // `remappal` now records its request (see palettes in tests/palette.test.ts)
-  // but still draws pal1: swapping to an alternate ACT is the remaining half.
+  // `remappal` swaps to an imported alternate palette when the character ships
+  // one (tests/palette.test.ts), but a `dest` that names a sprite group,image
+  // pair instead of a palette slot is still ignored.
   'remappal',
 ]);
 

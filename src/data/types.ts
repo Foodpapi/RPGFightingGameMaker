@@ -592,6 +592,13 @@ export interface FighterStats {
    */
   size?: FighterSize;
   /**
+   * `[Data]` dizzy/guard point pools. MUGEN defaults both to 1000, and they are
+   * the meters behind the Dizzy and Guard Break systems: they drain while you
+   * are hit or blocking and refill on their own once you are left alone.
+   */
+  dizzyPoints?: number;
+  guardPoints?: number;
+  /**
    * Base colour multipliers from `[Palette Keymap]`/`PalFx` defaults. `PalFX`
    * controller values are relative to these in MUGEN (`mul` defaults to 256),
    * so dividing the controller value by 256 is enough; they exist here so an

@@ -35,7 +35,7 @@ app via Electron (`electron/main.cjs`, `electron/preload.cjs`). Tests use Vitest
 
 ## 2. Current status (one screen)
 
-* **95/95 tests pass** across 13 files, `tsc --noEmit` is clean, `vite build`
+* **105/105 tests pass** across 14 files, `tsc --noEmit` is clean, `vite build`
   succeeds and fingerprints the bundled MUGEN sample (`.sff` and `.snd`).
 * The real MUGEN character **Kung Fu Man (720p)** now imports and genuinely
   fights: he walks, runs (double-tap), jumps with a correct arc, punches,
@@ -58,7 +58,7 @@ app via Electron (`electron/main.cjs`, `electron/preload.cjs`). Tests use Vitest
   floor. `[Size]`, Clsn3 and real body distances made the throw trigger at all.
 * **Imports use the full MUGEN vocabulary**: 55/55 documented controllers and
   120/120 documented triggers, with `tests/controllers.test.ts` pinning both.
-* Remaining fidelity gaps are guard/dizzy points, then explod `postype` (see §7).
+* Remaining fidelity gaps are explod `postype`, then imported-character AI motion inputs (see §7).
 
 Branch state:
 
@@ -298,8 +298,13 @@ Notes and traps:
    sets and `RemapPal` switches between them. Verified against KFM's own
    authored "Blink Yellow" super flash and a synthetic yellow-pulse .act. See
    `tests/palette.test.ts`.
-3. **Guard and dizzy points.** `GuardPoints`/`DizzyPoints` are no-ops, so guard
-   meter and stun are not modelled.
+3. ~~Guard and dizzy points.~~ **Done.** `[Data] dizzyPoints`/`guardPoints`
+   (both default 1000) drain on hits and blocks, refill after a 60-tick
+   cooldown, and reaching zero runs the Dizzy (5300/5301) or Guard Break
+   (5400/5401) sequence. Point damage defaults follow Ikemen
+   (`1.8 * damage` dizzy, `1.5 * guard`, supers drain none/fewer), as does
+   `ctrl` reading through the stun flags. `DizzySet`/`GuardBreakSet` and all
+   four point controllers work. See `tests/points.test.ts`.
 4. **Explod `postype`.** Explod positions are owner-relative; `postype =
    p2`/`front`/`back` are not distinguished. (Helpers *do* honour all four.)
 5. **AI for imported characters** only uses single-button commands plus its own
@@ -344,7 +349,7 @@ Notes and traps:
 $ node node_modules/typescript/bin/tsc --noEmit      # clean, no output
 $ node node_modules/vitest/vitest.mjs run
   Test Files  11 passed (11)
-       Tests  95 passed (95)
+       Tests  105 passed (105)
 $ node node_modules/vite/bin/vite.js build           # built in ~216ms
 ```
 
