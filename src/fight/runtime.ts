@@ -270,8 +270,30 @@ export function resolveHitDef(
   const groundVel = parseNumberList(get('ground.velocity') ?? '0, 0', context, [0, 0]);
   const airVel = parseNumberList(get('air.velocity') ?? '0, 0', context, [0, 0]);
   const guardVel = parseNumberList(get('guard.velocity') ?? '-2, 0', context, [-2, 0]);
-  const getPower = parseNumberList(get('getpower') ?? '0, 0', context, [0, 0]);
-  const givePower = parseNumberList(get('givepower') ?? '0, 0', context, [0, 0]);
+  // Ikemen GO does not default getpower/givepower to zero: when a character omits
+  // them (KFM's CNS omits both), the values are derived from damage through the
+  // `default.attack.lifetopowermul` (0.7) and `default.gethit.lifetopowermul`
+  // (0.6) config constants (char.go ~1063-1091). Guard gain is half the hit gain.
+  // Without this, imported characters that never wrote getpower build no meter
+  // at all when they land a hit.
+  const isSuper = (get('attr') ?? '').toUpperCase().includes('HA');
+  const powerMul = isSuper ? POWER_MUL_SUPER : POWER_MUL_DEFAULT;
+  const damageForPower = damageValues[0] ?? 20;
+  const useHitDamageForPower = get('hitdamage') !== undefined;
+  // Power is a plain scalar — like damage, it is never scaled by localcoord.
+  const powerBase = useHitDamageForPower ? evalNumber(get('hitdamage') ?? '0', context, 0) : damageForPower;
+  const defaultGetPower = Math.trunc(powerMul.attack * powerBase);
+  const defaultGivePower = Math.trunc(powerMul.getHit * powerBase);
+  const getPower = parseNumberList(
+    get('getpower') ?? `${defaultGetPower}, ${Math.trunc(defaultGetPower / 2)}`,
+    context,
+    [defaultGetPower, Math.trunc(defaultGetPower / 2)],
+  );
+  const givePower = parseNumberList(
+    get('givepower') ?? `${defaultGivePower}, ${Math.trunc(defaultGivePower / 2)}`,
+    context,
+    [defaultGivePower, Math.trunc(defaultGivePower / 2)],
+  );
   const groundType = (get('ground.type') ?? 'High').toUpperCase();
   const attr = (get('attr') ?? 'S, NA').toUpperCase();
   const guardFlags = (get('guardflag') ?? 'MA').toUpperCase();
@@ -295,8 +317,8 @@ export function resolveHitDef(
     fall,
     fallRecover: evalNumber(get('fall.recover') ?? '1', context, 1) !== 0,
     fallRecoverTime: evalNumber(get('fall.recovertime') ?? '60', context, 60),
-    getPower: pairOf(getPower, 0),
-    givePower: pairOf(givePower, 0),
+    getPower: pairOf(getPower, 0, Math.trunc((getPower[0] ?? 0) / 2)),
+    givePower: pairOf(givePower, 0, Math.trunc((givePower[0] ?? 0) / 2)),
     // `hitsound = 5,3` is a (group, index) pair into the attacker's own bank.
     hitSound: hitSoundPair[0],
     hitSoundIndex: hitSoundPair[1],
@@ -316,6 +338,11 @@ export function resolveHitDef(
  * Read a Var/FVar target from `v = 3`, `var(3)` or `index = 3`. Characters use
  * every spelling, and MUGEN also accepts `var(3)` as the *key* of the line.
  */
+// Mirrors Ikemen GO's config defaults (char.go `gi.constants[...] = 0.7 / 0.6`),
+// used when a HitDef leaves getpower/givepower unspecified.
+const POWER_MUL_DEFAULT = { attack: 0.7, getHit: 0.6 };
+const POWER_MUL_SUPER = { attack: 0, getHit: 0.6 };
+
 const MUGEN_VAR_PARENTS = ['var', 'v'];
 const MUGEN_FVAR_PARENTS = ['fvar', 'fv'];
 
@@ -598,6 +625,11 @@ export class FighterRuntime {
     if (state.faceP2) {
       const opp = this.world.opponentOf(this);
       this.facing = opp.x >= this.x ? 1 : -1;
+    }
+    if (state.powerAdd) {
+      // A [Statedef] header `poweradd` is granted once on entry, before the
+      // state's own controllers run.
+      this.power = Math.max(0, Math.min(this.maxPower, this.power + state.powerAdd));
     }
     if (id >= 5000 && id < 5100) {
       // preserve upward launch velocity when entering hit states

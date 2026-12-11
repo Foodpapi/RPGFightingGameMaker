@@ -449,4 +449,60 @@ describe.skipIf(!existsSync(KFM_DIR))('Kung Fu Man 720 sample', () => {
     const lying = kfm.sprites[knockdown.frames[0].sprite];
     expect(lying.h).toBeLessThan(lying.w * 2.5);
   });
+
+  /* --------------------------- meter gain on hit -------------------------- */
+
+  // Ikemen GO derives HitDef power from damage when a character omits
+  // getpower/givepower (default.attack.lifetopowermul = 0.7,
+  // default.gethit.lifetopowermul = 0.6, guard = half). KFM's CNS writes
+  // neither, so before this the meter never moved on a landed hit.
+  it('fills the attacker and defender meter from damage when getpower is omitted', () => {
+    const kfm = importFile().value;
+    const engine = new FightEngine({
+      stage: stage(),
+      sides: [
+        { fighter: kfm, ai: false },
+        { fighter: createNativeFighter({ name: 'Dummy', palette: 'crimson' }), ai: false },
+      ],
+      rounds: 1,
+      timerSeconds: 90,
+      autoStart: true,
+    });
+    for (let i = 0; i < 130; i++) engine.update(neutral(), neutral());
+    engine.fighters[0].x = 300;
+    engine.fighters[1].x = 360;
+    const attackerBefore = engine.fighters[0].power;
+    const defenderBefore = engine.fighters[1].power;
+    // KFM's light punch: damage = 23, state 200 adds poweradd = 10.
+    engine.update({ ...neutral(), buttons: ['x'] }, neutral());
+    for (let i = 0; i < 30; i++) engine.update(neutral(), neutral());
+    const attackerGain = engine.fighters[0].power - attackerBefore;
+    const defenderGain = engine.fighters[1].power - defenderBefore;
+    // poweradd 10 + floor(0.7 * 23) = 26 attacker; floor(0.6 * 23) = 13 defender.
+    expect(attackerGain).toBe(26);
+    expect(defenderGain).toBe(13);
+  });
+
+  it('keeps meter gain off guard-free whiffs', () => {
+    const kfm = importFile().value;
+    const engine = new FightEngine({
+      stage: stage(),
+      sides: [
+        { fighter: kfm, ai: false },
+        { fighter: createNativeFighter({ name: 'Dummy', palette: 'crimson' }), ai: false },
+      ],
+      rounds: 1,
+      timerSeconds: 90,
+      autoStart: true,
+    });
+    for (let i = 0; i < 130; i++) engine.update(neutral(), neutral());
+    engine.fighters[0].x = 100;
+    engine.fighters[1].x = 300;
+    const before = engine.fighters[0].power;
+    engine.update({ ...neutral(), buttons: ['x'] }, neutral());
+    for (let i = 0; i < 30; i++) engine.update(neutral(), neutral());
+    // Only the state's own poweradd fires; no hit, so no getpower gain.
+    expect(engine.fighters[0].power - before).toBe(10);
+    expect(engine.fighters[1].power).toBe(0);
+  });
 });

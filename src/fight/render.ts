@@ -12,6 +12,12 @@ const VIEW_TOP = 60;
 const VIEW_WIDTH = 320;
 
 const imageCache = new Map<string, HTMLImageElement>();
+/** Sources that failed to decode, so we retry at most once instead of spinning. */
+const failedOnce = new Set<string>();
+
+function ready(image: HTMLImageElement): boolean {
+  return image.complete && image.naturalWidth > 0;
+}
 
 function getImage(src: string): HTMLImageElement | null {
   if (!src) return null;
@@ -22,7 +28,29 @@ function getImage(src: string): HTMLImageElement | null {
     image.src = src;
     imageCache.set(src, image);
   }
-  return image.complete && image.naturalWidth > 0 ? image : null;
+  if (!ready(image) && !failedOnce.has(src) && image.complete) {
+    // `complete` with no intrinsic size means the decode failed outright. A
+    // character whose artwork fails to decode would otherwise be invisible for
+    // the whole match, so re-request the source once and drop the stale entry.
+    failedOnce.add(src);
+    imageCache.delete(src);
+    const retry = new Image();
+    retry.decoding = 'async';
+    retry.src = src;
+    imageCache.set(src, retry);
+    return ready(retry) ? retry : null;
+  }
+  return ready(image) ? image : null;
+}
+
+/**
+ * Drop every cached decode attempt. The cache is keyed by sprite data URL and
+ * is deliberately process-wide (identical sources are shared by all fights),
+ * but tests need to simulate a browser whose decodes succeed or fail.
+ */
+export function clearImageCache(): void {
+  imageCache.clear();
+  failedOnce.clear();
 }
 
 /**
@@ -173,11 +201,8 @@ export class FightRenderer {
     const ctx = this.ctx;
     const anim = fighter.currentAnimation();
     const frame = fighter.currentFrame();
-    if (!anim || !frame) return;
-    const sprite = fighter.fighter.sprites[frame.sprite];
-    if (!sprite) return;
-    const image = getImage(sprite.src);
-    if (!image) return;
+    const sprite = frame ? fighter.fighter.sprites[frame.sprite] : undefined;
+    const image = sprite ? getImage(sprite.src) : null;
 
     const floorScreenY = this.screenY(0, engine);
     const cx = this.screenX(fighter.x, engine);
@@ -190,6 +215,15 @@ export class FightRenderer {
     ctx.ellipse(cx, floorScreenY, 44 * shadowScale * SCALE, 7 * shadowScale * SCALE, 0, 0, Math.PI * 2);
     ctx.fill();
     ctx.restore();
+
+    if (!anim || !frame || !sprite || !image) {
+      // The fighter's artwork is not resolvable this frame: no animation, an
+      // empty frame, or the sprite has not decoded yet. Draw a readable
+      // silhouette rather than nothing at all — a match must never show a
+      // character as an empty gap in the middle of an attack.
+      this.drawFighterFallback(fighter, engine, cx);
+      return;
+    }
 
     if (fighter.invisible) return;
 
@@ -207,6 +241,47 @@ export class FightRenderer {
     ctx.restore();
 
     if (debug) this.drawFighterBoxes(fighter, engine, frame);
+  }
+
+  /**
+   * Placeholder body used while a sprite is missing or still decoding. It is
+   * sized from the fighter's own hurt boxes so it tracks crouching, jumping and
+   * hit states instead of being a fixed blob.
+   */
+  private drawFighterFallback(fighter: FighterRuntime, engine: FightEngine, cx: number): void {
+    const ctx = this.ctx;
+    const boxes = fighter.hurtBoxes();
+    let top = -104;
+    let bottom = -2;
+    let halfWidth = 18;
+    for (const box of boxes) {
+      top = Math.min(top, box.y1, box.y2);
+      bottom = Math.max(bottom, box.y1, box.y2);
+      halfWidth = Math.max(halfWidth, Math.abs(box.x1), Math.abs(box.x2));
+    }
+    const scale = SCALE * fighter.fighter.scale;
+    const x = cx;
+    const y = this.screenY(fighter.y, engine);
+    ctx.save();
+    ctx.globalAlpha = 0.85;
+    ctx.fillStyle = '#2f3a52';
+    ctx.strokeStyle = 'rgba(196, 216, 255, 0.65)';
+    ctx.lineWidth = 2;
+    ctx.beginPath();
+    // Rounded body + head, drawn in the fighter's own facing.
+    const bodyW = halfWidth * scale * 1.6;
+    const bodyH = (bottom - top) * scale * 0.8;
+    const bx = x - bodyW / 2;
+    const by = y + bottom * scale - bodyH;
+    ctx.roundRect(bx, by, bodyW, bodyH, 6 * scale * 0.3);
+    ctx.fill();
+    ctx.stroke();
+    const headR = Math.max(6, bodyW * 0.28);
+    ctx.beginPath();
+    ctx.arc(x + fighter.facing * headR * 0.25, by - headR * 0.9, headR, 0, Math.PI * 2);
+    ctx.fill();
+    ctx.stroke();
+    ctx.restore();
   }
 
   private drawFighterBoxes(fighter: FighterRuntime, engine: FightEngine, frame: AnimFrame): void {

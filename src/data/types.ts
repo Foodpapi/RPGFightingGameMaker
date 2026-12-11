@@ -546,6 +546,12 @@ export interface FighterState {
   velset?: { x: number; y: number };
   faceP2?: boolean;
   sprPriority?: number;
+  /**
+   * `poweradd` in a [Statedef] header: power granted once, when the state is
+   * entered. MUGEN characters (including Kung Fu Man) use this on attack
+   * states, so it must not be mistaken for a PowerAdd controller.
+   */
+  powerAdd?: number;
   controllers: StateController[];
 }
 

@@ -131,6 +131,9 @@ export function parseCns(texts: string[]): CnsParseResult {
         if (section.values['ctrl'] !== undefined) state.ctrl = readInt(section.values['ctrl'], 0) !== 0;
         state.faceP2 = readInt(section.values['facep2'], 0) !== 0;
         state.sprPriority = readInt(section.values['sprpriority'], 0);
+        if (section.values['poweradd'] !== undefined) {
+          state.powerAdd = readInt(section.values['poweradd'], 0);
+        }
         if (section.values['velset']) {
           const [x, y] = section.values['velset'].split(',').map((v) => Number(v.trim()));
           state.velset = { x: Number.isFinite(x) ? x : 0, y: Number.isFinite(y) ? y : 0 };
