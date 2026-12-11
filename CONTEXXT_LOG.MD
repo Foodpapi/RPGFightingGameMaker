@@ -35,8 +35,8 @@ app via Electron (`electron/main.cjs`, `electron/preload.cjs`). Tests use Vitest
 
 ## 2. Current status (one screen)
 
-* **37/37 tests pass**, `tsc --noEmit` is clean, `vite build` succeeds and
-  fingerprints the bundled MUGEN sample (`.sff` and `.snd`).
+* **74/74 tests pass** across 11 files, `tsc --noEmit` is clean, `vite build`
+  succeeds and fingerprints the bundled MUGEN sample (`.sff` and `.snd`).
 * The real MUGEN character **Kung Fu Man (720p)** now imports and genuinely
   fights: he walks, runs (double-tap), jumps with a correct arc, punches,
   kicks, blocks, gets hit, is knocked down, gets up, and can win or lose a
@@ -47,7 +47,18 @@ app via Electron (`electron/main.cjs`, `electron/preload.cjs`). Tests use Vitest
   resolves `F`-prefixed (group,index) pairs through his bank, and HitDef
   `hitsound`/`guardsound` play the authored samples from the attacker's bank.
   Characters without a bank keep the synthesized cues.
-* Throw/command-grab states are parsed but not simulated (see §7).
+* **The special/revenge bar fills on hit.** Ikemen's damage-derived defaults
+  (`getpower = 0.7 x damage`, `givepower = 0.6 x damage`, guard half) and a
+  `[Statedef]` header `poweradd` are both honoured, so a fighter that never
+  wrote `getpower` still builds meter.
+* **A fighter can never render as nothing.** While artwork is missing or still
+  decoding a silhouette sized from the fighter's own hurt boxes is drawn.
+* **Throws work.** A connected throw puts the victim into the attacker's state
+  table (KFM's 820) with the victim's own sprites, then releases it to the
+  floor. `[Size]`, Clsn3 and real body distances made the throw trigger at all.
+* **Imports use the full MUGEN vocabulary**: 55/55 documented controllers and
+  120/120 documented triggers, with `tests/controllers.test.ts` pinning both.
+* Remaining fidelity gaps are helpers and palettes (see §7).
 
 Branch state:
 
@@ -55,7 +66,7 @@ Branch state:
 | --- | --- |
 | Branch | `arena/cd7912f3-rpgfightinggamemaker` (do not rename/switch) |
 | Base | `main` @ `0da8a44` |
-| HEAD | see `git log -1` (this doc lands with the SND import commit) |
+| HEAD | see `git log -1` |
 | Open PR | #1 (`Arena/cd7912f3 rpgfightinggamemaker`) |
 | Dev server | Vite on `0.0.0.0:5199`, live preview |
 
@@ -179,106 +190,67 @@ success. **Do not regress them**; `tests/mugenSemantics.test.ts` guards most.
 
 ## 5. What the last session did (most recent work, in order)
 
-The CMD/specials session (Kung Fu Man now actually performs every move in the
-command list) found **five** genuine bugs stacked on top of each other. Each was
-invisible on its own, which is why "the matcher looks right" kept being wrong:
+This session closed the two reported bugs and then worked through Ikemen GO's
+loader to raise import fidelity. Commits `f666467`, `b4db497`, `1385ae9`,
+`5e3fb3c`, `043c200`.
 
-1. **`SetState`-style writes went to `var(0)`.** `cns.ts` keeps the controller's
-   target as the raw key (`{key: 'var(1)', value: '0'}`); the runtime looked for
-   `v`/`var`/`value` and wrote index 0, value 0. Every `VarSet`/`VarAdd`/
-   `VarRangeSet`/`VarRandom`/`FVarSet`/`FVarAdd` was a no-op. KFM gates *all* of
-   his specials on `trigger1 = var(1)`, so none of them could ever fire.
-2. **Missing controllers.** `SelfState`, `HitOverride`, `ReversalDef`, the
-   `Target*` family, `HitVelSet`, `AfterImageTime`, `ColorMul`, `EnvColor`,
-   `BGPalFX`, `DisplayToClipboard` had no case at all (silently ignored).
-   `superpause`/`pause` now queue a real global pause through `world.queuePause`.
-3. **`$` was read as "held".** `$F,x` (`blocking`) then fired from a walk, so
-   punching while walking gave the counter stance (state 1300) instead of a
-   punch. `$` is a *fresh press* (diagonals allowed).
-4. **The matcher was a greedy backwards scan.** It could not distinguish a
-   dragon punch from the quarter circle it contains. Replaced with MUGEN's
-   per-alternative slot machine (`completed[]`, `stepTimers[]`, `time` window).
-5. **Frame comparison used `indexOf`.** Identical consecutive frames (standing
-   still, walking forward) are equal by value, so "the previous frame" was
-   always the first of the run and every direction looked freshly pressed.
-   The matcher now tracks the index, and `push` advances every machine so a
-   lazily-created one cannot miss the frame that created it.
+**Meter bar (`f666467`).** The user's report was exact: the special bar never
+filled. `resolveHitDef` defaulted `getpower`/`givepower` to `0, 0`, and KFM's CNS
+writes neither, so landing a hit moved no meter at all. Ikemen does **not**
+default them to zero - it derives them from damage through
+`default.attack.lifetopowermul` (0.7) and `default.gethit.lifetopowermul` (0.6),
+with guard gain half and super moves at 0 (char.go ~1063-1091). Ported exactly.
+A `[Statedef]` header `poweradd` (KFM writes `poweradd = 10` in state 200) was
+also never applied; it is now granted once on entry. A 23-damage jab yields
+10 + floor(0.7x23) = **26** attacker and floor(0.6x23) = **13** defender.
 
-Result, measured in `FightEngine` (`tests/kfm.test.ts`):
-`QCF+x → 1000`, `QCF+y → 1010`, `QCF+b → 1410`, `QCB+x → 1200`,
-`QCB+y → 1210`, `F,D,DF+x → 1100` (upper, *not* the palm), `D,DF,F,D,DF,F+x`
-with power → `3000` (Triple KFPalm), `D,DB,B,D,DB,B+x` with power → `3050`
-(Smash KF Upper), walk-then-punch → `200` (normal punch), double-tap forward →
-`100` (run). Palm/super hits connect for 72-90 damage on the dummy.
+**Invisible defender (`f666467`).** Art, decode and axes were already proven
+good, so the elimination was structural: `drawFighter` returned early whenever
+the animation, frame or sprite was missing, or while an image had not finished
+decoding. That is exactly the reported symptom (an empty gap while being hit).
+Now it always draws: a body silhouette sized from the fighter's own hurt boxes
+stands in whenever artwork is unresolvable, failed decodes are retried once,
+and the ground shadow draws before either branch. `tests/render.test.ts` pins
+both invariants with a recording canvas.
 
+**Ikemen loader audit.** Four commits, each driven by reading Ikemen's source
+(`char.go` load/loadFx, `compiler.go`, `common1.cns.zss`, `common.go`):
 
-Commit `3482cf7` — *Make the Kung Fu Man sample import and fight correctly*:
-
-1. `git mv src/data/chars/kfm720 samples/mugen/kfm720`.
-2. Fixed the eight import/runtime bugs listed in §4.3 (`.cmd` router,
-   `localcoord`, command syntax, hitboxes, trigger groups, looping, common
-   states, `Turn`).
-3. Added `src/fight/mugen/samples.ts` + a "Bundled samples" section in the
-   Fight Lab import dialog, so KFM loads with one click.
-4. Tidied warnings (common state files are explained, not error-reported),
-   `-1,0` transparent sprite, zlib level 6 for PNGs (import 5.8s → 2.2s).
-5. Added `tests/kfm.test.ts`, `tests/kfmBattle.test.ts`,
-   `tests/mugenSemantics.test.ts`; updated README.
-
-Commit `de8ac36` — *Fix jumping for imported characters*:
-
-1. Jump velocities are x,y pairs; only the y of `jump.neu` is the height.
-2. Accept both `jump.neutral` and `jump.neu`.
-3. `setState(40, true, true)` so entering the jump state keeps the impulse.
-4. Jump start ends on state time (its animation is often a single frame);
-   state 41 keeps velocity.
-5. Gravity applies on the frame an airborne state begins.
-
-Measured after the fix: KFM jump peak ≈ 101 world units over ~36 airborne
-frames; a native fighter peaks ≈ 65. Both land in state 0.
-
-Commit *Add MUGEN sound import* (this doc's commit):
-
-1. New `src/fight/mugen/snd.ts`: `parseSnd` walks the `ElecbyteSnd` linked
-   list, validates each RIFF/WAVE payload, and reports duplicates, truncation
-   and FLAC payloads as warnings instead of failing the import.
-2. `Fighter.sounds` (`FighterSound { src, duration, sampleRate }`) keyed
-   `"group,index"`; the importer fills it from `[Files] sound`.
-3. Runtime: `parseSoundRef` understands `F`/`S` prefixes; `PlaySnd` resolves
-   through the bank (`playBankedSound`) and only falls back to the synthesized
-   `'select'` cue when the slot is empty. HitDef `hitsound`/`guardsound` now
-   play real samples from the attacker's bank.
-4. `FightWorld.queueSample` → `FightEngine.queueSample`/`drainSamples`, wired
-   into both the Fight Lab overlay and the RPG battle loop.
-5. `FightAudio.playSample`/`preload`: data URL → `decodeAudioData`, cached per
-   data URL; both call sites preload during the round intro so the first hit
-   is already audible. Failure is remembered as `null` and never retried.
-6. Tests: +6 in `tests/kfm.test.ts` (bank shape, PlaySnd routing, hit sample,
-   guard sample, container layout, rejection) and `tests/audio.test.ts` (3).
-
-Commit *Fix SFF sprite decoding* (this doc's commit):
-
-1. `decodeRle8`, `decodeRle5`, `decodeLz5` are now literal ports of Ikemen's
-   `Rle8Decode`/`Rle5Decode`/`Lz5Decode`, with `export` so they can be unit
-   tested. KFM is 100% LZ5 (`format 4`) and was rendering as streaks because
-   of two things: the LZ5 else-if that mapped `d & 0xc0 == 0` to `n = 0`, and
-   an extra `runLength = 1` in the RLE5 explicit-colour branch.
-2. Palette lookup now uses the sprite's `palidx` with Ikemen's clamp, instead
-   of `Math.min(paletteIndex, palettes.length - 1)` smeared over the table;
-   palettes keep their declared colour count and links resolve properly.
-3. `preloadFighterImages()` in `render.ts`, called by the Fight Lab overlay and
-   the RPG battle, starts decoding every kept sprite before the round so a
-   freshly imported fighter is never a shadow-only frame.
-4. `tests/sff.test.ts`: decoder-level fixtures for all three formats plus real
-   sheet assertions (281 sprites, no warnings, <= 20 colours, identical
-   palettes across poses, portrait sprites, preload coverage).
-
-Gotcha worth remembering: the sub-header's `group`/`index` are **32-bit**, not
-the 16-bit pair the older MUGEN docs imply (`num [2]int32` in Ikemen's
-`sound.go`). Reading them as 16-bit reads `index` as 0 and makes the second
-sample overwrite the first - `kfm.snd` then looks like five copies of `0,0`.
-
----
+- **Get-hit chain.** The engine jumped straight to a knocked-back state chosen
+  from the attack's `fall` flag. Ikemen picks from the *victim's stance* - 5000
+  stand, 5010 crouch, 5020 air - holds it in the shaking state for the victim's
+  pause, and only then applies knockback (5001/5011) or launches (5030 ->
+  5035 -> 5040/5050). That chain is now what runs, with the fallback states for
+  characters relying on `data/common1.cns` using the same numbers.
+- **Knockback direction.** HitDef velocities are authored relative to the
+  attacker (negative X = away) and resolved by Ikemen as `v * -byf`. The engine
+  multiplied by the *victim's* facing, so a landed hit could push the victim
+  into the attacker. Native artwork also authored positive X, and is corrected.
+- **Path resolution.** DEF references now resolve like `SearchFile`: comments
+  stripped, backslashes normalised, quotes ignored, case-insensitive, preferring
+  the referring file's directory. `.st` state files load like `.cns`.
+- **`[Size]` and Clsn3.** The DEF `[Size]` block was never read at all, and the
+  AIR parser only understood Clsn1/Clsn2. Clsn3 is the size box and the real
+  source of body distances; `p2bodydist` had been subtracting a hard-coded 24
+  world units, which is 3x wrong for a 720p character. Fixing it is what lets
+  KFM's throw trigger at all (its gate is `p2bodydist X < 12`).
+- **Throws.** `p2stateno`/`p1stateno`/`p2getp1state` are resolved; a connected
+  throw puts the victim into the attacker's state table (KFM 820) running the
+  attacker's controllers, with the victim's own sprites. `GetHitVar(isbound)`
+  keeps its release guard honest, `SelfState` releases the borrow, and the
+  engine's get-up timeline no longer overrides the borrowed state. Also added
+  `ChangeAnim2`, `HitVelSet`, `SprPriority` (per-fighter: a state template is
+  shared and must not be mutated) and the full GetHitVar set.
+- **Full controller and trigger sets.** All 55 documented controllers and all
+  120 documented triggers are now handled (194 and ~120 cases respectively).
+  Gameplay-relevant ones are real: life/red-life/score, AttackMulSet /
+  DefenceMulSet scaling damage, HitAdd / MoveHitReset, HitFallSet / HitFallVel /
+  HitFallDamage, TargetDrop, parent/root vars, MakeDust, RemoveExplod /
+  ExplodBindTime, Offset, Gravity, EnvironmentColor and Zoom (both ticked by the
+  engine and read by the renderer). Clipboard, rumble, sound panning, guard and
+  dizzy point meters and the palette controllers are explicit no-ops.
+  `hitover`/`hitshakeover` report from the real timers (`hittime < 0`,
+  `hitshaketime <= 0`), which is what `common1.cns` gates on.
 
 ## 6. Tests
 
@@ -313,28 +285,29 @@ Notes and traps:
 
 ## 7. Known gaps / next steps (ordered by value)
 
-1. **Throws / command grabs.** `TargetBind`, `TargetState`, `TargetLifeAdd`
-   are parsed but ignored (case list in `executeController` returns `false`),
-   so KFM's throw plays as a close-range strike. Needs a bound-target concept
-   in the runtime and the opponent's throw-received states (820/821/822).
-2. **`attackdist` / `ReversalDef` / `HitOverride` / `NotHitBy` guards.** KFM
-   relies on `ReversalDef` for counters and on `NotHitBy` while lying down;
-   lying down is handled natively, the others are not.
-3. **`moveguarded`** always returns 0, so guard-cancel combos cannot fire.
-4. **AI for imported characters** only uses single-button commands plus its own
+1. **Helpers.** `Helper` is accepted but creates an explod rather than a real
+   sub-character with its own state machine, variables and lifecycle. Any
+   character whose moves are helper-driven (a great many modern ones) will look
+   wrong. This is now the single largest fidelity gap.
+2. **Palettes.** `PalFX`/`AllPalFX`/`RemapPal`/`BGPalFX` are accepted no-ops, and
+   only `pal1` is loaded. Characters that rely on palette flashes for supers, or
+   on alternate ACT palettes, will not show them.
+3. **Guard and dizzy points.** `GuardPoints`/`DizzyPoints` are no-ops, so guard
+   meter and stun are not modelled.
+4. **Explod/helper `postype`.** Explod positions are owner-relative; `postype =
+   p2`/`front`/`back` are not distinguished.
+5. **AI for imported characters** only uses single-button commands plus its own
    heuristics; it never performs motion inputs. KFM vs KFM works but looks
    simple. `chooseAiAttack` in `engine.ts` is the place to extend.
-5. **`common1.cns` parity.** The engine supplies its own common states. If a
-   character depends on MUGEN's exact common behaviour, differences will show.
-   Shipping a small built-in `common1.cns` interpreter is the long-term fix.
-6. **Standalone export.** Projects export/import as JSON, but there is no
+6. **`common1.cns` parity.** The engine supplies its own common states with the
+   right numbers and transitions, but it is not an interpreter for the file.
+   A character that overrides a common state with unusual logic still diverges.
+7. **Standalone export.** Projects export/import as JSON, but there is no
    packaged playable build (README "Not yet built").
-7. **Editor niceties.** Region painting, map copy/paste, ACT palette authoring.
-8. **Performance.** Importing a full 720p character takes ~2.2s and produces a
-   ~1.75 MB fighter JSON (mostly sprite data URLs). Acceptable today; a sprite
-   atlas or blob store would help for multiple characters.
-
----
+8. **Editor niceties.** Region painting, map copy/paste, ACT palette authoring.
+9. **Performance.** Importing a full 720p character takes ~2.2s and produces a
+   ~1.75 MB fighter JSON (mostly sprite data URLs). A sprite atlas or blob store
+   would help for multiple characters.
 
 ## 8. How to work here (practical)
 
@@ -364,19 +337,22 @@ Notes and traps:
 ```
 $ node node_modules/typescript/bin/tsc --noEmit      # clean, no output
 $ node node_modules/vitest/vitest.mjs run
-  Test Files  9 passed (9)
-       Tests  56 passed (56)
-$ node node_modules/vite/bin/vite.js build           # built in ~200ms
-  dist/assets/kfm720-*.sff   937.02 kB              # sample fingerprinted
-  dist/assets/kfm-*.snd       76.63 kB              # sound bank fingerprinted
+  Test Files  11 passed (11)
+       Tests  74 passed (74)
+$ node node_modules/vite/bin/vite.js build           # built in ~216ms
 ```
 
-KFM import result (current): `scale = 0.3333`, `walkFwd = 3.2`,
-`walkBack = 2.933`, `jumpNeutral = 11.2`, `yaccel = 0.5867`, 241 sprites,
-118 animations, 74 states, 37 commands, `[Statedef -1]` with 38 controllers,
-**12 sounds**, warnings = localcoord note + engine common state file note.
+`tests/controllers.test.ts` pins the controller and trigger lists, so a gap in
+either cannot reappear silently.
 
-Sound bank (`kfm.snd`, v4): keys `0,0`–`0,4`, `1,1`, `5,0`, `6,0`, `11,0`,
-`40,0`, `100,0`, `800,0`; sample rates 8 kHz / 11.025 kHz / 22.05 kHz; total
-audio ≈ 5.9 s. `hitsound = 5,0` and `guardsound = 6,0` on his light punch, and
-`PlaySnd value = 0,0` on state 200, all come from this file.
+Reported-bug verification (last run):
+
+```
+POWER start=0 peak=26        # landing KFM's jab fills the bar
+ART   frames=80 framesWithoutArtwork=0   # defender art resolves every frame
+```
+
+3-round AI-vs-AI soak (KFM vs KFM, 20k frames): `roundState` reached 3 with no
+NaN in x/y/life, 25 distinct states observed - walk, run, jump, land, normals
+200/210/230/240, specials 1050/1051/1070/1071/1200/1300/1400/1410, and the hit
+chain 5000/5001/5100/5120.
