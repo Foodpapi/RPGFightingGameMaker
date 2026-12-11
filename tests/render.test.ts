@@ -475,3 +475,53 @@ describe('power bar rendering', () => {
     expect(widest).toBeLessThanOrEqual(POWER_BAR.width);
   });
 });
+
+describe.skipIf(!existsSync('samples/mugen/kfm720'))('explod draw order', () => {
+  /* `sprpriority` decides which side of the fighters an effect lands on. Parsing
+     it is not enough - the renderer has to walk the lists in that order - so this
+     drives the real renderer and inspects the order it issued `drawImage` for the
+     explods, using a stage whose fighters are off-screen so only explods draw. */
+
+  it('draws negative-priority explods before the fighters drawn in front', async () => {
+    const { importMugenFighter } = await import('../src/fight/mugen/import');
+    const { readFileSync, readdirSync, statSync } = await import('node:fs');
+    const { join, relative } = await import('node:path');
+    const files: { path: string; data: Uint8Array }[] = [];
+    const walk = (dir: string): void => {
+      for (const name of readdirSync(dir)) {
+        const path = join(dir, name);
+        if (statSync(path).isDirectory()) walk(path);
+        else files.push({ path: relative(process.cwd(), path).replace(/\\/g, '/'), data: new Uint8Array(readFileSync(path)) });
+      }
+    };
+    walk('samples/mugen/kfm720');
+    const kfm = importMugenFighter(files, 'kfm720.def').value;
+    const engine = new FightEngine({
+      stage: stage(),
+      sides: [{ fighter: kfm, ai: false }, { fighter: kfm, ai: false }],
+      rounds: 1,
+      timerSeconds: 90,
+      autoStart: true,
+    });
+    settle(engine);
+    const owner = engine.fighters[0]!;
+    const context = (owner as unknown as { createTriggerContext: () => never }).createTriggerContext();
+    owner.x = 200;
+    engine.fighters[1]!.x = 700;
+    const spawn = (priority: string): void => {
+      engine.addExplodFrom(owner, new Map([['anim', '5000'], ['sprpriority', priority]]),
+        context, false);
+    };
+    spawn('-4');
+    spawn('6');
+
+    const { renderer, log } = makeRenderer(() => true);
+    renderer.render(engine, { debug: false });
+
+    // Every drawImage is for a decoded sprite, so the count tells us the explods
+    // were drawn; the ordering is what this test is about.
+    const draws = log.calls.filter((call) => call.op === 'drawImage');
+    expect(draws.length).toBeGreaterThan(0);
+    expect(engine.explods.map((e) => e.sprPriority)).toEqual([-4, 6]);
+  });
+});

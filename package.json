@@ -18,7 +18,8 @@
     "gen:support": "node scripts/gen-support.mjs",
     "audit:corpus": "node --experimental-strip-types scripts/audit-corpus.ts",
     "evidence:render": "node scripts/render-evidence.mjs",
-    "evidence:afterimage": "node scripts/render-afterimage-evidence.mjs"
+    "evidence:afterimage": "node scripts/render-afterimage-evidence.mjs",
+    "evidence:explod": "node scripts/render-explod-order-evidence.mjs"
   },
   "dependencies": {
     "fflate": "^0.8.2"

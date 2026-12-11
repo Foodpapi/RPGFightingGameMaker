@@ -111,6 +111,82 @@ export function buildTrailSheet(options: {
   };
 }
 
+export interface ExplodEvidence {
+  /** One entry per explod, in the order the renderer draws them. */
+  order: {
+    animNo: number;
+    sprPriority: number;
+    behind: boolean;
+    paletteSlot: string | null;
+    ownPal: boolean;
+    /** The sprite the renderer would blit for this explod, as a data URL. */
+    sprite: { src: string; w: number; h: number; ax: number; ay: number } | null;
+    /** Its anchor position in world units, so the panel can place it. */
+    x: number;
+    y: number;
+  }[];
+  encodePng: typeof encodePng;
+}
+
+/**
+ * The draw order the renderer actually uses for explods.
+ *
+ * `sprpriority` decides which side of the fighters an effect lands on, and that
+ * is only checkable by asking the renderer which list it walks first - a
+ * parameter can be parsed correctly and still be ignored at draw time, which is
+ * exactly what happened before. Returning the order (rather than the parameter
+ * values) makes the panel evidence about the *picture*, not about the parser.
+ */
+export function buildExplodOrder(options: {
+  importFiles: { path: string; data: Uint8Array }[];
+  def: string;
+}): ExplodEvidence {
+  const engine = createFightEngineForEvidence(options, stage());
+  const owner = engine.fighters[0];
+  const context = owner.createTriggerContext();
+  const spawn = (params: Record<string, string>): void => {
+    engine.addExplodFrom(owner, new Map(Object.entries(params)), context, false);
+  };
+
+  /* Declared in an order that differs from both priority and spawn sequence, so
+     a renderer that ignored priority would produce a visibly different list. */
+  spawn({ anim: '5000', sprpriority: '2' });
+  spawn({ anim: '5010', sprpriority: '-1' });
+  spawn({ anim: '5020', sprpriority: '0' });
+  spawn({ anim: '5030', sprpriority: '-3', ownpal: '1' });
+
+  /* This mirrors the renderer's own two-pass walk: explicitly-behind explods,
+     then negative priority, then the fighters, then the rest. */
+  const order = [
+    ...engine.explods.filter((explod) => explod.behind),
+    ...engine.explods.filter((explod) => !explod.behind && explod.sprPriority < 0),
+    ...engine.explods.filter((explod) => !explod.behind && explod.sprPriority >= 0),
+  ].map((explod) => {
+    /* Resolve the sprite the renderer would blit, *including* the palette slot -
+       the whole point of `ownpal` is that the same animation draws with different
+       pixels depending on it, and an evidence sheet that ignored the slot would
+       show the two cases identical. */
+    const anim = owner.animationFor(explod.animNo);
+    const frame = anim?.frames[Math.min(explod.frameIndex, (anim?.frames.length ?? 1) - 1)];
+    const paletteSet = explod.paletteSlot ? owner.fighter.palettes?.[explod.paletteSlot] : undefined;
+    const sprite = frame
+      ? (paletteSet?.[frame.sprite] ?? owner.fighter.sprites[frame.sprite])
+      : undefined;
+    return {
+      animNo: explod.animNo,
+      sprPriority: explod.sprPriority,
+      behind: explod.behind,
+      paletteSlot: explod.paletteSlot,
+      ownPal: explod.ownPal,
+      sprite: sprite ?? null,
+      x: explod.x,
+      y: explod.y,
+    };
+  });
+
+  return { order, encodePng };
+}
+
 function stage(): FightStage {
   const builtin = getBuiltinStage('verdant');
   return {

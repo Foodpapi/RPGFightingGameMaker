@@ -223,6 +223,10 @@ Visual evidence:
 * `npm run evidence:afterimage` writes `docs/afterimage.png` - the same instant
   of a dash with and without an `AfterImage` trail, drawn from the recorded ghost
   frames at their real offsets and fades.
+* `npm run evidence:explod` writes `docs/explod-order.png` - the explod draw
+  order the renderer uses, one real sprite per layer, with the `sprpriority < 0`
+  layers on a distinctly tinted band. "Effects draw behind the fighter" is a
+  claim about a picture, so the sheet has to contain the picture.
 
 Not yet built:
 
