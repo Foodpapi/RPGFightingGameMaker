@@ -136,6 +136,39 @@ describe.skipIf(!existsSync(KFM_SFF))('Kung Fu Man sprite sheet', () => {
     expect(idle).toContain('82,82,108');
   });
 
+  it('resolves linked entries instead of leaving them blank', () => {
+    // 41 of KFM's entries carry no pixel data of their own: they link to a
+    // sibling entry (his knockdown sprite links to a fall frame, every "hard"
+    // hit links to the "medium" one). A blank link is an invisible fighter.
+    for (const key of ['5040,0', '5041,10', '5011,0', '5002,0', '5032,30', '5062,0']) {
+      const sprite = sff.sprites.get(key);
+      expect(sprite, `${key} should exist`).toBeTruthy();
+      let opaque = 0;
+      for (let i = 3; i < sprite!.rgba!.length; i += 4) if (sprite!.rgba![i]) opaque++;
+      expect(opaque, `${key} should have visible pixels`).toBeGreaterThan(1000);
+    }
+    // Every sprite in the sheet draws something.
+    let blank = 0;
+    for (const sprite of sff.sprites.values()) {
+      let opaque = 0;
+      for (let i = 3; i < sprite.rgba!.length; i += 4) if (sprite.rgba![i]) opaque++;
+      if (opaque === 0) blank++;
+    }
+    expect(blank).toBe(0);
+  });
+
+  it('keeps a linked entry axis while borrowing the target pixels', () => {
+    // 5040,0 says where it goes (196,180); the sprite it links to sits at
+    // (196,320). Using the target's axis would bury him in the floor.
+    const fall = sff.sprites.get('5040,0')!;
+    const stand = sff.sprites.get('0,0')!;
+    expect(fall.axisX).toBe(196);
+    expect(fall.axisY).toBe(180);
+    expect(fall.width).toBe(396);
+    expect(fall.height).toBe(208);
+    expect(stand.axisY).toBe(420);
+  });
+
   it('resolves the portrait sprites', () => {
     for (const key of ['9000,0', '9000,1']) {
       const sprite = sff.sprites.get(key);
@@ -155,9 +188,12 @@ describe.skipIf(!existsSync(KFM_SFF))('Kung Fu Man sprite sheet', () => {
     (globalThis as unknown as { Image: unknown }).Image = (dom.window as unknown as { Image: unknown }).Image;
     const fighter = importMugenFighter(parseFiles(), 'kfm720.def').value;
     preloadFighterImages([fighter]);
-    // Every kept sprite is queued for decode, once each.
-    expect(requested).toHaveLength(Object.keys(fighter.sprites).length);
+    // Every distinct image is queued for decode exactly once. Linked sprites
+    // share their target's PNG, so there are fewer images than sprites.
+    const sources = new Set(Object.values(fighter.sprites).map((sprite) => sprite.src));
+    expect(requested).toHaveLength(sources.size);
     expect(new Set(requested).size).toBe(requested.length);
+    expect(sources.size).toBeLessThan(Object.keys(fighter.sprites).length);
     dom.window.close();
   });
 

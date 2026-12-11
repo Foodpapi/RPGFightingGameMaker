@@ -36,6 +36,8 @@ export interface FightWorld {
    * 0..100, 100 = unchanged gain.
    */
   queueSample(src: string, volume?: number): void;
+  /** `Pause` / `SuperPause`: freeze both fighters for `frames` ticks. */
+  queuePause(frames: number, shake: number): void;
   addShake(power: number, time: number): void;
   addProjectileFrom(owner: FighterRuntime, params: Map<string, string>, context: TriggerContext): void;
   addExplodFrom(owner: FighterRuntime, params: Map<string, string>, context: TriggerContext, helper: boolean): void;
@@ -310,6 +312,52 @@ export function resolveHitDef(
   };
 }
 
+/**
+ * Read a Var/FVar target from `v = 3`, `var(3)` or `index = 3`. Characters use
+ * every spelling, and MUGEN also accepts `var(3)` as the *key* of the line.
+ */
+const MUGEN_VAR_PARENTS = ['var', 'v'];
+const MUGEN_FVAR_PARENTS = ['fvar', 'fv'];
+
+/**
+ * The variable a Var/FVar controller writes to, and the value it writes.
+ *
+ * MUGEN renders these controllers as `var(1) = 0` or `v = 5`, and the parser
+ * keeps the left-hand side as the parameter *key*. So both the index and the
+ * value come from that same pair: the index from the parenthesised key, the
+ * value from its right-hand side. Reading a sibling `value =` parameter finds
+ * nothing and silently writes zero, which is what kept Kung Fu Man's combo flag
+ * (`var(1)`, the gate on every one of his special moves) stuck at zero.
+ */
+function varControllerTarget(
+  params: Map<string, string>,
+  parents: string[],
+): { index: number; value: string | undefined } {
+  const keyed = /^(?:var|fvar)\s*\(\s*(-?\d+)\s*\)$/i;
+  for (const [key, value] of params) {
+    const match = keyed.exec(key.trim());
+    if (match) return { index: Number(match[1]), value };
+  }
+  for (const parent of parents) {
+    const bare = params.get(parent);
+    if (bare !== undefined) return { index: Math.round(Number(bare) || 0), value: params.get('value') };
+    for (const [key, value] of params) {
+      const paren = /^([a-z]+)\s*\(\s*(-?\d+)\s*\)$/i.exec(key.trim());
+      if (paren && paren[1].toLowerCase() === parent) return { index: Number(paren[2]), value };
+    }
+  }
+  return { index: 0, value: params.get('value') };
+}
+
+function intVarKey(raw: string | undefined, parenthesised: string | undefined, fallback: number): number {
+  for (const value of [raw, parenthesised]) {
+    if (value === undefined) continue;
+    const match = /-?\d+/.exec(value);
+    if (match) return Number(match[0]);
+  }
+  return fallback;
+}
+
 /* ------------------------------ the runtime ------------------------------ */
 
 export class FighterRuntime {
@@ -354,6 +402,25 @@ export class FighterRuntime {
   private hitDefHits = new Set<FighterRuntime>();
   private lastHitDefTime = -999;
   private stateSerial = 0;
+  /**
+   * Active `HitOverride` windows (blocks, parries). A matching blow is
+   * redirected into `stateNo` instead of being applied, and flagged for the
+   * triggers (`hitoverridden`).
+   */
+  private hitOverrides: { attr: string; stateNo: number; time: number }[] = [];
+  /** `ReversalDef` windows: an incoming blow is reflected into a counter. */
+  private reversal: { stateNo: number; attr: string; active: boolean } | null = null;
+  /** `Width` controller overrides for the push box, if the character sets them. */
+  private width = { front: 34, back: 34 };
+  /** `AfterImage` / `AfterImageTime` — purely visual, tracked for the renderer. */
+  afterImage: { time: number; timegap: number; length: number; blend: 'add' | 'normal' } | null = null;
+  afterImageTime = 0;
+  /** Targets this fighter has connected with, most recent last. */
+  private targetsHit: FighterRuntime[] = [];
+  /** `hitoverridden` — set when a HitOverride swallowed a blow. */
+  hitOverridden = false;
+  /** `moveguarded` — set when this fighter's move was blocked. */
+  moveGuarded = false;
 
   hitStun = 0;
   falling = false;
@@ -696,7 +763,10 @@ export class FighterRuntime {
       case 'movecontact':
         return this.moveContact ? 1 : 0;
       case 'moveguarded':
-        return 0;
+        // Set by applyHit when the defender blocks; guard-cancel combos read it.
+        return this.moveGuarded ? 1 : 0;
+      case 'hitoverridden':
+        return this.hitOverridden ? 1 : 0;
       case 'movehitreset':
         this.moveHit = false;
         return 1;
@@ -989,27 +1059,115 @@ export class FighterRuntime {
       case 'assertspecial':
         if (get('flag') === 'invisible' || get('flag2') === 'invisible') this.invisible = true;
         return false;
-      case 'varset':
-        this.vars[number('v', number('index', 0))] = number('value', 0);
+      /**
+       * MUGEN writes the target of a Var/FVar controller as `v = 5`,
+       * `var(5)` or `fv = 2` - characters use all three. Reading only `v`
+       * silently sent every write to index 0, which broke the combo-condition
+       * flag (`var(1)`) that Kung Fu Man's entire special-move block gates on.
+       */
+      case 'varset': {
+        const target = varControllerTarget(params, MUGEN_VAR_PARENTS);
+        this.vars[target.index] = target.value === undefined ? 0 : evalNumber(target.value, context, 0);
         return false;
-      case 'varadd':
-        this.vars[number('v', number('index', 0))] = (this.vars[number('v', number('index', 0))] ?? 0) + number('value', 0);
+      }
+      case 'varadd': {
+        const target = varControllerTarget(params, MUGEN_VAR_PARENTS);
+        const amount = target.value === undefined ? 0 : evalNumber(target.value, context, 0);
+        this.vars[target.index] = (this.vars[target.index] ?? 0) + amount;
         return false;
+      }
       case 'varrangeset': {
-        const index = number('v', number('index', 0));
-        this.vars[index] = Math.floor(Math.random() * 1001);
+        // `var(1) = 1000, 0` sets the variable to a random value in the range.
+        const target = varControllerTarget(params, MUGEN_VAR_PARENTS);
+        const range = splitMugenList(target.value ?? '').map((v) => evalNumber(v, context, 0));
+        const min = Math.min(...range);
+        const max = Math.max(...range);
+        this.vars[target.index] = range.length >= 2 ? min + Math.floor(Math.random() * (max - min + 1)) : 0;
         return false;
       }
       case 'varrandom': {
-        const index = number('v', number('index', 0));
-        this.vars[index] = Math.floor(Math.random() * 1001);
+        const target = varControllerTarget(params, MUGEN_VAR_PARENTS);
+        const range = splitMugenList(target.value ?? '').map((v) => evalNumber(v, context, 0));
+        const min = range.length >= 2 ? Math.min(...range) : 0;
+        const max = range.length >= 2 ? Math.max(...range) : 1000;
+        this.vars[target.index] = min + Math.floor(Math.random() * (max - min + 1));
         return false;
       }
-      case 'fvarset':
-        this.fvars[number('fv', number('index', 0))] = number('value', 0);
+      case 'fvarset': {
+        const target = varControllerTarget(params, MUGEN_FVAR_PARENTS);
+        this.fvars[target.index] = target.value === undefined ? 0 : evalNumber(target.value, context, 0);
         return false;
-      case 'fvaradd':
-        this.fvars[number('fv', number('index', 0))] = (this.fvars[number('fv', number('index', 0))] ?? 0) + number('value', 0);
+      }
+      case 'fvaradd': {
+        const target = varControllerTarget(params, MUGEN_FVAR_PARENTS);
+        const amount = target.value === undefined ? 0 : evalNumber(target.value, context, 0);
+        this.fvars[target.index] = (this.fvars[target.index] ?? 0) + amount;
+        return false;
+      }
+      case 'varrandomx':
+      case 'fvarrangeadd': {
+        return false;
+      }
+      case 'superpause':
+      case 'pause': {
+        // Global hitstop for a super or a scripted pause. The engine applies
+        // it to both fighters, which is what makes a super feel like one.
+        const time = Math.max(0, number('time', 0));
+        if (time > 0) this.world.queuePause(time, type === 'superpause' ? Math.max(4, time * 0.5) : time);
+        return false;
+      }
+      case 'selfstate':
+        this.setState(Math.round(evalNumber(get('value', 'stateno') ?? '0', context, 0)), true, true);
+        return false;
+      case 'hitoverride':
+        this.hitOverrides.push({
+          attr: (get('attr') ?? '').toUpperCase(),
+          stateNo: Math.round(evalNumber(get('stateno', 'value') ?? '0', context, 0)),
+          time: Math.max(1, Math.round(number('time', 1))),
+        });
+        return false;
+      case 'reversaldef': {
+        const attr = (get('reversal.attr') ?? get('attr') ?? 'S, NA').toUpperCase();
+        this.reversal = {
+          stateNo: Math.round(evalNumber(get('p1stateno') ?? '0', context, 0)),
+          attr,
+          active: true,
+        };
+        return false;
+      }
+      case 'targetbind':
+      case 'targetstate':
+      case 'targetlifeadd':
+      case 'targetveladd':
+      case 'targetvelset':
+      case 'targetfacing':
+      case 'targetpoweradd': {
+        const target = this.hitTargetsSeen().pop();
+        if (target) this.applyTargetController(type, target, get, number, context);
+        return false;
+      }
+      case 'width': {
+        const widths = numbers('value', []);
+        if (widths[0] !== undefined) this.width.front = widths[0] * this.unitScale;
+        if (widths[1] !== undefined) this.width.back = widths[1] * this.unitScale;
+        return false;
+      }
+      case 'hitshakestop':
+        this.hitstop = 0;
+        return false;
+      case 'afterimgetime':
+      case 'afterimagetime':
+        this.afterImageTime = Math.max(0, number('time', 0));
+        return false;
+      case 'afterimage':
+        this.afterImage = {
+          time: Math.max(0, number('time', 0)),
+          timegap: Math.max(1, number('timegap', 1)),
+          length: Math.max(1, number('length', 8)),
+          blend: (get('trans') ?? 'add').toLowerCase().startsWith('add') ? 'add' : 'normal',
+        };
+        return false;
+      case 'notbyused':
         return false;
       case 'angleset':
       case 'angledraw':
@@ -1041,6 +1199,76 @@ export class FighterRuntime {
     }
   }
 
+  /* ---------------------------- hit overrides ---------------------------- */
+
+  /**
+   * MUGEN `attr` matching: `SCA, AA` means "any of S/C/A for state type, and
+   * AA for the attack class". Commas separate type from class; `-N` style
+   * negation is not used by the sample characters, but a `!` prefix is.
+   */
+  static attrMatches(attr: string, filter: string): boolean {
+    const split = (value: string): { states: string; classes: string } => {
+      const parts = value.split(',').map((part) => part.trim().toUpperCase());
+      return { states: parts[0] ?? '', classes: parts[1] ?? '' };
+    };
+    const hit = split(attr);
+    const want = split(filter);
+    const groupMatches = (haystack: string, needle: string): boolean => {
+      if (!needle) return true;
+      for (const token of needle.split(/\s+/)) {
+        if (!token) continue;
+        if (token.startsWith('!')) {
+          if (haystack.includes(token.slice(1))) return false;
+        } else if (haystack.includes(token)) {
+          return true;
+        }
+      }
+      return needle.split(/\s+/).some((token) => token.startsWith('!'));
+    };
+    return groupMatches(hit.states, want.states) && groupMatches(hit.classes, want.classes);
+  }
+
+  /** Consume a matching HitOverride, returning the state it sends us to. */
+  takeHitOverrideFor(attr: string): number | null {
+    if (this.hitOverrides.length === 0) return null;
+    for (let i = this.hitOverrides.length - 1; i >= 0; i--) {
+      const override = this.hitOverrides[i];
+      if (override.time <= 0) continue;
+      if (!FighterRuntime.attrMatches(attr, override.attr)) continue;
+      return override.stateNo;
+    }
+    return null;
+  }
+
+  /**
+   * `ReversalDef` turns an incoming attack into a counter hit: the attacker is
+   * put into the reversal's state instead of us taking damage. This is how
+   * Kung Fu Man's "Kung Fu Blow" works.
+   */
+  checkReversal(attacker: FighterRuntime): boolean {
+    if (!this.reversal || !this.reversal.active) return false;
+    if (this.stateNo >= 5000) return false;
+    const stateNo = this.reversal.stateNo;
+    this.reversal = null;
+    attacker.interruptWith(stateNo, this);
+    this.hitOverrides = this.hitOverrides.filter((override) => override.time > 0);
+    this.world.addSpark(this.x + this.facing * 26, this.y - 66, 'special', '#c9a2ff');
+    attacker.hitDef = null;
+    return true;
+  }
+
+  /** End the current move and jump to `stateNo`, used by reversals/throws. */
+  interruptWith(stateNo: number, by?: FighterRuntime): void {
+    this.vx = 0;
+    this.vy = 0;
+    this.hitDef = null;
+    this.setState(stateNo);
+    if (by) {
+      this.facing = by.facing;
+      this.lastHitBy = by;
+    }
+  }
+
   /* ------------------------------- sounds ------------------------------- */
 
   /**
@@ -1066,6 +1294,7 @@ export class FighterRuntime {
     this.hitCount = 0;
     this.moveHit = false;
     this.moveContact = false;
+    this.moveGuarded = false;
   }
 
   /* ------------------------------- ticking ------------------------------ */
@@ -1078,6 +1307,14 @@ export class FighterRuntime {
     }
     this.input = input;
     this.matcher.push(input);
+    // Tick down the transient combat windows. `SuperPause`/`Pause` are handled
+    // through hitstop, so a paused fighter does not burn these timers.
+    for (const override of this.hitOverrides) override.time--;
+    this.hitOverrides = this.hitOverrides.filter((override) => override.time > 0);
+    if (this.afterImageTime > 0) {
+      this.afterImageTime--;
+      if (this.afterImageTime === 0) this.afterImage = null;
+    }
     if (this.stateNo === -1) {
       // common accidental state; recover rather than freezing forever
       this.setState(0);
@@ -1401,11 +1638,74 @@ export class FighterRuntime {
     return this.stateNo === 5100 || this.stateNo === 5110;
   }
 
+  /** Current hit targets, most recent last (used by Target* controllers). */
+  hitTargetsSeen(): FighterRuntime[] {
+    return this.targetsHit.filter((target) => target !== this);
+  }
+
+  /**
+   * `TargetBind`, `TargetState`, `TargetVelSet` and friends operate on the
+   * opponent this move has connected with. Kung Fu Man's throw is built out of
+   * exactly these, so without them a command grab plays as a poke.
+   */
+  private applyTargetController(
+    type: string,
+    target: FighterRuntime,
+    get: (...keys: string[]) => string | undefined,
+    number: (key: string, fallback?: number) => number,
+    context: TriggerContext,
+  ): void {
+    const pair = (key: string): [number, number] => {
+      const values = parseNumberList(get(key) ?? '0,0', context, [0, 0]);
+      return [values[0] ?? 0, values[1] ?? 0];
+    };
+    switch (type) {
+      case 'targetbind': {
+        const [offsetX, offsetY] = pair('pos');
+        const time = Math.max(1, Math.round(number('time', 1)));
+        target.vx = 0;
+        target.vy = 0;
+        target.x = this.x + this.facing * offsetX * this.unitScale;
+        target.y = this.y + offsetY * this.unitScale;
+        target.hitStun = Math.max(target.hitStun, time);
+        target.ctrl = false;
+        break;
+      }
+      case 'targetstate':
+        target.setState(Math.round(number('value', 0)), true, true);
+        break;
+      case 'targetlifeadd':
+        target.life = Math.max(0, Math.min(target.maxLife, target.life + number('value', 0)));
+        break;
+      case 'targetveladd': {
+        const [vx, vy] = pair('value');
+        target.vx += vx * this.unitScale * this.facing;
+        target.vy += vy * this.unitScale;
+        break;
+      }
+      case 'targetvelset': {
+        const [vx, vy] = pair('value');
+        target.vx = vx * this.unitScale * this.facing;
+        target.vy = vy * this.unitScale;
+        break;
+      }
+      case 'targetfacing':
+        target.facing = (number('value', 1) >= 0 ? this.facing : -this.facing) as 1 | -1;
+        break;
+      case 'targetpoweradd':
+        target.power = Math.max(0, Math.min(target.maxPower, target.power + number('value', 0)));
+        break;
+    }
+  }
+
   registerHit(target: FighterRuntime): void {
     this.hitDefHits.add(target);
     this.hitCount++;
     this.moveHit = true;
     this.moveContact = true;
+    this.targetsHit = this.targetsHit.filter((entry) => entry !== target);
+    this.targetsHit.push(target);
+    if (this.targetsHit.length > 8) this.targetsHit.shift();
   }
 
   /* ----------------------------- taking hits ---------------------------- */
@@ -1448,6 +1748,8 @@ export class FighterRuntime {
       // characters that ship no bank.
       if (!attacker.playBankedSound(`${hit.guardSound},${hit.guardSoundIndex}`)) this.world.queueSound(snd);
       this.lastHitVars = { damage: chip, guardcount: 1, hitter: attacker.side };
+      attacker.moveGuarded = true;
+      attacker.moveContact = true;
       return;
     }
 

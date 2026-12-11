@@ -199,6 +199,18 @@ export class FightEngine implements FightWorld {
    * order matters as little as it does for cues, but the queue is bounded so a
    * runaway PlaySnd cannot grow without limit.
    */
+  /**
+   * `Pause` and `SuperPause` freeze the whole match, not one fighter: both
+   * sides stop for the duration, which is what sells a super move.
+   */
+  queuePause(frames: number, shake = 0): void {
+    for (const fighter of this.fighters) {
+      if (fighter.life <= 0) continue;
+      fighter.hitstop = Math.max(fighter.hitstop, Math.round(frames));
+    }
+    if (shake > 0) this.addShake(Math.min(8, shake / 4), Math.round(frames));
+  }
+
   queueSample(src: string, volume = 100): void {
     this.sampleQueue.push({ src, volume, at: this.gameTime });
     if (this.sampleQueue.length > 20) this.sampleQueue.shift();
@@ -624,6 +636,18 @@ export class FightEngine implements FightWorld {
       }
       if (!hit) continue;
       const hitDef = attacker.hitDef;
+      // A `ReversalDef`/`HitOverride` window gets first refusal: counters and
+      // parries redirect the blow instead of taking it.
+      if (defender.checkReversal(attacker)) continue;
+      const override = defender.takeHitOverrideFor(hitDef.attr);
+      if (override !== null) {
+        attacker.registerHit(defender);
+        this.lastHitSide = attacker.side;
+        defender.interruptWith(override, attacker);
+        this.addSpark(defender.x, defender.y - 60, 'block', '#c9a2ff');
+        this.queueSound('block');
+        continue;
+      }
       attacker.registerHit(defender);
       this.lastHitSide = attacker.side;
       defender.applyHit(attacker, hitDef);

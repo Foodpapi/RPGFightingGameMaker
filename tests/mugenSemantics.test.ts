@@ -11,7 +11,9 @@ describe('MUGEN command syntax', () => {
   it('keeps lower-case b/z as buttons and upper-case B as back', () => {
     const cmd = parseCmd('[Command]\nname = "b"\ncommand = b\ntime = 1\n\n[Command]\nname = "holdback"\ncommand = /$B\ntime = 1\n');
     expect(cmd.commands.find((c) => c.name === 'b')?.alternatives[0]).toEqual(['b']);
-    expect(cmd.commands.find((c) => c.name === 'holdback')?.alternatives[0]).toEqual(['B']);
+    // The `/$` prefixes mean "held", so they survive as `$B`: `B` alone would
+    // mean "pressed back", a different input.
+    expect(cmd.commands.find((c) => c.name === 'holdback')?.alternatives[0]).toEqual(['$B']);
     expect(cmd.warnings).toEqual([]);
   });
 

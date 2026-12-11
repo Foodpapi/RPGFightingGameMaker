@@ -82,19 +82,28 @@ describe.skipIf(!existsSync(KFM_DIR))('Kung Fu Man 720 sample', () => {
     const { value: fighter } = importFile();
     const parsed = parseCmd(readFileSync(`${KFM_DIR}/kfm720.cmd`, 'utf8')).commands;
     expect(parsed.length).toBe(fighter.commands.length);
+    // Feed frames one at a time and poll after each, the way the engine does:
+    // a command buffer is stateful, so it is only meaningful while being fed.
     const build = (dirs: string[], last?: { dir: string; pressed: string[] }) => {
       const matcher = new CommandMatcher();
-      for (const dir of dirs) matcher.push({ dir, pressed: new Set(), held: new Set() });
-      if (last) matcher.push({ dir: last.dir, pressed: new Set(last.pressed), held: new Set(last.pressed) });
-      return matcher;
+      const seen = new Map<string, boolean>();
+      const feed = (dir: string, pressed: string[] = []) => {
+        matcher.push({ dir, pressed: new Set(pressed), held: new Set(pressed) });
+        for (const name of ['FF', 'QCF_x', 'recovery']) {
+          if (matcher.isCommandActive(name, parsed)) seen.set(name, true);
+        }
+      };
+      for (const dir of dirs) feed(dir);
+      if (last) feed(last.dir, last.pressed);
+      return { fired: (name: string) => seen.get(name) === true };
     };
     // Holding forward is a walk, not a run.
-    expect(build(Array(20).fill('F')).isCommandActive('FF', parsed)).toBe(false);
-    expect(build([...Array(5).fill('F'), ...Array(3).fill('N'), ...Array(3).fill('F')]).isCommandActive('FF', parsed)).toBe(true);
-    expect(build(['D', 'DF', 'F'], { dir: 'F', pressed: ['x'] }).isCommandActive('QCF_x', parsed)).toBe(true);
+    expect(build(Array(20).fill('F')).fired('FF')).toBe(false);
+    expect(build([...Array(5).fill('F'), ...Array(3).fill('N'), ...Array(3).fill('F')]).fired('FF')).toBe(true);
+    expect(build(['D', 'DF', 'F'], { dir: 'F', pressed: ['x'] }).fired('QCF_x')).toBe(true);
     // A simultaneous press must not satisfy sequential buttons.
-    expect(build(['N'], { dir: 'N', pressed: ['x'] }).isCommandActive('recovery', parsed)).toBe(false);
-    expect(build(['N'], { dir: 'N', pressed: ['x', 'y'] }).isCommandActive('recovery', parsed)).toBe(true);
+    expect(build(['N'], { dir: 'N', pressed: ['x'] }).fired('recovery')).toBe(false);
+    expect(build(['N'], { dir: 'N', pressed: ['x', 'y'] }).fired('recovery')).toBe(true);
   });
 
   it('fights a training dummy: attacks connect and the round plays out', () => {
@@ -346,5 +355,98 @@ describe.skipIf(!existsSync(KFM_DIR))('Kung Fu Man 720 sample', () => {
     }
     // He has to be able to stand up again rather than loop in knockdown.
     expect(downed.stateNo).toBe(0);
+  });
+
+  it('fires every special the CMD advertises, exactly as MUGEN would', () => {
+    const kfm = importFile().value;
+    // The dummy stands two body-lengths away so every move is in range.
+    const run = (tokens: string[], button: string, options: { power?: number; cancel?: boolean } = {}) => {
+      const engine = new FightEngine({
+        stage: stage(),
+        sides: [{ fighter: kfm, ai: false }, { fighter: createNativeFighter({ name: 'D', palette: 'crimson' }), ai: false }],
+        rounds: 1,
+        timerSeconds: 90,
+      });
+      for (let i = 0; i < 130; i++) engine.update(neutral(), neutral());
+      engine.fighters[0].x = 300;
+      engine.fighters[1].x = 350;
+      engine.fighters[0].power = options.power ?? 0;
+      if (options.cancel) {
+        // `hitdefattr = ... movecontact` lets a special cancel a normal that
+        // has already touched; land a light punch first.
+        engine.update({ ...neutral(), buttons: ['x'] }, neutral());
+        for (let i = 0; i < 8; i++) engine.update(neutral(), neutral());
+      }
+      for (const token of tokens) {
+        engine.update({ ...neutral(), down: token.includes('D'), left: token.includes('B'), right: token.includes('F') }, neutral());
+      }
+      const last = tokens[tokens.length - 1];
+      engine.update({ ...neutral(), down: last.includes('D'), left: last.includes('B'), right: last.includes('F'), buttons: [button] }, neutral());
+      const entered = engine.fighters[0].stateNo;
+      for (let i = 0; i < 24; i++) engine.update(neutral(), neutral());
+      return { entered, damage: 1000 - engine.fighters[1].life };
+    };
+    // Two frames per direction, the way a player rolls a quarter circle.
+    const march = (a: string, b: string, c: string) => [a, a, b, b, c, c];
+
+    // Quarter circle forward: light/strong palm.
+    expect(run(march('D', 'DF', 'F'), 'x').entered).toBe(1000);
+    expect(run(march('D', 'DF', 'F'), 'y').entered).toBe(1010);
+    // Quarter circle back: the kicks, which reach further than the palm.
+    expect(run(march('D', 'DF', 'F'), 'b').entered).toBe(1410);
+    expect(run(march('D', 'DB', 'B'), 'x').entered).toBe(1200);
+    expect(run(march('D', 'DB', 'B'), 'y').entered).toBe(1210);
+    // Dragon punch: the upper, NOT the quarter-circle palm it contains.
+    expect(run(march('F', 'D', 'DF'), 'x').entered).toBe(1100);
+    // Supers need a bar and something to cancel out of.
+    expect(run(march('D', 'DF', 'F'), 'x', { power: 0 }).entered).toBe(1000);
+    expect(run(['D', 'DF', 'F', 'D', 'DF', 'F'], 'x', { power: 1000 }).entered).toBe(3000);
+    expect(run(['D', 'DB', 'B', 'D', 'DB', 'B'], 'x', { power: 1000 }).entered).toBe(3050);
+    // A special picked up mid-combo has to reach the dummy and connect.
+    const palm = run(march('D', 'DF', 'F'), 'x');
+    expect(palm.damage).toBeGreaterThan(50);
+  });
+
+  it('does not turn a punch thrown while walking into the counter stance', () => {
+    const kfm = importFile().value;
+    const engine = new FightEngine({
+      stage: stage(),
+      sides: [{ fighter: kfm, ai: false }, { fighter: createNativeFighter({ name: 'E', palette: 'azure' }), ai: false }],
+      rounds: 1,
+      timerSeconds: 90,
+    });
+    for (let i = 0; i < 130; i++) engine.update(neutral(), neutral());
+    for (let i = 0; i < 8; i++) engine.update({ ...neutral(), right: true }, neutral());
+    engine.update({ ...neutral(), right: true, buttons: ['x'] }, neutral());
+    // `blocking` is `$F,x`; a held forward must not satisfy it, so this is the
+    // ordinary stand light punch (200) and not the guard stance (1300).
+    expect(engine.fighters[0].stateNo).toBe(200);
+  });
+
+  it('renders the character\'s own hit, trip, knockdown and get-up artwork', () => {
+    // Kung Fu Man ships no 5000-series states at all - they live in MUGEN's
+    // common1.cns, which the maker substitutes. The substitution has to pick
+    // the character's own hit artwork, not its idle pose, or a hit opponent
+    // snaps back to standing.
+    const kfm = importFile().value;
+    const expectArt = (stateId: number, minimumArea: number) => {
+      const state = kfm.states.find((s) => s.id === stateId);
+      expect(state, `state ${stateId} should exist`).toBeTruthy();
+      const anim = kfm.animations.find((a) => a.id === state!.anim);
+      expect(anim, `state ${stateId} should play animation ${state!.anim}`).toBeTruthy();
+      const frame = anim!.frames[0];
+      const sprite = kfm.sprites[frame.sprite];
+      expect(sprite, `state ${stateId} first frame ${frame.sprite} should be decoded`).toBeTruthy();
+      // A real limb is not a stamp-sized placeholder or a zero-size sprite.
+      expect(sprite!.w * sprite!.h).toBeGreaterThan(minimumArea);
+    };
+    expectArt(5000, 10_000); // standing hit
+    expectArt(5010, 10_000); // air hit
+    expectArt(5100, 10_000); // knockdown
+    expectArt(5120, 10_000); // get up
+    // And the knockdown art is the lying sprite, not the standing one.
+    const knockdown = kfm.animations.find((a) => a.id === kfm.states.find((s) => s.id === 5100)!.anim)!;
+    const lying = kfm.sprites[knockdown.frames[0].sprite];
+    expect(lying.h).toBeLessThan(lying.w * 2.5);
   });
 });

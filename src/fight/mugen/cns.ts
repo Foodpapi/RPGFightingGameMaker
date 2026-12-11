@@ -74,6 +74,20 @@ const CONTROLLER_CASE: Record<string, string> = {
   fallenvshake: 'FallEnvShake',
   playsound: 'PlaySnd',
   modifyhitdef: 'ModifyHitDef',
+  // MUGEN renamed `SelfState` to `ChangeState` with a different backend; it is
+  // a distinct controller (it leaves the "engine common" state space).
+  selfstate: 'SelfState',
+  hitoverride: 'HitOverride',
+  reversaldef: 'ReversalDef',
+  targetfacing: 'TargetFacing',
+  targetpoweradd: 'TargetPowerAdd',
+  targetbind: 'TargetBind',
+  targetvelmul: 'TargetVelMul',
+  hitvelset: 'HitVelSet',
+  colormul: 'ColorMul',
+  envcolor: 'EnvColor',
+  bgpalfx: 'BGPalFX',
+  displaytostring: 'DisplayToClipboard',
 };
 
 function canonicalController(name: string): string {
@@ -194,7 +208,16 @@ export function parseCns(texts: string[]): CnsParseResult {
 export function withFallbackStates(states: FighterState[], animations: { id: number }[]): FighterState[] {
   const result = [...states];
   const byId = new Map(result.map((s) => [s.id, s]));
+  // Animation ids, *not* sprite keys. Mixing the two made every fallback state
+  // fall through to animation 0, so a hit fell back to the idle pose instead of
+  // the character's own hit, air-hit and knockdown artwork.
   const animIds = new Set(animations.map((a) => a.id));
+  for (const anim of animations) {
+    // MUGEN aliases: a common state may ask for 5100 while the character only
+    // authored 5110, or the other way round.
+    if (anim.id === 5100) animIds.add(5110);
+    if (anim.id === 5110) animIds.add(5100);
+  }
   const pickAnim = (...ids: number[]) => ids.find((id) => animIds.has(id)) ?? 0;
   const add = (state: FighterState) => {
     if (!byId.has(state.id)) {
@@ -212,10 +235,12 @@ export function withFallbackStates(states: FighterState[], animations: { id: num
   add({ id: 120, name: 'Engine Guard', type: 'S', moveType: 'I', physics: 'S', anim: pickAnim(120, 130, 0), ctrl: false, controllers: [] });
   add({ id: 130, name: 'Engine Low Guard', type: 'C', moveType: 'I', physics: 'S', anim: pickAnim(130, 120, 0), ctrl: false, controllers: [] });
   add({ id: 140, name: 'Engine Air Guard', type: 'A', moveType: 'I', physics: 'A', anim: pickAnim(140, 120, 0), ctrl: false, controllers: [] });
-  add({ id: 5000, name: 'Engine Hit', type: 'S', moveType: 'H', physics: 'S', anim: pickAnim(5000, 5001, 0), ctrl: false, controllers: [] });
-  add({ id: 5010, name: 'Engine Air Hit', type: 'A', moveType: 'H', physics: 'A', anim: pickAnim(5010, 5000, 0), ctrl: false, controllers: [] });
-  add({ id: 5100, name: 'Engine Knockdown', type: 'L', moveType: 'H', physics: 'N', anim: pickAnim(5100, 5110, 5000, 0), ctrl: false, controllers: [] });
-  add({ id: 5120, name: 'Engine Get Up', type: 'L', moveType: 'I', physics: 'N', anim: pickAnim(5120, 5100, 0), ctrl: false, controllers: [] });
+  add({ id: 5000, name: 'Engine Hit', type: 'S', moveType: 'H', physics: 'S', anim: pickAnim(5000, 5001, 5002, 5010, 0), ctrl: false, controllers: [] });
+  add({ id: 5010, name: 'Engine Air Hit', type: 'A', moveType: 'H', physics: 'A', anim: pickAnim(5010, 5011, 5012, 5000, 0), ctrl: false, controllers: [] });
+  add({ id: 5030, name: 'Engine Trip', type: 'L', moveType: 'H', physics: 'N', anim: pickAnim(5030, 5040, 5100, 5000, 0), ctrl: false, controllers: [] });
+  add({ id: 5100, name: 'Engine Knockdown', type: 'L', moveType: 'H', physics: 'N', anim: pickAnim(5100, 5110, 5040, 5030, 5000, 0), ctrl: false, controllers: [] });
+  add({ id: 5110, name: 'Engine Knockdown Slide', type: 'L', moveType: 'H', physics: 'N', anim: pickAnim(5110, 5100, 5040, 5000, 0), ctrl: false, controllers: [] });
+  add({ id: 5120, name: 'Engine Get Up', type: 'L', moveType: 'I', physics: 'N', anim: pickAnim(5120, 5110, 5100, 5040, 0), ctrl: false, controllers: [] });
   add({ id: 150, name: 'Engine Victory', type: 'S', moveType: 'I', physics: 'S', anim: pickAnim(150, 0), ctrl: false, controllers: [] });
   // Ensure there is a state -1 so command routing has a place to live.
   add({ id: -1, name: 'Engine Commands', type: 'S', moveType: 'I', physics: 'N', anim: pickAnim(0), ctrl: false, controllers: [] });

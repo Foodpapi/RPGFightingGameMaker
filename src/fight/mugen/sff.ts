@@ -407,7 +407,32 @@ export function parseSff(buffer: ArrayBuffer | Uint8Array): SffFile {
     if (palettes.length === 0) return undefined;
     return palettes[Math.min(Math.max(0, index), palettes.length - 1)];
   };
-  const usedPng = new Set<string>();
+  /**
+   * A v2 entry with `length == 0` holds no pixels of its own: it is a *link*
+   * to another entry (its own `group`/`number`/axis/size are kept, the pixels
+   * and palette come from the target). Ikemen follows `link` until it reaches
+   * an entry with data, so chains of links are legal.
+   *
+   * Missing this is what makes hits look broken rather than merely plain:
+   * Kung Fu Man's knockdown sprite `5040,0` links to `5030,20`, and every
+   * "hard hit" sprite links to its medium counterpart, so the whole falling
+   * and heavy-hit animation set draws nothing at all.
+   */
+  const resolveLink = (start: number): number | null => {
+    let index = start;
+    const seen = new Set<number>();
+    while (index >= 0 && index < count && !seen.has(index)) {
+      seen.add(index);
+      const at = firstSpriteHeader + index * 28;
+      if (at + 28 > bytes.length) return null;
+      if (u32(at + 20) > 0) return index;
+      const next = u16(at + 12);
+      if (next === index) return null;
+      index = next;
+    }
+    return null;
+  };
+
   for (let i = 0; i < count; i++) {
     const h = firstSpriteHeader + i * 28;
     if (h + 28 > bytes.length) break;
@@ -417,24 +442,34 @@ export function parseSff(buffer: ArrayBuffer | Uint8Array): SffFile {
     const height = u16(h + 6);
     const axisX = i16(u16(h + 8));
     const axisY = i16(u16(h + 10));
-    const link = u16(h + 12);
     const format = bytes[h + 14] ?? 0;
-    const colorDepth = bytes[h + 15] ?? 8;
-    const dataOffset = u32(h + 16);
     const dataLength = u32(h + 20);
-    const paletteIndex = u16(h + 24);
-    const flags = u16(h + 26);
     const key = spriteKey(group, image);
-    if (width <= 0 || height <= 0) {
-      // Linked sprite (usually a palette swap of an earlier entry)
-      if (link < i) {
-        const prev = sprites.get(spriteKey(u16(firstSpriteHeader + link * 28), u16(firstSpriteHeader + link * 28 + 2)));
-        if (prev && !sprites.has(key)) sprites.set(key, { ...prev, group, image, paletteIndex });
-      }
+    if (sprites.has(key)) {
+      warn(`Duplicate sprite ${key}.`);
       continue;
     }
-    const base = flags & 1 ? tofs : lofs;
-    const offset = base + dataOffset;
+    if (dataLength === 0 || width <= 0 || height <= 0) {
+      const target = resolveLink(i);
+      if (target === null) {
+        warn(`Sprite ${key} links to an entry with no data; it was skipped.`);
+        continue;
+      }
+      const t = firstSpriteHeader + target * 28;
+      const targetKey = spriteKey(u16(t), u16(t + 2));
+      const shared = sprites.get(targetKey);
+      if (!shared) {
+        warn(`Sprite ${key} links to ${targetKey}, which could not be decoded; it was skipped.`);
+        continue;
+      }
+      // Pixels and palette are the target's; the linked entry's own axis and
+      // declared size describe where they sit, so keep those.
+      sprites.set(key, { ...shared, group, image, axisX, axisY });
+      continue;
+    }
+    const base = (u16(h + 26) & 1) ? tofs : lofs;
+    const offset = base + u32(h + 16);
+    const paletteIndex = u16(h + 24);
     if (offset > bytes.length) {
       warn(`Sprite ${key} points outside the file.`);
       continue;
@@ -452,36 +487,25 @@ export function parseSff(buffer: ArrayBuffer | Uint8Array): SffFile {
     } else {
       let pixels: Uint8Array;
       if (format === 0) {
-        if (colorDepth === 8) {
+        const depth = bytes[h + 15] ?? 8;
+        if (depth === 8) {
           pixels = bytes.subarray(offset, Math.min(bytes.length, offset + width * height));
-        } else if (colorDepth === 24) {
-          const raw = bytes.subarray(offset, Math.min(bytes.length, offset + width * height * 3));
-          rgba = new Uint8Array(width * height * 4);
-          for (let k = 0; k < width * height; k++) {
-            rgba[k * 4] = raw[k * 3 + 2] ?? 0;
-            rgba[k * 4 + 1] = raw[k * 3 + 1] ?? 0;
-            rgba[k * 4 + 2] = raw[k * 3] ?? 0;
-            rgba[k * 4 + 3] = 255;
-          }
-          src = pngFromRgba(width, height, rgba);
-          const sprite = { group, image, width, height, axisX, axisY, src, rgba, paletteIndex };
-          if (!sprites.has(key)) sprites.set(key, sprite);
-          continue;
-        } else if (colorDepth === 32) {
-          const raw = bytes.subarray(offset, Math.min(bytes.length, offset + width * height * 4));
-          rgba = new Uint8Array(width * height * 4);
-          for (let k = 0; k < width * height; k++) {
-            rgba[k * 4] = raw[k * 4 + 2] ?? 0;
-            rgba[k * 4 + 1] = raw[k * 4 + 1] ?? 0;
-            rgba[k * 4 + 2] = raw[k * 4] ?? 0;
-            rgba[k * 4 + 3] = raw[k * 4 + 3] ?? 255;
-          }
-          src = pngFromRgba(width, height, rgba);
-          const sprite = { group, image, width, height, axisX, axisY, src, rgba, paletteIndex };
-          if (!sprites.has(key)) sprites.set(key, sprite);
-          continue;
         } else {
-          warn(`Sprite ${key} has unsupported color depth ${colorDepth}.`);
+          const bpp = depth === 24 ? 3 : depth === 32 ? 4 : 0;
+          if (bpp === 0) {
+            warn(`Sprite ${key} has unsupported color depth ${depth}.`);
+            continue;
+          }
+          const raw = bytes.subarray(offset, Math.min(bytes.length, offset + width * height * bpp));
+          rgba = new Uint8Array(width * height * 4);
+          for (let k = 0; k < width * height; k++) {
+            rgba[k * 4] = raw[k * bpp + 2] ?? 0;
+            rgba[k * 4 + 1] = raw[k * bpp + 1] ?? 0;
+            rgba[k * 4 + 2] = raw[k * bpp] ?? 0;
+            rgba[k * 4 + 3] = bpp === 4 ? raw[k * 4 + 3] ?? 255 : 255;
+          }
+          src = pngFromRgba(width, height, rgba);
+          sprites.set(key, { group, image, width, height, axisX, axisY, src, rgba, paletteIndex });
           continue;
         }
       } else if (format === 2 || format === 3 || format === 4) {
@@ -502,12 +526,7 @@ export function parseSff(buffer: ArrayBuffer | Uint8Array): SffFile {
       rgba = indexedToRgba(pixels, entry?.colors, width, height);
       src = pngFromRgba(width, height, rgba);
     }
-    if (!sprites.has(key)) {
-      sprites.set(key, { group, image, width, height, axisX, axisY, src, rgba, paletteIndex });
-      usedPng.add(key);
-    } else {
-      warn(`Duplicate sprite ${key}.`);
-    }
+    sprites.set(key, { group, image, width, height, axisX, axisY, src, rgba, paletteIndex });
   }
   return { version: 2, sprites, warnings };
 }

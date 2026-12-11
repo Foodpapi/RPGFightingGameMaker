@@ -27,14 +27,50 @@ const HOLD_COMMANDS: Record<string, string> = {
   holddown: 'D',
 };
 
-/** One frame of a motion: an optional direction plus buttons pressed together. */
+/**
+ * One step of a motion. MUGEN's three prefixes are *not* decoration:
+ *
+ *  * plain (`D`, `x`) - the key must be freshly pressed this frame.
+ *  * `~` ("release") - the key must NOT be pressed, or must have just been
+ *    released. `~D, DF, F, x` therefore accepts a 236 input without a stray
+ *    down being held beforehand.
+ *  * `$` (or `/`) - the key must be held. `$F, x` in Kung Fu Man's `blocking`
+ *    command means "press x while holding forward", which is a different move
+ *    from pressing forward and x together with nothing held.
+ *
+ * Collapsing all three into "pressed or held" is what made a punch thrown while
+ * walking forward register as KFM's counter stance instead of his fireball.
+ */
+export interface CommandKey {
+  kind: 'key';
+  dir: string | null;
+  buttons: string[];
+  /** `$`/`/` prefix: the key must be held rather than pressed. */
+  hold: boolean;
+  /**
+   * `~` prefix. In MUGEN this is not "must be released": it means the
+   * *transition* into the key is not required, so a `~D` step is satisfied by
+   * a history where `D` was held earlier - which is always true in the middle
+   * of a motion. Treating it as "key must be absent" breaks every
+   * `~D, DF, F, x` command in existence.
+   */
+  optional: boolean;
+}
+
+/** A MUGEN step is a list of keys; `+` means AND (press them together). */
 export interface CommandStep {
   dir: string | null;
   buttons: string[];
+  hold: boolean;
+  optional: boolean;
+  keys: CommandKey[];
 }
 
-function parseStepString(step: string): CommandStep | null {
-  const parts = step.split('+').map((part) => part.trim()).filter(Boolean);
+const DIRECTION_TOKENS = new Set([...DIRECTIONS, 'L', 'R', 'UF', 'UB', 'DF', 'DB', 'UL', 'UR', 'DL', 'DR']);
+
+/** Parse a bare key such as `D`, `DF`, `x` or `x+y` (no prefixes). */
+function parseKeyToken(raw: string): { dir: string | null; buttons: string[] } | null {
+  const parts = raw.split('+').map((part) => part.trim()).filter(Boolean);
   if (parts.length === 0) return null;
   let dir: string | null = null;
   const buttons: string[] = [];
@@ -45,7 +81,7 @@ function parseStepString(step: string): CommandStep | null {
       continue;
     }
     const upper = part.toUpperCase();
-    if (DIRECTIONS.has(upper)) {
+    if (DIRECTION_TOKENS.has(upper)) {
       dir = upper;
       continue;
     }
@@ -59,6 +95,46 @@ function parseStepString(step: string): CommandStep | null {
   return { dir, buttons };
 }
 
+/** Parse one whitespace-delimited token of a command, keeping its prefixes. */
+export function parseCommandKey(raw: string): CommandKey | null {
+  let text = raw.trim();
+  if (!text) return null;
+  let hold = false;
+  let optional = false;
+  // Prefixes may stack and interleave with charge timers (`/<2`, `~$D`).
+  for (;;) {
+    const match = /^([~\/$*<>^])/.exec(text);
+    if (!match) break;
+    if (match[1] === '~' || match[1] === '*') optional = true;
+    if (match[1] === '$' || match[1] === '/') hold = true;
+    text = text.slice(1).replace(/^\d+/, '').replace(/^<\d+/, '').replace(/^>\d+/, '').replace(/^\^\d*/, '');
+  }
+  text = text.replace(/^(PRESS|HOLD|RELEASE)/i, '').trim();
+  if (!text) return null;
+  const key = parseKeyToken(text);
+  if (!key) return null;
+  return { kind: 'key', dir: key.dir, buttons: key.buttons, hold, optional };
+}
+
+function parseStepString(step: string): CommandStep | null {
+  const parts = step.split(' ').map((part) => part.trim()).filter(Boolean);
+  if (parts.length === 0) return null;
+  const keys: CommandKey[] = [];
+  for (const part of parts) {
+    const key = parseCommandKey(part.split('+').map((piece) => piece.trim()).join('+'));
+    if (key) keys.push(key);
+  }
+  if (keys.length === 0) return null;
+  const first = keys[0];
+  return {
+    dir: first.dir,
+    buttons: first.buttons,
+    hold: keys.some((key) => key.hold),
+    optional: keys.some((key) => key.optional),
+    keys,
+  };
+}
+
 export function parseCommandStep(step: string): CommandStep | null {
   return parseStepString(step);
 }
@@ -70,17 +146,13 @@ export function parseCommandStep(step: string): CommandStep | null {
  * `command = x+y` must require both buttons at once - not `x` then `y`.
  */
 function normalizeToken(raw: string): string | null {
-  let token = raw.trim();
-  if (!token) return null;
-  if (token === '+') return null;
-  // Modifiers: ~ (optional), / (held direction), $ (release), < > ^ (state
-  // charge/timing hints). They affect matching leniency, not the tokens.
-  token = token.replace(/[~\/$<>^]/g, '');
-  token = token.replace(/^(PRESS|HOLD|RELEASE)/i, '').trim();
-  if (!token) return null;
-  const step = parseStepString(token);
-  if (!step) return null;
-  return [step.dir, ...step.buttons].filter(Boolean).join('+');
+  const key = parseCommandKey(raw);
+  if (!key) return null;
+  // Keep the prefixes in the stored token: `$F` and `F` mean different
+  // things, and the matcher needs to tell them apart.
+  const prefix = `${key.optional ? '~' : ''}${key.hold ? '$' : ''}`;
+  const body = [key.dir, ...key.buttons].filter(Boolean).join('+');
+  return `${prefix}${body}`;
 }
 
 export interface CommandParseResult {
@@ -148,24 +220,75 @@ export interface InputSnapshot {
  * frame inside the command window - including diagonals, so `DF` feeds both
  * `D` and `F` exactly like MUGEN's input leniency.
  */
+/**
+ * Per-alternative matching state, mirroring MUGEN's `Command` object.
+ *
+ * Each step of the sequence gets a completion flag. A step may only complete
+ * while the step before it is complete, and completing a step clears the one
+ * before it - so steps are consumed in order and cannot be reused. This is
+ * what separates a dragon punch (`F, D, DF, x`) from a quarter circle
+ * (`D, DF, F, x`) when the player performs the looser motion; a greedy scan
+ * that simply looks backwards through the history cannot tell them apart.
+ */
+interface StepState {
+  completed: boolean[];
+  /** Steps already hit on the current input frame (one hit per press). */
+  hit: boolean[];
+  /** Input frame each step last completed on. */
+  doneAt: (InputSnapshot | undefined)[];
+  stepTimers: number[];
+  /** Frames since the first step completed. */
+  curtime: number;
+  /** Frames this command stays assertable after completing (buffer time). */
+  buffer: number;
+  /** The input frame the flags above were last evaluated against. */
+  lastSnapshot?: InputSnapshot;
+  /** Parsed steps, cached so every frame does not re-parse them. */
+  steps: (CommandStep | null)[];
+  /** Command timing: the window for the whole motion and its buffer. */
+  maxTime: number;
+  maxBuffer: number;
+}
+
+/** True when two parsed steps ask for exactly the same keys. */
+function sameSignature(a: CommandStep | null | undefined, b: CommandStep | null | undefined): boolean {
+  if (!a || !b || a.keys.length !== b.keys.length) return false;
+  return a.keys.every((keyA, index) => {
+    const keyB = b.keys[index];
+    if (!keyB || keyA.dir !== keyB.dir) return false;
+    if (keyA.buttons.join('+') !== keyB.buttons.join('+')) return false;
+    return true;
+  });
+}
+
 export class CommandMatcher {
   history: InputSnapshot[] = [];
   private maxHistory = 60;
-  private consumed = new Map<string, number>();
+  private states = new Map<string, StepState>();
+  /** Per-frame cache so every trigger in a tick sees the same answer. */
+  private frameCache = new Map<string, boolean>();
   private frame = 0;
 
   push(snapshot: InputSnapshot) {
     this.history.push(snapshot);
     if (this.history.length > this.maxHistory) this.history.shift();
+    this.currentIndex = this.history.length - 1;
     this.frame++;
-    if (this.consumed.size > 300) {
-      for (const [key, value] of this.consumed) if (this.frame - value > 120) this.consumed.delete(key);
+    this.frameCache.clear();
+    // Every known command consumes this frame, whether or not anything asked
+    // about it. That keeps the machines in lockstep with the input instead of
+    // letting an unqueried command lag behind and compare against stale frames.
+    for (const state of this.states.values()) {
+      if (state.buffer > 0) state.buffer--;
+      this.advance(state, snapshot);
     }
+    if (this.states.size > 400) this.states.clear();
   }
 
   clear() {
     this.history = [];
-    this.consumed.clear();
+    this.states = new Map();
+    this.frameCache.clear();
   }
 
   get currentFrame(): number {
@@ -180,22 +303,116 @@ export class CommandMatcher {
     if (aiCommand && aiCommand.toLowerCase() === name.toLowerCase()) return true;
     const command = commands.find((c) => c.name.toLowerCase() === name.toLowerCase());
     if (!command) return false;
-    const consumedKey = `${name}`;
-    const lastConsumed = this.consumed.get(consumedKey);
-    // A command cannot trigger twice within the same input buffer window.
-    if (lastConsumed !== undefined && this.frame - lastConsumed < 2) return false;
+    const cacheKey = name.toLowerCase();
+    const cached = this.frameCache.get(cacheKey);
+    if (cached !== undefined) return cached;
     const hold = HOLD_COMMANDS[name.toLowerCase()];
+    let active = false;
     if (hold) {
       const dir = this.getCurrent().dir;
-      return dir === hold || dir.includes(hold);
-    }
-    for (const alt of command.alternatives) {
-      if (this.matchAlternative(alt, Math.max(2, command.time), command.bufferTime)) {
-        this.consumed.set(consumedKey, this.frame);
-        return true;
+      active = dir === hold || dir.includes(hold);
+    } else {
+      const snapshot = this.getCurrent();
+      const maxTime = Math.max(2, command.time);
+      const maxBuffer = Math.max(1, command.bufferTime);
+      for (const alt of command.alternatives) {
+        const state = this.step(alt, maxTime, maxBuffer);
+        if (state.buffer > 0) {
+          // Consume it: one input press triggers the move once.
+          state.buffer = 0;
+          active = true;
+        }
       }
     }
-    return false;
+    this.frameCache.set(cacheKey, active);
+    return active;
+  }
+
+  /** The slot machine for one command alternative, created on demand. */
+  private step(tokens: string[], maxTime: number, maxBuffer: number): StepState {
+    const key = tokens.join(' ');
+    let state = this.states.get(key);
+    let justCreated = false;
+    if (!state || state.completed.length !== tokens.length) {
+      justCreated = true;
+      state = {
+        completed: tokens.map(() => false),
+        hit: tokens.map(() => false),
+        doneAt: tokens.map(() => undefined),
+        stepTimers: tokens.map(() => 0),
+        curtime: 0,
+        buffer: state?.buffer ?? 0,
+        steps: tokens.map((token) => parseStepString(token)),
+        maxTime,
+        maxBuffer,
+      };
+      this.states.set(key, state);
+    }
+    state.maxTime = maxTime;
+    state.maxBuffer = maxBuffer;
+    // A command first asked about on this frame has not seen this frame yet:
+    // `push` only advances machines that already exist. Feed it the current
+    // frame immediately, or the press that created it is silently dropped and
+    // the second tap of a double-tap never registers.
+    if (justCreated) this.advance(state, this.getCurrent());
+    return state;
+  }
+
+  private advance(state: StepState, snapshot: InputSnapshot): void {
+    const steps = state.steps;
+    const maxTime = state.maxTime;
+    const maxBuffer = state.maxBuffer;
+    if (state.lastSnapshot !== snapshot) {
+      state.hit = steps.map(() => false);
+      state.lastSnapshot = snapshot;
+    }
+    let anyDone = false;
+    for (let i = 0; i < steps.length; i++) {
+      if (!state.completed[i]) continue;
+      state.stepTimers[i]++;
+      anyDone = true;
+    }
+    // The window starts when the first step completes; it closes after
+    // `time` frames, and an idle command resets so it cannot linger.
+    if (anyDone) state.curtime++;
+    else if (state.curtime > 0) {
+      state.completed = steps.map(() => false);
+      state.stepTimers = steps.map(() => 0);
+      state.curtime = 0;
+    }
+
+    for (let i = 0; i < steps.length; i++) {
+      // A step may not hit twice on one input frame, and the opening step may
+      // not re-arm while it is still counted as complete.
+      if (state.hit[i] || (i === 0 && state.completed[0])) continue;
+      if (i > 0 && !state.completed[i - 1]) continue;
+      // Steps do cascade within one frame (`~D, DF` both land when the diagonal
+      // is pressed), but identical neighbours must not: otherwise a single tap
+      // satisfies `F, F` (a run) outright. MUGEN separates them with the step
+      // timer, which only advances on the frame *after* a step completes.
+      if (i > 0 && state.doneAt[i - 1] === snapshot && sameSignature(steps[i - 1], steps[i])) continue;
+      if (i > 0 && sameSignature(steps[i - 1], steps[i]) && state.stepTimers[i - 1] <= 0) continue;
+      const step = steps[i];
+      if (!step || !this.stepMatches(step, snapshot)) continue;
+      state.hit[i] = true;
+      state.completed[i] = true;
+      state.doneAt[i] = snapshot;
+      state.stepTimers[i] = 0;
+      // Consume the earlier step so it cannot satisfy anything twice.
+      if (i > 0) {
+        state.completed[i - 1] = false;
+        state.stepTimers[i - 1] = 0;
+      }
+      if (i === 0) state.curtime = 0;
+    }
+
+    const complete = steps.length > 0 && state.completed[steps.length - 1];
+    if (complete || state.curtime >= maxTime) {
+      if (complete) state.buffer = Math.max(state.buffer, maxBuffer);
+      state.completed = steps.map(() => false);
+      state.stepTimers = steps.map(() => 0);
+      state.curtime = 0;
+    }
   }
 
   /** Engine-provided standby command names (holdfwd, holdup, ...). */
@@ -205,74 +422,131 @@ export class CommandMatcher {
     return snapshot.dir === hold || snapshot.dir.includes(hold);
   }
 
-  private matchAlternative(tokens: string[], timeWindow: number, bufferTime: number): boolean {
-    if (tokens.length === 0) return false;
-    const window = Math.max(timeWindow, 2) + Math.max(1, bufferTime);
-    let idx = this.history.length - 1;
-    if (idx < 0) return false;
+  /** Position of the frame currently being evaluated. */
+  private currentIndex = 0;
 
-    for (let t = tokens.length - 1; t >= 0; t--) {
-      const step = parseStepString(tokens[t]);
-      if (!step) return false;
-      const previous = t < tokens.length - 1 ? parseStepString(tokens[t + 1]) : null;
-      // A repeated direction (`F, F` in a run command) is a double tap: the
-      // direction must be released between the two presses. Without this
-      // check simply holding forward satisfied `F, F`, so every character ran
-      // instead of walking.
-      const isDoubleTap = !!previous
-        && previous.buttons.length === 0
-        && step.buttons.length === 0
-        && !!step.dir
-        && previous.dir === step.dir;
-      let found = -1;
-      let i = idx;
-      let earliest = Math.max(0, idx - window);
-      if (isDoubleTap) {
-        // Skip the frames still holding the direction, then the released gap.
-        while (i >= earliest && this.stepMatches(step, this.history[i])) i--;
-        const gapEnd = i;
-        while (i >= earliest && !this.stepMatches(step, this.history[i])) i--;
-        if (i >= earliest && this.stepMatches(step, this.history[i]) && gapEnd < idx) found = i;
-      } else {
-        for (; i >= earliest; i--) {
-          if (this.stepMatches(step, this.history[i])) {
-            found = i;
-            break;
-          }
-        }
-      }
-      if (found < 0) return false;
-      idx = found - 1;
-      earliest = Math.max(0, found - window);
-      void earliest;
-    }
-    return true;
+  /**
+   * The frame before `snapshot`, or undefined at the start of the buffer.
+   *
+   * The index is tracked rather than searched: identical consecutive frames
+   * (standing still, walking) are equal by value, so `indexOf` would always
+   * find the first of them and conclude there was no previous frame.
+   */
+  private previousFrame(_snapshot: InputSnapshot): InputSnapshot | undefined {
+    return this.currentIndex > 0 ? this.history[this.currentIndex - 1] : undefined;
+  }
+
+  /**
+   * True when the direction first went down on this frame. Diagonals count as
+   * pressing their cardinals, matching how the rest of the matcher treats `DF`.
+   */
+  private pressedDirection(snapshot: InputSnapshot, dir: string): boolean {
+    const previous = this.previousFrame(snapshot);
+    if (!previous) return true;
+    return snapshot.dir === dir && previous.dir !== dir;
+  }
+
+  /**
+   * True when the direction was already held on the previous frame. With no
+   * previous frame there is no evidence of a fresh press, so the step is
+   * allowed to start - otherwise a motion captured from its first frame could
+   * never begin.
+   */
+  private wasHeld(snapshot: InputSnapshot, dir: string): boolean {
+    const previous = this.previousFrame(snapshot);
+    return previous ? previous.dir === dir : true;
   }
 
   private stepMatches(step: CommandStep, snapshot: InputSnapshot | undefined): boolean {
     if (!snapshot) return false;
-    for (const button of step.buttons) {
-      // A step must be freshly pressed for button steps...
-      if (step.dir) {
-        if (!snapshot.pressed.has(button) && !snapshot.held.has(button)) return false;
-      } else if (!snapshot.pressed.has(button)) {
+    for (const key of step.keys) {
+      if (!this.keyMatches(key, snapshot, step.keys.length > 1)) return false;
+    }
+    return true;
+  }
+
+  /**
+   * One key of one step. The prefix forms map onto MUGEN's `State()` values:
+   *
+   *  * bare (`D`) - state 1: the direction is *freshly* pressed this frame.
+   *    MUGEN's `State()` normalises a fresh press to 2 for the plain path but
+   *    1 for the `$` path, so a hold never satisfies a bare direction.
+   *  * `$` / `/`  - `State()` returns the raw hold timer, i.e. pressed this
+   *    frame *or held*. That is why KFM's `blocking` is `$F, x`: the counter
+   *    stance is meant to come up on a punch pressed while walking forward.
+   *  * `~`        - `State()` returns `-Fb` when the key is released, or the
+   *    conflict timer when another direction was pressed. Either way it means
+   *    "this key did not just go down". Written as `wasHeld` here: the key was
+   *    already down on the previous frame (or is absent entirely).
+   */
+  /**
+   * Whether a plain direction step is satisfied on this frame.
+   *
+   * Two ways, and both matter for telling a fireball from a dragon punch:
+   *
+   *  1. the direction is freshly pressed, or
+   *  2. the direction was already held but the stick has just resolved into it
+   *     alone - `DF` becoming `F` as the player rolls through the quarter
+   *     circle.
+   *
+   * What must *not* pass is a diagonal satisfying its own cardinal: `DF` would
+   * otherwise complete the `F` step of `D, DF, F, x`, so a `F, D, DF, x`
+   * uppercut would fire the fireball instead - which is exactly what happened
+   * before this rule existed.
+   */
+  private cardinalAccepted(snapshot: InputSnapshot, dir: string): boolean {
+    return snapshot.dir === dir && snapshot.dir !== (this.previousFrame(snapshot)?.dir ?? 'N');
+  }
+
+  private keyMatches(key: CommandKey, snapshot: InputSnapshot, grouped: boolean): boolean {
+    if (key.dir) {
+      if (key.optional) {
+        // `~D`: the direction is not going down now - it was already held.
+        if (!this.wasHeld(snapshot, key.dir)) return false;
+      } else if (key.hold) {
+        // `$F`: a fresh press that tolerates a diagonal (`DF` also presses `F`).
+        // It is still a press - holding forward and punching later is a walk,
+        // not Kung Fu Man's counter stance.
+        if (!directionMatches(snapshot.dir, key.dir)) return false;
+        if (directionMatches(this.previousFrame(snapshot)?.dir ?? 'N', key.dir)) return false;
+      } else if (snapshot.dir !== key.dir) {
+        return false;
+      } else if (!this.cardinalAccepted(snapshot, key.dir)) {
         return false;
       }
     }
-    if (!step.dir) return true;
-    return directionMatches(snapshot.dir, step.dir);
+    for (const button of key.buttons) {
+      if (key.optional) {
+        const previous = this.previousFrame(snapshot);
+        const wasHeld = !!previous && (previous.held.has(button) || previous.pressed.has(button));
+        if (!wasHeld) return false;
+        continue;
+      }
+      const held = snapshot.pressed.has(button) || snapshot.held.has(button);
+      if (key.hold ? !held : !snapshot.pressed.has(button)) return false;
+      if (grouped && key.dir && !directionMatches(snapshot.dir, key.dir)) return false;
+    }
+    return true;
   }
 }
 
 /** True when a raw input direction satisfies a MUGEN direction token. */
 export function directionMatches(input: string, token: string): boolean {
-  if (token === input) return true;
   if (token === 'N') return input === 'N';
-  // A diagonal input satisfies its two cardinal components (e.g. DF feeds D and F).
-  if (token.length === 1) return input.includes(token);
-  // Require the exact diagonal for diagonal tokens.
-  return false;
+  // The token has to be part of the input at all: `N` never contains `B`.
+  if (!input.includes(token)) return false;
+  if (token.length > 1) return input === token;
+  if (input.length === 1) return true;
+  // A diagonal feeds its two cardinals, but only when the perpendicular
+  // direction is *not* held. MUGEN expresses this inside `State()` as
+  // `Min(intended, -conflict)`; without it a rolling quarter circle
+  // (`D, DF, F`) keeps satisfying the `D` step of a dragon punch
+  // (`F, D, DF, x`) and the wrong move comes out.
+  const opposites: Record<string, string> = { U: 'D', D: 'U', F: 'B', B: 'F' };
+  const perpendicular = opposites[token];
+  return !perpendicular || !input.includes(perpendicular);
 }
+
 
 /** Convert a raw 8-way input into MUGEN-relative direction names. */
 export function relativeDirection(up: boolean, down: boolean, left: boolean, right: boolean, facing: 1 | -1): string {

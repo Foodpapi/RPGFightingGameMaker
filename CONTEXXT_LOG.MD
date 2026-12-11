@@ -161,16 +161,56 @@ success. **Do not regress them**; `tests/mugenSemantics.test.ts` guards most.
 | AIR boxes | `Clsn2Default`/`Clsn1: n` headers are followed by either bare `x1,y1,x2,y2` lines or indexed `Clsn2[0] = …` lines; both must be read. Per-frame groups apply to the **next** frame. |
 | Looping | An AIR action loops only if it declares `LoopStart`; `loopStart = -1` means play once and hold. |
 | `-1,0` sprite | Draw nothing, not "missing asset". |
-| Common states | `common1.cns` ships with MUGEN, not with the character. States 100/105 (run) are engine-driven; anything unauthored must recover instead of freezing. |
+| Common states | `common1.cns` ships with MUGEN, not with the character. States 100/105 (run) are engine-driven; anything unauthored must recover instead of freezing. When substituting the 5000-series, pick the animation by **animation id** - testing sprite keys there made every fallback state play animation 0, so a hit opponent stood back up in their idle pose instead of rendering their own hit and knockdown art. `5100`/`5110` are aliased both ways because characters author one or the other. |
 | Knockdown | 5100/5110 are invulnerable and have no pushbox. |
+| SFF links | A sprite header with `dataLength == 0` is a **link**: follow `indexOfPrevious` until a non-empty entry, then read the pixels from *that* entry - group, number and axis stay the requesting entry's. 41 of KFM's 241 sprites are links; treating them as empty leaves the whole falling-down animation invisible. |
 | SFF RLE5/RLE8/LZ5 | Port Ikemen's `image.go` **literally**, including its `i < len-1` guards and its odd `rl`/`dl` loop. A merely plausible decoder throws no error and yields streaked, half-black sprites. RLE5 run lengths are *repeats after the first pixel* (`rl+1` pixels); an explicit colour does **not** reset `rl`. LZ5 has **no** "`d & 0xc0 == 0` means n=0" case — inventing one drops every 1..64-byte back-reference to a single black pixel. |
 | SFF palettes | Resolve by the sprite header's `palidx`, **not** by table position, and clamp to the last palette (`kfm720.sff` has 8 palettes of 32 and 256 colours, and sprites index 6/7). Keep the file's own RGBA; only 2.0.0.0 (`Version[2] == 0`) has padding instead of alpha. |
 | PlaySnd | `value = group, index`; `F5,2` / `S0,0` carry a bank prefix, not a number. Both banks resolve to the character's own sound file here (the maker ships no global bank). Volume is 0..100 with 100 = unity gain. |
 | HitDef sounds | `hitsound` / `guardsound` are (group,index) pairs read from the **attacker's** bank, not the defender's. |
+| Command matching | One stateful slot machine per command alternative: `completed[]`, `stepTimers[]`, and a window of `time` frames. Step `i` only fires while `completed[i-1]`, and completing it clears `completed[i-1]` so a step cannot be reused. A greedy backwards scan cannot tell a dragon punch (`F, D, DF, x`) from a quarter circle (`D, DF, F, x`); the slot machine can. |
+| Direction steps | A bare direction step needs the stick to match it **exactly** on that frame. A diagonal does not satisfy its own cardinals mid-motion (MUGEN's `Min(intended, -conflict)` inside `State()`); without the conflict term a rolling quarter circle keeps completing the `D` of a DP and the fireball comes out instead. |
+| `$` and `~` | `$F` is MUGEN's `State() == 2`: pressed this frame, diagonals allowed. It is **not** "held" - treating it as held made every punch thrown while walking trigger KFM's `blocking` counter stance. `~D` is "not going down now", i.e. already held last frame (or absent). |
+| Identical steps | `F, F` must not both complete on one frame: `stepTimers[i-1]` has to have advanced first. |
+| Var controllers | The target is the parameter **key** (`var(1) = 0`), and the value is that same pair's right-hand side. Reading only `v`/`var`/`value` routes every write to index 0 and writes zero - which left KFM's `var(1)` combo gate (the gate on *every* special move) permanently 0. |
+| Stateful buffers | A command machine must be fed every frame in order (`push` advances all of them). Creating one lazily and replaying history drops the frame it was created on, so the second tap of a double tap never registers. Compare frames by position, never by `indexOf` - identical consecutive frames are equal by value. |
 
 ---
 
 ## 5. What the last session did (most recent work, in order)
+
+The CMD/specials session (Kung Fu Man now actually performs every move in the
+command list) found **five** genuine bugs stacked on top of each other. Each was
+invisible on its own, which is why "the matcher looks right" kept being wrong:
+
+1. **`SetState`-style writes went to `var(0)`.** `cns.ts` keeps the controller's
+   target as the raw key (`{key: 'var(1)', value: '0'}`); the runtime looked for
+   `v`/`var`/`value` and wrote index 0, value 0. Every `VarSet`/`VarAdd`/
+   `VarRangeSet`/`VarRandom`/`FVarSet`/`FVarAdd` was a no-op. KFM gates *all* of
+   his specials on `trigger1 = var(1)`, so none of them could ever fire.
+2. **Missing controllers.** `SelfState`, `HitOverride`, `ReversalDef`, the
+   `Target*` family, `HitVelSet`, `AfterImageTime`, `ColorMul`, `EnvColor`,
+   `BGPalFX`, `DisplayToClipboard` had no case at all (silently ignored).
+   `superpause`/`pause` now queue a real global pause through `world.queuePause`.
+3. **`$` was read as "held".** `$F,x` (`blocking`) then fired from a walk, so
+   punching while walking gave the counter stance (state 1300) instead of a
+   punch. `$` is a *fresh press* (diagonals allowed).
+4. **The matcher was a greedy backwards scan.** It could not distinguish a
+   dragon punch from the quarter circle it contains. Replaced with MUGEN's
+   per-alternative slot machine (`completed[]`, `stepTimers[]`, `time` window).
+5. **Frame comparison used `indexOf`.** Identical consecutive frames (standing
+   still, walking forward) are equal by value, so "the previous frame" was
+   always the first of the run and every direction looked freshly pressed.
+   The matcher now tracks the index, and `push` advances every machine so a
+   lazily-created one cannot miss the frame that created it.
+
+Result, measured in `FightEngine` (`tests/kfm.test.ts`):
+`QCF+x → 1000`, `QCF+y → 1010`, `QCF+b → 1410`, `QCB+x → 1200`,
+`QCB+y → 1210`, `F,D,DF+x → 1100` (upper, *not* the palm), `D,DF,F,D,DF,F+x`
+with power → `3000` (Triple KFPalm), `D,DB,B,D,DB,B+x` with power → `3050`
+(Smash KF Upper), walk-then-punch → `200` (normal punch), double-tap forward →
+`100` (run). Palm/super hits connect for 72-90 damage on the dummy.
+
 
 Commit `3482cf7` — *Make the Kung Fu Man sample import and fight correctly*:
 
@@ -325,7 +365,7 @@ Notes and traps:
 $ node node_modules/typescript/bin/tsc --noEmit      # clean, no output
 $ node node_modules/vitest/vitest.mjs run
   Test Files  9 passed (9)
-       Tests  52 passed (52)
+       Tests  56 passed (56)
 $ node node_modules/vite/bin/vite.js build           # built in ~200ms
   dist/assets/kfm720-*.sff   937.02 kB              # sample fingerprinted
   dist/assets/kfm-*.snd       76.63 kB              # sound bank fingerprinted
