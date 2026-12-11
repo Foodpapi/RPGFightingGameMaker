@@ -6,7 +6,9 @@
   "main": "electron/main.cjs",
   "scripts": {
     "dev": "vite",
-    "build": "vite build",
+    "build": "node scripts/check-standalone.mjs && vite build",
+    "build:standalone": "node scripts/build-standalone.mjs",
+    "build:all": "npm run build:standalone && npm run build",
     "preview": "vite preview",
     "start": "npm run build && electron .",
     "electron": "electron .",

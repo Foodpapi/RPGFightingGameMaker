@@ -310,6 +310,31 @@ export class EditorApp {
         })();
       },
     });
+    /* A playable build, not just a backup. `.rfgm` is an editor file: the person
+       you send it to needs this editor to open it. The standalone export is one
+       HTML file with the player and the project inlined, so it opens in a
+       browser and plays. */
+    const playable = button('Export Playable Game (.html)', {
+      icon: 'play',
+      onClick: () => {
+        void (async () => {
+          closeAll();
+          await this.saveNow();
+          try {
+            const { downloadStandalone } = await import('../game/standalone');
+            const { STANDALONE_SCRIPT, STANDALONE_STYLES } = await import('../game/standaloneAssets');
+            const file = downloadStandalone(this.project, {
+              script: STANDALONE_SCRIPT,
+              styles: STANDALONE_STYLES,
+            });
+            const megabytes = (STANDALONE_SCRIPT.length + STANDALONE_STYLES.length) / 1_048_576;
+            toast(`Exported ${file} (player ${megabytes.toFixed(1)} MB). Open it in any browser.`, 'success');
+          } catch (error) {
+            toast(error instanceof Error ? error.message : 'Could not build the playable export.', 'error');
+          }
+        })();
+      },
+    });
     const duplicate = button('Duplicate Project', {
       icon: 'plus',
       onClick: () => {
@@ -341,7 +366,7 @@ export class EditorApp {
       title: this.project.name,
       subtitle: 'Project actions',
       body: h('div', { class: 'form-stack' },
-        h('div', { class: 'inline-row', style: { gap: '8px', flexWrap: 'wrap' } }, save, exportBtn, duplicate),
+        h('div', { class: 'inline-row', style: { gap: '8px', flexWrap: 'wrap' } }, save, exportBtn, playable, duplicate),
         h('div', { style: { borderTop: '1px solid var(--border-soft)', paddingTop: '12px' } },
           h('div', { style: { fontSize: '12px', color: 'var(--muted-2)', marginBottom: '8px', lineHeight: '1.5' } },
             `${this.project.maps.length} maps · ${this.project.actors.length} actors · ${this.project.fighters.length} fighters · ${this.project.stages.length} stages`,

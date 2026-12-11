@@ -35,7 +35,7 @@ app via Electron (`electron/main.cjs`, `electron/preload.cjs`). Tests use Vitest
 
 ## 2. Current status (one screen)
 
-* **134/134 tests pass** across 17 files, `tsc --noEmit` is clean, `vite build`
+* **143/143 tests pass** across 18 files, `tsc --noEmit` is clean, `vite build`
   succeeds and fingerprints the bundled MUGEN sample (`.sff` and `.snd`).
 * The real MUGEN character **Kung Fu Man (720p)** now imports and genuinely
   fights: he walks, runs (double-tap), jumps with a correct arc, punches,
@@ -66,7 +66,10 @@ app via Electron (`electron/main.cjs`, `electron/preload.cjs`). Tests use Vitest
   (guard start -> stance -> guard hit -> knockback -> stance), and the loser of
   a round stays on the floor. The engine used to use the wrong state numbers
   for all of it.
-* Remaining fidelity gaps are standalone export and the editor niceties (see §7).
+* **A game can be handed to someone else.** *Export Playable Game* writes a
+  single HTML file - player, styles and project inlined - that opens in a
+  browser and plays, with no editor, server or install.
+* Remaining fidelity gaps are the editor niceties (see §7).
 
 Branch state:
 
@@ -101,6 +104,7 @@ src/game/             playtest runtime: game.ts (host), state/session, mapScene,
                       pauseMenu/shop, save.ts, audio
 tests/                see §6
 electron/             desktop shell
+scripts/              build-standalone.mjs (generates the exportable player bundle)
 README.md             user-facing docs (run, tour, controls, limitations)
 CONTEXXT_LOG.MD       this file
 ```
@@ -290,6 +294,7 @@ the sandbox; `node_modules/.bin/vitest` also works). Typecheck with
 | `tests/kfmBattle.test.ts` | import → register as enemy → real RPG battle duel in the playtest runtime, zero console errors |
 | `tests/game.test.ts` | maps, events, inn, shop, dungeon battle, saves, menu |
 | `tests/editor.test.ts` | mounts every editor tab against the demo project |
+| `tests/standalone.test.ts` | one-file game export: no external refs, payload round trip, script-tag escaping, and the real bundle booted in jsdom |
 | `tests/commonStates.test.ts` | the common1.cns table: state numbers, guard chain 120/130/150/151, jump arc 40/50/52 landing on anim 47, loser stays down |
 | `tests/aiMotion.test.ts` | charge parsing (`~30$D`), motion planning, late-created command machines, and a seeded AI-vs-AI match that performs real motions |
 | `tests/dom.ts` | jsdom harness (canvas/audio stubs). DOM tests must install it themselves. `stubFetch` serves data URLs, `stubSamplePlayback` records started buffers |
@@ -379,8 +384,18 @@ Notes and traps:
    its own logic keeps its own controllers (that path is unchanged and now
    explicit via `FighterState.common`), but the engine does not parse
    `common1.cns` at runtime - it transcribes it.
-7. **Standalone export.** Projects export/import as JSON, but there is no
-   packaged playable build (README "Not yet built").
+7. ~~Standalone export.~~ **Done.** The project menu's *Export Playable Game
+   (.html)* writes one self-contained document: the player bundle, the styles
+   and the whole project inlined, no external references at all. `standalone.ts`
+   builds the page and `standaloneEntry.ts` is a second, editor-free entrypoint
+   (a separate Vite build, `npm run build:standalone`, committed as
+   `src/game/standaloneAssets.ts` as a single IIFE - a module script or a
+   dynamic import would break when the page is opened from `file://`). The
+   payload travels as an HTML-escaped attribute rather than a JSON string inside
+   a `<script>`, so a project name containing `</script>` cannot end the
+   document early. A demo export is ~1.9 MB. `tests/standalone.test.ts` builds a
+   page and **executes the real bundle in jsdom** to prove it reaches the title
+   screen, so a broken entrypoint cannot ship as a well-formed black screen.
 8. **Editor niceties.** Region painting, map copy/paste, ACT palette authoring.
 9. **Performance.** Importing a full 720p character takes ~2.2s and produces a
    ~1.75 MB fighter JSON (mostly sprite data URLs). A sprite atlas or blob store
@@ -414,8 +429,8 @@ Notes and traps:
 ```
 $ node node_modules/typescript/bin/tsc --noEmit      # clean, no output
 $ node node_modules/vitest/vitest.mjs run
-  Test Files  11 passed (11)
-       Tests  115 passed (115)
+  Test Files  18 passed (18)
+       Tests  143 passed (143)
 $ node node_modules/vite/bin/vite.js build           # built in ~216ms
 ```
 
@@ -429,7 +444,17 @@ POWER start=0 peak=26        # landing KFM's jab fills the bar
 ART   frames=80 framesWithoutArtwork=0   # defender art resolves every frame
 ```
 
-3-round AI-vs-AI soak (KFM vs KFM, 20k frames): `roundState` reached 3 with no
-NaN in x/y/life, 25 distinct states observed - walk, run, jump, land, normals
-200/210/230/240, specials 1050/1051/1070/1071/1200/1300/1400/1410, and the hit
-chain 5000/5001/5100/5120.
+3-round AI-vs-AI soak (KFM vs KFM, 20k frames): `roundState` reached 4 (match
+over) with no NaN in x/y/life/power, 9 round transitions. 41 distinct states
+observed, including the common1.cns chains that used to be unreachable:
+jump `40/50/52`, guard `130/131/140/150/151`, victory `180/181`, and the whole
+get-hit sequence `5000/5001/5010/5011/5020/5030/5100/5120`.
+
+Standalone export (demo project, all 4 maps):
+
+```
+bytes=2036759 (1.94 MB)  script tags=2  external refs=0  payload parses=yes
+```
+
+...and the exported page boots: jsdom runs the inlined bundle, the boot overlay
+is removed, `.game-title-screen` mounts with a menu, and a canvas exists.

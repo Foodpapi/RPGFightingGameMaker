@@ -128,16 +128,23 @@ Implemented and covered by tests:
 * the complete playtest loop: title, maps, events, battles, shops, menu, saves,
   game over, and returning to the editor
 
+Playable export:
+
+* **Export a game as one HTML file.** Editor → Project menu → *Export Playable
+  Game (.html)* writes a single self-contained document: the player bundle, the
+  styles and the whole project are inlined, so it opens in any browser from a
+  local folder, a USB stick or a web server, with nothing else alongside it.
+  There is no server, no build step and no installation for the person playing.
+  (`.rfgm` is the editor's own format - a backup, not a build.)
+* The player bundle is generated from `src/game/standaloneEntry.ts` by
+  `npm run build:standalone`. Re-run it after changing the game runtime or the
+  styles; `tests/standalone.test.ts` boots the real bundle to prove the export
+  still runs.
+
 Not yet built:
 
-* `.rfgm` project **export as a standalone playable build** – projects export as
-  JSON today (import/export works), but there is no standalone runtime package
-  yet.
 * ACT palette-swap authoring UI — characters import with the palette their
   sprites already carry, and authoring alternates is not offered yet.
-* `common1.cns` is not shipped with characters, so the engine supplies its own
-  versions of those states (running, guarding, hit reactions, knockdown and
-  wake-up) instead of reading MUGEN's file.
 * Assist states that bind the opponent (`TargetBind`) are parsed but not
   simulated, so authored throws and command grabs play as close-range strikes.
 * Map editor niceties such as a region-painting tool and copy/paste between maps.
