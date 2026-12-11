@@ -7,27 +7,80 @@ export interface ParsedCommand extends FighterCommand {
   alternatives: string[][];
 }
 
-const DIRS = new Set(['U', 'D', 'B', 'F', 'UF', 'UB', 'DF', 'DB']);
-const BUTTONS = new Set(['x', 'y', 'z', 'a', 'b', 'c']);
+/**
+ * MUGEN command vocabulary.
+ *
+ * Directions are upper-case (U, D, B, F and the four diagonals) and buttons
+ * are lower-case (x, y, z, a, b, c) plus `s` for Start. This case distinction
+ * matters: `b` is the heavy-kick button while `B` means "back". Characters
+ * such as Kung Fu Man bind both, so collapsing the two silently disables a
+ * quarter of their moveset.
+ */
+const DIRECTIONS = new Set(['U', 'D', 'B', 'F', 'UF', 'UB', 'DF', 'DB', 'N']);
+const BUTTONS = new Set(['x', 'y', 'z', 'a', 'b', 'c', 's']);
 
-function normalizeToken(raw: string): string[] {
+/** Commands the engine evaluates against the live direction instead of history. */
+const HOLD_COMMANDS: Record<string, string> = {
+  holdfwd: 'F',
+  holdback: 'B',
+  holdup: 'U',
+  holddown: 'D',
+};
+
+/** One frame of a motion: an optional direction plus buttons pressed together. */
+export interface CommandStep {
+  dir: string | null;
+  buttons: string[];
+}
+
+function parseStepString(step: string): CommandStep | null {
+  const parts = step.split('+').map((part) => part.trim()).filter(Boolean);
+  if (parts.length === 0) return null;
+  let dir: string | null = null;
+  const buttons: string[] = [];
+  for (const part of parts) {
+    // Lower-case `b` is the kick button; upper-case `B` is "back".
+    if (part === part.toLowerCase() && BUTTONS.has(part)) {
+      if (!buttons.includes(part)) buttons.push(part);
+      continue;
+    }
+    const upper = part.toUpperCase();
+    if (DIRECTIONS.has(upper)) {
+      dir = upper;
+      continue;
+    }
+    if (BUTTONS.has(part.toLowerCase())) {
+      if (!buttons.includes(part.toLowerCase())) buttons.push(part.toLowerCase());
+      continue;
+    }
+    return null;
+  }
+  if (!dir && buttons.length === 0) return null;
+  return { dir, buttons };
+}
+
+export function parseCommandStep(step: string): CommandStep | null {
+  return parseStepString(step);
+}
+
+/**
+ * Parse a single raw MUGEN command element such as `~D`, `/$F` or `x+y` into
+ * one normalised step string (`D`, `F`, `x+y`). Unlike the previous
+ * implementation this keeps simultaneous presses together, because
+ * `command = x+y` must require both buttons at once - not `x` then `y`.
+ */
+function normalizeToken(raw: string): string | null {
   let token = raw.trim();
-  if (!token) return [];
-  // Strip MUGEN modifiers while recording semantics separately.
-  token = token.replace(/[~\/$<>+^]/g, '');
-  // "start/end" qualifiers and conjunction operators
-  token = token.replace(/^(PRESS|HOLD|RELEASE)/i, '');
-  if (DIRS.has(token.toUpperCase())) return [token.toUpperCase()];
-  const lower = token.toLowerCase();
-  if (BUTTONS.has(lower)) return [lower];
-  if (/^[xXyYzZaAbBcC](\+[xXyYzZaAbBcC])+$/.test(token)) {
-    return token.split('+').map((t) => t.toLowerCase());
-  }
-  // Simultanous direction+button e.g. "DF+x" - split into two tokens.
-  if (token.includes('+')) {
-    return token.split('+').flatMap((part) => normalizeToken(part));
-  }
-  return [];
+  if (!token) return null;
+  if (token === '+') return null;
+  // Modifiers: ~ (optional), / (held direction), $ (release), < > ^ (state
+  // charge/timing hints). They affect matching leniency, not the tokens.
+  token = token.replace(/[~\/$<>^]/g, '');
+  token = token.replace(/^(PRESS|HOLD|RELEASE)/i, '').trim();
+  if (!token) return null;
+  const step = parseStepString(token);
+  if (!step) return null;
+  return [step.dir, ...step.buttons].filter(Boolean).join('+');
 }
 
 export interface CommandParseResult {
@@ -52,12 +105,14 @@ export function parseCmd(text: string): CommandParseResult {
       if (entry.key !== 'command') continue;
       const tokens = entry.value
         .split(/[,\s]+/)
-        .map((t) => normalizeToken(t))
-        .filter((t) => t.length > 0)
-        .flat();
+        .map((token) => normalizeToken(token))
+        .filter((token): token is string => token !== null);
       if (tokens.length > 0) alternatives.push(tokens);
     }
     if (alternatives.length === 0) {
+      // Single-button commands for buttons the keyboard cannot offer (Start is
+      // mapped in game, but pad-only buttons such as `s` used to fall here)
+      // are reported only once, and hold-only commands are engine handled.
       warnings.push(`Command "${name}" has no valid motion.`);
       continue;
     }
@@ -86,6 +141,12 @@ export interface InputSnapshot {
 /**
  * Matches motion commands against a rolling input history.
  * Directions are stored relative to the fighter's facing.
+ *
+ * Each alternative is a list of steps (space separated in MUGEN syntax).
+ * A step such as `x+y` requires both buttons pressed on the same frame, and a
+ * direction-only step (`F`) is satisfied by the direction being held on any
+ * frame inside the command window - including diagonals, so `DF` feeds both
+ * `D` and `F` exactly like MUGEN's input leniency.
  */
 export class CommandMatcher {
   history: InputSnapshot[] = [];
@@ -121,7 +182,13 @@ export class CommandMatcher {
     if (!command) return false;
     const consumedKey = `${name}`;
     const lastConsumed = this.consumed.get(consumedKey);
+    // A command cannot trigger twice within the same input buffer window.
     if (lastConsumed !== undefined && this.frame - lastConsumed < 2) return false;
+    const hold = HOLD_COMMANDS[name.toLowerCase()];
+    if (hold) {
+      const dir = this.getCurrent().dir;
+      return dir === hold || dir.includes(hold);
+    }
     for (const alt of command.alternatives) {
       if (this.matchAlternative(alt, Math.max(2, command.time), command.bufferTime)) {
         this.consumed.set(consumedKey, this.frame);
@@ -133,56 +200,78 @@ export class CommandMatcher {
 
   /** Engine-provided standby command names (holdfwd, holdup, ...). */
   static isHoldCommand(name: string, snapshot: InputSnapshot): boolean {
-    const lower = name.toLowerCase();
-    const dir = snapshot.dir;
-    switch (lower) {
-      case 'holdfwd': return dir.includes('F');
-      case 'holdback': return dir.includes('B');
-      case 'holdup': return dir.includes('U');
-      case 'holddown': return dir.includes('D');
-      case 'holdfwdback': return dir.includes('F') || dir.includes('B');
-      case 'holding': return dir !== 'N';
-      default: return false;
-    }
+    const hold = HOLD_COMMANDS[name.toLowerCase()];
+    if (!hold) return name.toLowerCase() === 'holding' ? snapshot.dir !== 'N' : false;
+    return snapshot.dir === hold || snapshot.dir.includes(hold);
   }
 
   private matchAlternative(tokens: string[], timeWindow: number, bufferTime: number): boolean {
     if (tokens.length === 0) return false;
+    const window = Math.max(timeWindow, 2) + Math.max(1, bufferTime);
     let idx = this.history.length - 1;
     if (idx < 0) return false;
-    const earliest = Math.max(0, idx - Math.max(timeWindow, 2) - Math.max(1, bufferTime));
-    let foundButton = false;
+
     for (let t = tokens.length - 1; t >= 0; t--) {
-      const token = tokens[t];
-      if (BUTTONS.has(token)) {
-        let found = -1;
-        for (let i = idx; i >= earliest; i--) {
-          if (this.history[i]?.pressed.has(token)) { found = i; break; }
-        }
-        if (found < 0) return false;
-        foundButton = true;
-        idx = found - 1;
+      const step = parseStepString(tokens[t]);
+      if (!step) return false;
+      const previous = t < tokens.length - 1 ? parseStepString(tokens[t + 1]) : null;
+      // A repeated direction (`F, F` in a run command) is a double tap: the
+      // direction must be released between the two presses. Without this
+      // check simply holding forward satisfied `F, F`, so every character ran
+      // instead of walking.
+      const isDoubleTap = !!previous
+        && previous.buttons.length === 0
+        && step.buttons.length === 0
+        && !!step.dir
+        && previous.dir === step.dir;
+      let found = -1;
+      let i = idx;
+      let earliest = Math.max(0, idx - window);
+      if (isDoubleTap) {
+        // Skip the frames still holding the direction, then the released gap.
+        while (i >= earliest && this.stepMatches(step, this.history[i])) i--;
+        const gapEnd = i;
+        while (i >= earliest && !this.stepMatches(step, this.history[i])) i--;
+        if (i >= earliest && this.stepMatches(step, this.history[i]) && gapEnd < idx) found = i;
       } else {
-        let found = -1;
-        for (let i = idx; i >= earliest; i--) {
-          if (this.directionMatches(this.history[i]?.dir ?? 'N', token)) { found = i; break; }
+        for (; i >= earliest; i--) {
+          if (this.stepMatches(step, this.history[i])) {
+            found = i;
+            break;
+          }
         }
-        if (found < 0) return false;
-        idx = found - 1;
       }
+      if (found < 0) return false;
+      idx = found - 1;
+      earliest = Math.max(0, found - window);
+      void earliest;
     }
-    void foundButton;
     return true;
   }
 
-  private directionMatches(input: string, token: string): boolean {
-    if (token === input) return true;
-    // A diagonal input satisfies the cardinal components (D or F).
-    if (token.length === 1) return input.includes(token);
-    // Allow F to satisfy DF? MUGEN requires the diagonal, be strict for
-    // diagonals but allow neutral-plus direction combos.
-    return input === token;
+  private stepMatches(step: CommandStep, snapshot: InputSnapshot | undefined): boolean {
+    if (!snapshot) return false;
+    for (const button of step.buttons) {
+      // A step must be freshly pressed for button steps...
+      if (step.dir) {
+        if (!snapshot.pressed.has(button) && !snapshot.held.has(button)) return false;
+      } else if (!snapshot.pressed.has(button)) {
+        return false;
+      }
+    }
+    if (!step.dir) return true;
+    return directionMatches(snapshot.dir, step.dir);
   }
+}
+
+/** True when a raw input direction satisfies a MUGEN direction token. */
+export function directionMatches(input: string, token: string): boolean {
+  if (token === input) return true;
+  if (token === 'N') return input === 'N';
+  // A diagonal input satisfies its two cardinal components (e.g. DF feeds D and F).
+  if (token.length === 1) return input.includes(token);
+  // Require the exact diagonal for diagonal tokens.
+  return false;
 }
 
 /** Convert a raw 8-way input into MUGEN-relative direction names. */

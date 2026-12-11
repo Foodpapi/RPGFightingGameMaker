@@ -6,8 +6,9 @@ a turn-based battle handler. Characters and stages can be built natively in the
 Fighter/Stage creator, or imported straight from MUGEN folders.
 
 Everything runs as a TypeScript app (Vite + Canvas 2D + Web Audio) and ships as
-an Electron desktop app. There are no external art or audio assets: sprites,
-tilesets, portraits, stages and music are generated procedurally at runtime.
+an Electron desktop app. Built-in art and audio are generated procedurally at
+runtime; the only shipped assets are the MUGEN character samples described
+below.
 
 ## Run it
 
@@ -43,7 +44,8 @@ On first launch the welcome screen offers three starting points:
   gauntlet behaviour, game-over rule).
 * **Assets** – import images/audio, inspect generated sprite sheets and tilesets.
 * **Fight Lab** – fighter and stage creator, versus test runner, and MUGEN
-  import (DEF, SFF v1/v2, AIR, CNS, CMD, ACT).
+  import (DEF, SFF v1/v2, AIR, CNS, CMD, ACT). *Import MUGEN → Bundled samples*
+  loads Kung Fu Man with one click.
 * **System** – title screen, music, encounter rate, menu/save toggles, framerate
   overlay, terminology and game-over behaviour.
 
@@ -72,6 +74,15 @@ On first launch the welcome screen offers three starting points:
 * Imported MUGEN characters keep their own animations, states, commands and
   palettes. Missing pieces are filled from built-in fallback states so partial
   characters stay playable, and the import reports what it had to substitute.
+* Characters authored for a different resolution stay the right size: a
+  `localcoord` other than 320x240 is normalised (sprite scale, hitboxes,
+  velocities, gravity, projectile and spark offsets, and the distance triggers
+  such as `p2bodydist`). Kung Fu Man 720 declares 1280x720, so he is imported at
+  one third scale and plays at the same reach and jump arc as a native fighter.
+* Command parsing follows MUGEN: lower-case `b`/`z` are buttons while `B` is
+  back, a simultaneous press such as `x+y` is one step, `F, F` is a double tap
+  (holding forward walks, it does not run), and repeated `trigger1` lines are
+  ANDed while `trigger2`/`trigger3` are alternatives.
 * Player life at the end of a duel is written back to the RPG party, and
   victory/defeat/escape branches run the event commands you authored.
 
@@ -81,13 +92,29 @@ On first launch the welcome screen offers three starting points:
 electron/            desktop shell (project storage, menus, IPC bridge)
 src/data/            project model, demo factory, procedural art + PNG encoder
 src/fight/           fight engine, renderer, runtime, audio
-src/fight/mugen/     SFF/AIR/CNS/CMD/DEF/ACT readers and importers
+src/fight/mugen/     SFF/AIR/CNS/CMD/DEF/ACT readers and importers, bundled samples
 src/editor/          editor shell, map/database/event/assets/system/fight lab
 src/game/            playtest runtime: session/state, map scene, interpreter,
                      battles, pause menu + shop, saves, game host
 src/styles*.css      editor and game styling
+samples/mugen/       complete MUGEN character folders shipped as import samples
 tests/               fight engine, MUGEN import, editor smoke, playtest e2e
 ```
+
+## The bundled sample
+
+`samples/mugen/kfm720/` is Elecbyte's **Kung Fu Man**, the standard MUGEN
+character everyone uses as a reference, in its MUGEN 1.0 720p re-release. It is
+deliberately kept outside `src/` because it is content, not code: `src/` holds
+the TypeScript source that ships in the bundle, while `samples/` holds assets —
+Vite fingerprints them and `src/fight/mugen/samples.ts` resolves them, so the
+folder is optional and the import dialog simply shows no samples if it is gone.
+
+He is a good conformance test because he exercises everything the importer is
+supposed to handle: SFF v2 with linked palette sprites, indexed and inline
+`Clsn` blocks, a command router stored in the `.cmd` file rather than the
+`.cns`, double-tap and button-combination commands, a 1280x720 localcoord, and
+`common1.cns` states that live in MUGEN rather than the character folder.
 
 ## Status
 
@@ -105,7 +132,13 @@ Not yet built:
 * `.rfgm` project **export as a standalone playable build** – projects export as
   JSON today (import/export works), but there is no standalone runtime package
   yet.
-* MUGEN sound (SND) import and ACT palette-swap authoring UI.
+* MUGEN sound (SND) import and ACT palette-swap authoring UI — imported
+  characters, including Kung Fu Man, currently fight silently.
+* `common1.cns` is not shipped with characters, so the engine supplies its own
+  versions of those states (running, guarding, hit reactions, knockdown and
+  wake-up) instead of reading MUGEN's file.
+* Assist states that bind the opponent (`TargetBind`) are parsed but not
+  simulated, so authored throws and command grabs play as close-range strikes.
 * Map editor niceties such as a region-painting tool and copy/paste between maps.
 
 ## Credits & licensing

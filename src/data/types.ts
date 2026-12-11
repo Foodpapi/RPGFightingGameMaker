@@ -521,8 +521,18 @@ export interface StateController {
   /** MUGEN controller name, e.g. ChangeState, HitDef, VelSet. */
   type: string;
   params: { key: string; value: string }[];
+  /** `triggerall` lines: every one must be true. */
   triggerAll: string[];
+  /**
+   * `trigger1`, `trigger2`, ... lines grouped by number. All of the `trigger1`
+   * lines must hold, or all of the `trigger2` lines, and so on - the groups are
+   * alternatives. Flattening them into one list would OR the conditions and
+   * fire moves that should never happen (e.g. Kung Fu Man running on a punch
+   * because `statetype = S` was satisfied by the run's own trigger).
+   */
   triggers: string[];
+  /** Per-number trigger groups. When present this supersedes `triggers`. */
+  triggerGroups?: string[][];
 }
 
 export interface FighterState {
@@ -582,7 +592,16 @@ export interface Fighter {
   palette: string[];
   portrait?: string;
   icon?: string;
+  /** Visual scale applied when drawing (1 = native 320x240 art). */
   scale: number;
+  /**
+   * Local coordinate space factor. 1 means the fighter is authored in the
+   * engine's own 320x240 world; 0.25 means the DEF declared `localcoord =
+   * 1280,720`, so every authored length is four times the world unit.
+   * The importer bakes this into stats, hitboxes and sprite scale, and the
+   * runtime applies it to state controller values and trigger distances.
+   */
+  coordScale?: number;
   ai: FighterAI;
   /** MUGEN constants (data section and constants) used by expressions. */
   constants: Record<string, number>;

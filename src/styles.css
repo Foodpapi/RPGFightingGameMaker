@@ -1197,6 +1197,38 @@ select.input {
   margin-left: auto;
 }
 
+/* Bundled MUGEN samples in the import dialog. */
+.list-row {
+  display: flex;
+  align-items: center;
+  gap: 10px;
+  padding: 9px 10px;
+  border-radius: 7px;
+  border: 1px solid var(--line);
+  background: rgba(255, 255, 255, 0.02);
+  color: var(--text);
+  font: inherit;
+  cursor: pointer;
+  text-align: left;
+  width: 100%;
+}
+.list-row:hover {
+  background: rgba(240, 162, 58, 0.1);
+  border-color: rgba(240, 162, 58, 0.3);
+}
+.list-row .list-row-main {
+  display: flex;
+  flex-direction: column;
+  gap: 2px;
+  flex: 1;
+  min-width: 0;
+}
+.list-row small {
+  color: var(--muted);
+  font-size: 11px;
+  line-height: 1.4;
+}
+
 /* =============================== DATABASE ================================ */
 
 .db-layout {

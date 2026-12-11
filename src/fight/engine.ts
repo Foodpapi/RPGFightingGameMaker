@@ -199,13 +199,16 @@ export class FightEngine implements FightWorld {
       return undefined;
     };
     const animNo = Math.round(evalNumber(get('projanim') ?? get('anim') ?? '1010', context, 1010));
-    const hitDef = resolveHitDef(params, owner.fighter, context);
-    const velocity = splitMugenList(get('velocity') ?? '4, 0').map((v) => evalNumber(v, context, 0));
-    const startX = evalNumber(get('pos.x') ?? get('startx') ?? '24', context, 24);
-    const startY = evalNumber(get('pos.y') ?? get('starty') ?? '-56', context, -56);
-    const scale = evalNumber(get('projscale') ?? get('scale') ?? '1', context, 1);
+    const hitDef = resolveHitDef(params, owner.fighter, context, owner.unitScale);
+    const velocity = splitMugenList(get('velocity') ?? '4, 0').map((v) => evalNumber(v, context, 0) * owner.unitScale);
+    // Projectile offsets, speeds and gravity are authored in the character's
+    // local coordinate space, so convert them into world units.
+    const units = owner.unitScale;
+    const startX = evalNumber(get('pos.x') ?? get('startx') ?? '24', context, 24) * units;
+    const startY = evalNumber(get('pos.y') ?? get('starty') ?? '-56', context, -56) * units;
+    const scale = evalNumber(get('projscale') ?? get('scale') ?? '1', context, 1) * units;
     const life = evalNumber(get('removetime') ?? get('projremovetime') ?? '300', context, 300);
-    const gravity = evalNumber(get('projgravity') ?? get('gravity') ?? '0', context, 0);
+    const gravity = evalNumber(get('projgravity') ?? get('gravity') ?? '0', context, 0) * units;
     this.projectiles.push({
       owner,
       x: owner.x + startX * owner.facing,
@@ -239,12 +242,13 @@ export class FightEngine implements FightWorld {
       return undefined;
     };
     const animNo = Math.round(evalNumber(get('anim') ?? get('projanim') ?? '0', context, 0));
-    const px = evalNumber(get('pos.x') ?? get('postype.x') ?? '0', context, 0);
-    const py = evalNumber(get('pos.y') ?? '0', context, 0);
-    const vx = evalNumber(get('vel.x') ?? get('velocity.x') ?? '0', context, 0);
-    const vy = evalNumber(get('vel.y') ?? get('velocity.y') ?? '0', context, 0);
+    const units = owner.unitScale;
+    const px = evalNumber(get('pos.x') ?? get('postype.x') ?? '0', context, 0) * units;
+    const py = evalNumber(get('pos.y') ?? '0', context, 0) * units;
+    const vx = evalNumber(get('vel.x') ?? get('velocity.x') ?? '0', context, 0) * units;
+    const vy = evalNumber(get('vel.y') ?? get('velocity.y') ?? '0', context, 0) * units;
     const life = evalNumber(get('removetime') ?? get('time') ?? (helper ? '120' : '60'), context, helper ? 120 : 60);
-    const scale = evalNumber(get('scale') ?? '1', context, 1);
+    const scale = evalNumber(get('scale') ?? '1', context, 1) * units;
     const opacity = evalNumber(get('trans') ? '1' : (get('opacity') ?? '1'), context, 1);
     this.explods.push({
       owner,
@@ -262,7 +266,7 @@ export class FightEngine implements FightWorld {
       behind: evalNumber(get('behind') ?? '0', context, 0) !== 0,
       dead: false,
       facing: owner.facing,
-      gravity: evalNumber(get('gravity') ?? '0', context, 0),
+      gravity: evalNumber(get('gravity') ?? '0', context, 0) * units,
     });
     this.queueSound(helper ? 'select' : 'hit');
   }
@@ -560,6 +564,9 @@ export class FightEngine implements FightWorld {
     const [a, b] = this.fighters;
     if (!a.grounded || !b.grounded) return;
     if (a.statetype === 'A' || b.statetype === 'A') return;
+    // A downed fighter is not a pushbox: MUGEN's knockdown states disable
+    // playerpush, so standing over a lying opponent must not shove them.
+    if (a.statetype === 'L' || b.statetype === 'L' || a.isInvulnerable() || b.isInvulnerable()) return;
     const dist = b.x - a.x;
     const minDistance = 34;
     if (Math.abs(dist) >= minDistance || dist === 0) return;

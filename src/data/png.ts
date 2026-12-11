@@ -65,7 +65,10 @@ export function encodePng(width: number, height: number, rgba: Uint8Array): Uint
     scanlines[y * (stride + 1)] = 0;
     scanlines.set(rgba.subarray(y * stride, y * stride + stride), y * (stride + 1) + 1);
   }
-  const compressed = zlibSync(scanlines, { level: 9 });
+  // Sprites are imported hundreds at a time (a full MUGEN character sheet is
+  // ~25M pixels), where level 9 costs seconds for a few percent of size.
+  // Level 6 keeps the payload compact while making imports feel instant.
+  const compressed = zlibSync(scanlines, { level: 6 });
   return concat([
     signature,
     pngChunk('IHDR', ihdr),

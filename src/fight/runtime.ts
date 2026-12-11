@@ -114,6 +114,8 @@ export interface ResolvedHitDef {
   hitSound: number;
   guardSound: number;
   sparkNo: number;
+  /** Hit spark offset in world units (already scaled from localcoord). */
+  sparkOffset: [number, number];
   airGuard: boolean;
 }
 
@@ -144,6 +146,20 @@ const ENGINE_STATES: Record<number, Omit<FighterState, 'id'>> = {
   5110: { name: 'Down', type: 'L', moveType: 'H', physics: 'N', anim: 5100, ctrl: false, controllers: [] },
   5120: { name: 'Get Up', type: 'L', moveType: 'I', physics: 'N', anim: 5120, ctrl: false, controllers: [] },
   150: { name: 'Victory', type: 'S', moveType: 'I', physics: 'S', anim: 150, ctrl: false, controllers: [] },
+  // Common-state locomotion authored in MUGEN's data/common1.cns. Characters
+  // ship their animations (100 = run forward, 105 = run back) but the states
+  // themselves live in the engine, so they are reproduced here.
+  100: { name: 'Run Forward', type: 'S', moveType: 'I', physics: 'N', anim: 100, ctrl: false, controllers: [] },
+  101: { name: 'Run Back', type: 'S', moveType: 'I', physics: 'N', anim: 105, ctrl: false, controllers: [] },
+  105: { name: 'Run Back', type: 'S', moveType: 'I', physics: 'N', anim: 105, ctrl: false, controllers: [] },
+  106: { name: 'Hop Back', type: 'A', moveType: 'I', physics: 'A', anim: 105, ctrl: false, controllers: [] },
+  // Common guard states (130/140 are declared above with their fallback anims).
+  131: { name: 'Low Guard Hit', type: 'C', moveType: 'I', physics: 'S', anim: 131, ctrl: false, controllers: [] },
+  132: { name: 'Low Guard End', type: 'C', moveType: 'I', physics: 'S', anim: 131, ctrl: false, controllers: [] },
+  141: { name: 'Air Guard Hit', type: 'A', moveType: 'I', physics: 'A', anim: 141, ctrl: false, controllers: [] },
+  142: { name: 'Air Guard End', type: 'A', moveType: 'I', physics: 'A', anim: 142, ctrl: false, controllers: [] },
+  151: { name: 'Victory', type: 'S', moveType: 'I', physics: 'S', anim: 151, ctrl: false, controllers: [] },
+  152: { name: 'Victory', type: 'S', moveType: 'I', physics: 'S', anim: 152, ctrl: false, controllers: [] },
   '-1': { name: 'Commands', type: 'S', moveType: 'I', physics: 'N', anim: 0, ctrl: false, controllers: [] },
   '-2': { name: 'Commands', type: 'S', moveType: 'I', physics: 'N', anim: 0, ctrl: false, controllers: [] },
   '-3': { name: 'Commands', type: 'S', moveType: 'I', physics: 'N', anim: 0, ctrl: false, controllers: [] },
@@ -192,7 +208,20 @@ export function boxesOverlap(a: Box, b: Box): boolean {
 
 /* ------------------------- controller param helpers ---------------------- */
 
-export function resolveHitDef(params: Map<string, string>, fighter: Fighter, context: TriggerContext): ResolvedHitDef {
+/**
+ * Turn a MUGEN HitDef parameter map into engine values.
+ * `unitScale` converts authored localcoord lengths (velocities, yaccel, spark
+ * offsets) into world units; it defaults to 1 for native 320x240 characters.
+ */
+export function resolveHitDef(
+  params: Map<string, string>,
+  fighter: Fighter,
+  context: TriggerContext,
+  unitScale = 1,
+): ResolvedHitDef {
+  const scaled = (values: [number, number]): [number, number] => (
+    unitScale === 1 ? values : [values[0] * unitScale, values[1] * unitScale]
+  );
   const get = (...keys: string[]): string | undefined => {
     for (const key of keys) {
       const value = params.get(key);
@@ -223,10 +252,10 @@ export function resolveHitDef(params: Map<string, string>, fighter: Fighter, con
     groundType,
     groundHittime: evalNumber(get('ground.hittime') ?? '12', context, 12),
     airHittime: evalNumber(get('air.hittime') ?? get('ground.hittime') ?? '12', context, 12),
-    groundVelocity: pairOf(groundVel, 0),
-    airVelocity: pairOf(airVel, 0),
-    guardVelocity: pairOf(guardVel, -2),
-    yaccel: evalNumber(get('yaccel') ?? String(fighter.stats.yaccel), context, fighter.stats.yaccel),
+    groundVelocity: scaled(pairOf(groundVel, 0)),
+    airVelocity: scaled(pairOf(airVel, 0)),
+    guardVelocity: scaled(pairOf(guardVel, -2)),
+    yaccel: evalNumber(get('yaccel') ?? String(fighter.stats.yaccel), context, fighter.stats.yaccel) * unitScale,
     fall,
     fallRecover: evalNumber(get('fall.recover') ?? '1', context, 1) !== 0,
     fallRecoverTime: evalNumber(get('fall.recovertime') ?? '60', context, 60),
@@ -236,6 +265,11 @@ export function resolveHitDef(params: Map<string, string>, fighter: Fighter, con
     guardSound: evalNumber(get('guardsound') ?? '0', context, 0),
     sparkNo: evalNumber(get('sparkno') ?? '0', context, 0),
     airGuard: guardFlags.includes('A'),
+    sparkOffset: (() => {
+      const spark = parseNumberList(get('sparkxy') ?? '-10, -74', context, [-10, -74]);
+      const pair: [number, number] = [spark[0] ?? -10, spark[1] ?? -74];
+      return unitScale === 1 ? pair : [pair[0] * unitScale, pair[1] * unitScale] as [number, number];
+    })(),
   };
 }
 
@@ -247,6 +281,8 @@ export class FighterRuntime {
   side: 0 | 1;
   name: string;
   private stateMap = new Map<number, FighterState>();
+  /** Ids of states that the character (or an engine fallback) really defines. */
+  private authoredStates = new Set<number>();
   private animMap = new Map<number, FighterAnimation>();
   readonly commands: ParsedCommand[];
   matcher = new CommandMatcher();
@@ -307,6 +343,13 @@ export class FighterRuntime {
 
   attackScale: number;
   defenceScale: number;
+  /**
+   * Converts authored MUGEN lengths into engine world units. Characters with a
+   * 1280x720 `localcoord` author everything four times larger than a native
+   * 320x240 character, so controller values (`VelSet x = 16`) and trigger
+   * distances (`p2bodydist X < 160`) must be scaled down at evaluation time.
+   */
+  unitScale: number;
   private automoveState = false;
   private stateAnimNo = 0;
   lastStateNo = 0;
@@ -322,10 +365,22 @@ export class FighterRuntime {
     this.aiLevel = options.aiLevel ?? 0.5;
     this.attackScale = options.attackScale ?? 1;
     this.defenceScale = options.defenceScale ?? 1;
+    this.unitScale = options.fighter.coordScale && options.fighter.coordScale > 0 ? options.fighter.coordScale : 1;
     this.commands = fighterCommandsToParsed(options.fighter.commands);
     for (const state of options.fighter.states) {
       if (!this.stateMap.has(state.id)) this.stateMap.set(state.id, state);
+      this.authoredStates.add(state.id);
     }
+    // Engine-owned locomotion states are always available, even when the
+    // character relies on MUGEN's data/common1.cns for them.
+    for (const key of Object.keys(ENGINE_STATES)) {
+      const id = Number(key);
+      if (!this.stateMap.has(id)) this.stateMap.set(id, { id, ...ENGINE_STATES[id] });
+      this.authoredStates.add(id);
+    }
+    // `[Statedef -1]` is the command router and is evaluated on top of the
+    // current state every frame (see `tick`). Characters commonly keep it in
+    // their .cmd file rather than a .cns, so the importer merges that file in.
     for (const anim of options.fighter.animations) {
       if (!this.animMap.has(anim.id)) this.animMap.set(anim.id, anim);
     }
@@ -381,10 +436,21 @@ export class FighterRuntime {
   resolveState(id: number): FighterState {
     const existing = this.stateMap.get(id);
     if (existing) return existing;
+    // A character can reference state numbers that live in a common file we do
+    // not have (common1.cns ships with MUGEN itself, not with the character).
+    // Previously the engine invented a template state that could never end,
+    // freezing the fighter mid-match. Instead fall back to the stand state and
+    // report the state as unauthored so automatic transitions can recover.
     const template = ENGINE_STATES[id] ?? ENGINE_STATES[0];
     const state: FighterState = { id, ...template };
     this.stateMap.set(id, state);
+    if (!ENGINE_STATES[id] && id !== 0) this.authoredStates.delete(id);
     return state;
+  }
+
+  /** False for states the character never defined and the engine does not own. */
+  private stateAuthored(id: number): boolean {
+    return this.authoredStates.has(id);
   }
 
   currentAnimation(): FighterAnimation | undefined {
@@ -569,10 +635,13 @@ export class FighterRuntime {
         return this.power;
       case 'facing':
         return this.facing === 1 ? 1 : -1;
+      // Position and velocity triggers are compared against authored constants
+      // (`Pos Y >= -40`, `Vel Y > 0`), so report them in the fighter's own
+      // coordinate space rather than world units.
       case 'pos':
-        return axis() === 'x' ? this.x : this.y;
+        return (axis() === 'x' ? this.x : this.y) / this.unitScale;
       case 'vel':
-        return axis() === 'x' ? this.vx : this.vy;
+        return (axis() === 'x' ? this.vx : this.vy) / this.unitScale;
       case 'gametime':
         return this.world.gameTime;
       case 'roundno':
@@ -614,39 +683,41 @@ export class FighterRuntime {
       case 'p2power':
         return opp.power;
       case 'p2dist':
-        if (axis() === 'x') return (opp.x - this.x) * this.facing;
-        return opp.y - this.y;
+        if (axis() === 'x') return ((opp.x - this.x) * this.facing) / this.unitScale;
+        return (opp.y - this.y) / this.unitScale;
+      // Distance triggers are compared against authored constants such as
+      // `p2bodydist X < 160`, so they are reported in the fighter's own units.
       case 'p2bodydist': {
         const dx = Math.abs(opp.x - this.x) - 24;
         const dy = Math.abs(opp.y - this.y);
-        return axis() === 'x' ? Math.max(0, dx) : dy;
+        return axis() === 'x' ? Math.max(0, dx) / this.unitScale : dy / this.unitScale;
       }
       case 'frontedgebodydist': {
         const bound = this.facing === 1 ? this.world.stage.rightBound : this.world.stage.leftBound;
-        return Math.max(0, (bound - this.x) * this.facing);
+        return Math.max(0, (bound - this.x) * this.facing) / this.unitScale;
       }
       case 'backedgebodydist': {
         const bound = this.facing === 1 ? this.world.stage.leftBound : this.world.stage.rightBound;
-        return Math.max(0, (this.x - bound) * this.facing);
+        return Math.max(0, (this.x - bound) * this.facing) / this.unitScale;
       }
       case 'p2frontedgebodydist': {
         const bound = opp.facing === 1 ? this.world.stage.rightBound : this.world.stage.leftBound;
-        return Math.max(0, (bound - opp.x) * opp.facing);
+        return Math.max(0, (bound - opp.x) * opp.facing) / this.unitScale;
       }
       case 'p2backedgebodydist': {
         const bound = opp.facing === 1 ? this.world.stage.leftBound : this.world.stage.rightBound;
-        return Math.max(0, (opp.x - bound) * opp.facing);
+        return Math.max(0, (opp.x - bound) * opp.facing) / this.unitScale;
       }
       case 'screenpos':
-        return axis() === 'x' ? this.x - this.world.cameraLeft : this.y;
+        return (axis() === 'x' ? this.x - this.world.cameraLeft : this.y) / this.unitScale;
       case 'animelemno':
         return this.frameIndex + 1;
       case 'inguarddist':
-        return Math.abs(opp.x - this.x) < 90 && opp.hitDef ? 1 : 0;
+        return Math.abs(opp.x - this.x) < 90 * this.unitScale && opp.hitDef ? 1 : 0;
       case 'p2bodydistx':
         return this.callTrigger('p2bodydist', ['x']) as number;
       case 'p2distx':
-        return (opp.x - this.x) * this.facing;
+        return ((opp.x - this.x) * this.facing) / this.unitScale;
       case 'numenemy':
         return 1;
       case 'numpartner':
@@ -726,6 +797,22 @@ export class FighterRuntime {
       if (!truthy(evalTrigger(trigger, context))) return false;
     }
     if (controller.triggers.length === 0) return true;
+    const groups = controller.triggerGroups;
+    if (groups && groups.length > 0) {
+      // trigger1/trigger2/... are alternatives; the lines inside one group are
+      // all required.
+      for (const group of groups) {
+        let passed = true;
+        for (const trigger of group) {
+          if (!truthy(evalTrigger(trigger, context))) {
+            passed = false;
+            break;
+          }
+        }
+        if (passed) return true;
+      }
+      return false;
+    }
     for (const trigger of controller.triggers) {
       if (truthy(evalTrigger(trigger, context))) return true;
     }
@@ -759,6 +846,13 @@ export class FighterRuntime {
       const value = get(key);
       return value === undefined ? fallback : parseNumberList(value, context, fallback);
     };
+    // Length-valued controller parameters authored in localcoord space.
+    const length = (key: string, fallback = 0) => number(key, fallback) * this.unitScale;
+    const lengths = (key: string, fallback: number[] = [0, 0]) => {
+      const values = numbers(key, fallback);
+      return this.unitScale === 1 ? values : values.map((v) => v * this.unitScale);
+    };
+    void lengths;
     switch (type) {
       case 'changestate': {
         const value = Math.round(evalNumber(get('value', 'stateno') ?? '0', context, 0));
@@ -771,38 +865,43 @@ export class FighterRuntime {
         return false;
       }
       case 'velset':
-        if (get('x') !== undefined) this.vx = number('x');
-        if (get('y') !== undefined) this.vy = number('y');
+        if (get('x') !== undefined) this.vx = length('x');
+        if (get('y') !== undefined) this.vy = length('y');
         if (get('value') !== undefined) {
-          const values = numbers('value');
+          const values = lengths('value');
           this.vx = values[0] ?? 0;
           this.vy = values[1] ?? 0;
         }
         return false;
       case 'veladd':
-        this.vx += number('x');
-        this.vy += number('y');
+        this.vx += length('x');
+        this.vy += length('y');
         return false;
       case 'velmul':
         this.vx *= number('x', 1);
         this.vy *= number('y', 1);
         return false;
       case 'posset':
-        if (get('x') !== undefined) this.x = number('x');
-        if (get('y') !== undefined) this.y = number('y');
+        if (get('x') !== undefined) this.x = length('x');
+        if (get('y') !== undefined) this.y = length('y');
         return false;
       case 'posadd':
-        this.x += number('x');
-        this.y += number('y');
+        this.x += length('x');
+        this.y += length('y');
         return false;
       case 'posfreeze':
         return false;
       case 'ctrlset':
         this.ctrl = number('value', 1) !== 0;
         return false;
-      case 'turn':
+      case 'turn': {
+        // MUGEN's Turn controller flips the fighter *and* the opponent so the
+        // two keep facing each other (used by throws and command grabs).
         this.facing = (this.facing * -1) as 1 | -1;
+        const opp = this.world.opponentOf(this);
+        if (opp.facing === this.facing) opp.facing = (opp.facing * -1) as 1 | -1;
         return false;
+      }
       case 'statetypeset':
         if (get('statetype')) this.statetype = (get('statetype') ?? 'S').toUpperCase() as typeof this.statetype;
         if (get('movetype')) this.movetype = (get('movetype') ?? 'I').toUpperCase() as typeof this.movetype;
@@ -903,7 +1002,7 @@ export class FighterRuntime {
   }
 
   private activateHitDef(params: Map<string, string>, context: TriggerContext): void {
-    this.hitDef = resolveHitDef(params, this.fighter, context);
+    this.hitDef = resolveHitDef(params, this.fighter, context, this.unitScale);
     if (this.hitDefHits.size > 0 && this.stateTime - this.lastHitDefTime > 1) {
       this.hitDefHits.clear();
     }
@@ -962,6 +1061,12 @@ export class FighterRuntime {
   }
 
   private handleEngineMovement(input: InputSnapshot): void {
+    // Run states are engine driven: MUGEN characters only provide the art
+    // (animation 100/105) because the states live in data/common1.cns.
+    if (this.stateNo === 100 || this.stateNo === 105) {
+      this.handleRunMovement(input);
+      return;
+    }
     if (!this.ctrl || this.movetype !== 'I' || this.statetype === 'A' || !this.grounded) return;
     if (this.stateNo !== 0 && this.stateNo !== 10 && this.stateNo !== 20 && this.stateNo !== 21) return;
 
@@ -1001,6 +1106,46 @@ export class FighterRuntime {
       if (this.stateNo === 20 || this.stateNo === 21) this.setState(0, true);
       if (this.stateNo === 0 || this.stateNo === 10) this.vx = 0;
     }
+  }
+
+  /**
+   * Run forward (100) / run back (105). Both states are non-cancellable while
+   * the fighter is rooted, so a tap or a jump leaves them the same way MUGEN's
+   * common states do.
+   */
+  private handleRunMovement(input: InputSnapshot): void {
+    // Run states are entered with `ctrl = 0` by design; the state itself owns
+    // the hold-forward logic, so requiring ctrl here would freeze the fighter
+    // in the run animation forever.
+    if (this.movetype !== 'I' || !this.grounded) return;
+    const forward = input.dir.includes('F');
+    const back = input.dir.includes('B');
+    const up = input.dir.includes('U');
+    if (up) {
+      this.vx = this.fighter.stats.jumpFwd * this.facing;
+      this.vy = -this.fighter.stats.jumpNeutral;
+      this.y = -0.01;
+      this.setState(40, true);
+      return;
+    }
+    if (this.stateNo === 100) {
+      // Forward run: hold forward to keep running, tap back or neutral to stop.
+      if (forward) {
+        this.vx = this.fighter.stats.runFwd * this.facing;
+        return;
+      }
+      this.setState(0, true);
+      this.vx = 0;
+      return;
+    }
+    // Backward run: a short hop that ends when the grounded animation finishes.
+    if (this.animEnded || this.stateTime > 20) {
+      this.setState(0, true);
+      this.vx = 0;
+      return;
+    }
+    this.vx = -this.fighter.stats.walkBack * this.facing * 1.6;
+    void back;
   }
 
   private applyPhysics(): void {
@@ -1070,6 +1215,19 @@ export class FighterRuntime {
   }
 
   private handleAutomaticTransitions(): void {
+    // A state the character never defined (usually a common1.cns state we do
+    // not ship) must not trap the fighter forever. Engine-owned states are
+    // exempt, so authored 100/105 runs still behave normally.
+    if (
+      this.stateNo > 0 &&
+      this.stateNo < 5000 &&
+      this.movetype !== 'A' &&
+      !this.stateAuthored(this.stateNo) &&
+      this.stateTime > 4
+    ) {
+      this.setState(0);
+      return;
+    }
     if (this.automoveState) {
       if (this.stateNo === 40 && (this.animEnded || this.stateTime >= 8)) {
         this.setState(41, true);
@@ -1158,7 +1316,19 @@ export class FighterRuntime {
     if (!this.hitDef) return false;
     if (this.hitDefHits.has(target)) return false;
     if (target.invisible) return false;
+    if (target.isInvulnerable()) return false;
     return true;
+  }
+
+  /**
+   * MUGEN's common knockdown states (5100/5110) carry `NotHitBy = SCA,AA,AP`
+   * so a downed fighter cannot be juggled off the floor. That controller lives
+   * in data/common1.cns, which characters do not ship, so the engine enforces
+   * it here; otherwise a knocked-down fighter is re-hit on every wake-up and
+   * never gets to stand.
+   */
+  isInvulnerable(): boolean {
+    return this.stateNo === 5100 || this.stateNo === 5110;
   }
 
   registerHit(target: FighterRuntime): void {
@@ -1236,8 +1406,11 @@ export class FighterRuntime {
       this.vy = 0;
       this.y = 0;
     }
-    const hitX = this.x + this.facing * -10;
-    const hitY = this.y - (this.statetype === 'C' ? 48 : 74);
+    // Characters author their spark position per move (`sparkxy = -40,-304`);
+    // fall back to a sensible point on the defender when they do not.
+    const [sparkX, sparkY] = hit.sparkOffset;
+    const hitX = this.x + this.facing * sparkX;
+    const hitY = this.y + sparkY;
     this.world.addSpark(hitX, hitY, hit.fall ? 'special' : 'hit', '#ffe8a3');
     this.world.queueSound(snd);
     if (this.life <= 0) {

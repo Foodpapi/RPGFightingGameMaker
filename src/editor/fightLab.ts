@@ -9,6 +9,7 @@ import {
   createNativeFighter, FIGHTER_PALETTES, FIGHTER_STYLES,
 } from '../fight/nativeArt';
 import { filesFromBrowser, importMugenFighter, importMugenStage, MugenFile } from '../fight/mugen/import';
+import { bundledSamples, loadBundledSample } from '../fight/mugen/samples';
 import { nextStringId, uid } from '../util';
 import {
   button, confirmDialog, field, h, icon, iconButton, numberInput, openModal,
@@ -542,6 +543,32 @@ export class FightLabView {
         toast(error instanceof Error ? error.message : 'Could not read the selected files.', 'error');
       }
     });
+    // Complete character folders that ship with the maker, so a fresh install
+    // has something real to import without hunting for MUGEN content.
+    const samples = bundledSamples();
+    const sampleRows = samples.map((sample) => h('button', {
+      class: 'list-row',
+      style: { textAlign: 'left', width: '100%' },
+      on: {
+        click: async () => {
+          try {
+            modal.close();
+            toast(`Loading ${sample.name}…`, 'info');
+            const files = await loadBundledSample(sample);
+            this.showImportDialog(files);
+          } catch (error) {
+            toast(error instanceof Error ? error.message : 'Could not load the sample.', 'error');
+          }
+        },
+      },
+    },
+      h('div', { class: 'list-row-main' },
+        h('strong', { text: sample.name }),
+        h('small', { text: sample.description }),
+      ),
+      icon('upload', 15),
+    ));
+
     const modal = openModal({
       title: 'Import MUGEN Content',
       subtitle: 'Select a character or stage folder from your MUGEN installation.',
@@ -551,6 +578,12 @@ export class FightLabView {
           h('div', { text: 'Choose a folder' }),
           h('small', { text: 'The importer reads the DEF file and every referenced asset.' }),
         ),
+        samples.length > 0
+          ? h('div', { class: 'form-stack' },
+            h('div', { class: 'field-label', text: 'Bundled samples' }),
+            ...sampleRows,
+          )
+          : null,
         h('p', { class: 'field-hint', text: 'MUGEN content belongs to its original authors. Import only characters and stages you have permission to use.' }),
       ),
       actions: [button('Cancel', { variant: 'ghost', onClick: () => modal.close() })],

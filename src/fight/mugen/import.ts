@@ -100,6 +100,23 @@ function parseNumberPair(value: string | undefined, fallback: [number, number] =
   return [readFloat(parts[0], fallback[0]), readFloat(parts[1], fallback[1])];
 }
 
+/** Convert a MUGEN box from localcoord space into engine world units. */
+function scaleBox(box: Box, scale: number): Box {
+  if (scale === 1) return { ...box };
+  return {
+    x1: box.x1 * scale,
+    y1: box.y1 * scale,
+    x2: box.x2 * scale,
+    y2: box.y2 * scale,
+  };
+}
+
+/** A 1x1 transparent PNG, used for MUGEN's invisible `-1,0` sprite entries. */
+function transparentPng(): string {
+  const pix = new Pix(1, 1);
+  return pix.toDataUrl();
+}
+
 function placeholderSprite(width: number, height: number): FighterSprite {
   const pix = new Pix(Math.max(32, width), Math.max(40, height));
   pix.rect(0, 0, pix.width, pix.height, [38, 44, 58, 255]);
@@ -124,6 +141,26 @@ export function importMugenFighter(files: MugenFile[], preferredDef?: string): M
   const author = info?.values['author'] ?? 'Unknown';
   const displayName = info?.values['displayname'] ?? def.get('Info', 'name', name);
 
+  // --------------------------- coordinate space -------------------------
+  // MUGEN lets a character define its own coordinate space with `localcoord`
+  // (default 320,240). A 720p re-release such as Kung Fu Man 720 uses
+  // 1280,720, where every velocity, hitbox and offset is three times larger
+  // than in the engine's world. Without normalising, the fighter renders
+  // oversized and moves ~3x too fast while his jumps fall far too short.
+  // The engine maps localcoord height onto its 240-unit tall world, which is
+  // exactly how MUGEN and Ikemen GO keep different-scaled characters playable
+  // against each other.
+  const localcoord = parseNumberPair(info?.values['localcoord'], [320, 240]);
+  const coordScale = localcoord[1] > 0 && Math.abs(localcoord[1] - 240) > 0.001
+    ? 240 / localcoord[1]
+    : 1;
+  if (coordScale !== 1) {
+    warnings.push(
+      `Character uses a ${Math.round(localcoord[0])}x${Math.round(localcoord[1])} local coordinate space; ` +
+      `sprites, hitboxes and velocities are scaled by ${coordScale.toFixed(3)} to match the 320x240 fight world.`,
+    );
+  }
+
   // ------------------------- resolve referenced files -------------------
   const sffFile = index.find(def.get('Files', 'sprite') || def.get('Files', 'spr'), defFile.path);
   const airFile = index.find(def.get('Files', 'anim'), defFile.path);
@@ -144,6 +181,11 @@ export function importMugenFighter(files: MugenFile[], preferredDef?: string): M
   const air = parseAir(airText);
   warnings.push(...air.warnings);
 
+  // MUGEN ships common state files (data/common1.cns) with the engine, not the
+  // character, so a character folder legitimately references one we lack.
+  const COMMON_STATE_FILES = new Set(['common1.cns', 'common2.cns', 'common3.cns']);
+  const ignoredMissing: string[] = [];
+
   // ------------------------------ cns -----------------------------------
   const cnsTexts: string[] = [];
   const cnsFiles: string[] = [];
@@ -158,19 +200,25 @@ export function importMugenFighter(files: MugenFile[], preferredDef?: string): M
           cnsFiles.push(file.path);
           cnsTexts.push(textOf(file));
         }
+      } else if (COMMON_STATE_FILES.has(basename(entry.value))) {
+        ignoredMissing.push(entry.value);
       } else {
         warnings.push(`State file not found: ${entry.value}`);
       }
     }
   }
   cnsTexts.push(defText);
-  const cns = parseCns(cnsTexts);
-  warnings.push(...cns.warnings);
 
+  // The .cmd file holds the command table *and* the `[Statedef -1]` router
+  // (plus often `-2`/`-3`). Without those states a fully authored character
+  // such as Kung Fu Man can stand and walk, but none of his attacks ever fire
+  // because nothing turns a command into a ChangeState.
   const cmdFile = index.find(def.get('Files', 'cmd'), defFile.path);
+  const cmdText = textOf(cmdFile);
   let commands: FighterCommand[] = [];
+  let commandStateCount = 0;
   if (cmdFile) {
-    const parsed = parseCmd(textOf(cmdFile));
+    const parsed = parseCmd(cmdText);
     warnings.push(...parsed.warnings);
     commands = parsed.commands.map((command) => ({
       name: command.name,
@@ -178,9 +226,14 @@ export function importMugenFighter(files: MugenFile[], preferredDef?: string): M
       time: command.time,
       bufferTime: command.bufferTime,
     }));
+    commandStateCount = (cmdText.match(/^\s*\[\s*statedef\s+-?\d+\s*\]/gim) ?? []).length;
+    if (commandStateCount > 0) cnsTexts.push(cmdText);
   } else {
     warnings.push('No command (.cmd) file was found; this fighter will have no special moves.');
   }
+
+  const cns = parseCns(cnsTexts);
+  warnings.push(...cns.warnings);
 
   // ---------------------------- sprites ---------------------------------
   const allSprites: Record<string, FighterSprite> = {};
@@ -198,8 +251,23 @@ export function importMugenFighter(files: MugenFile[], preferredDef?: string): M
   const missingKeys = new Set<string>();
   const placeholderCache = new Map<string, FighterSprite>();
 
+  const transparentSprite: FighterSprite = {
+    src: transparentPng(),
+    w: 1,
+    h: 1,
+    ax: 0,
+    ay: 0,
+  };
+
   const resolveSprite = (group: number, image: number): FighterSprite => {
     const key = `${group},${image}`;
+    // `-1,0` is the MUGEN idiom for "draw nothing on this frame" (used for
+    // blink-outs and invisible intro props), not a missing sprite.
+    if (group === -1) {
+      allSprites[key] = transparentSprite;
+      usedKeys.add(key);
+      return transparentSprite;
+    }
     let sprite: FighterSprite | undefined = allSprites[key];
     if (!sprite) {
       missingKeys.add(key);
@@ -234,8 +302,8 @@ export function importMugenFighter(files: MugenFile[], preferredDef?: string): M
         scaleX: frame.scaleX || 1,
         scaleY: frame.scaleY || 1,
         alpha: 255,
-        clsn1: frame.clsn1.map((box) => ({ ...box })),
-        clsn2: frame.clsn2.map((box) => ({ ...box })),
+        clsn1: frame.clsn1.map((box) => scaleBox(box, coordScale)),
+        clsn2: frame.clsn2.map((box) => scaleBox(box, coordScale)),
       };
     });
     animations.push({
@@ -311,6 +379,16 @@ export function importMugenFighter(files: MugenFile[], preferredDef?: string): M
   stats.jumpNeutral = Math.abs(stats.jumpNeutral);
   stats.jumpBack = Math.abs(stats.jumpBack);
   stats.jumpFwd = Math.abs(stats.jumpFwd);
+  // `walk.back` and `jump.back` are authored as negative values in several
+  // shipped characters (Kung Fu Man uses -8.8); the runtime multiplies by the
+  // facing, so a negative value would walk him *forward* while holding back.
+  stats.walkBack = Math.abs(stats.walkBack);
+  stats.runFwd = Math.abs(stats.runFwd);
+  if (coordScale !== 1) {
+    for (const key of ['walkFwd', 'walkBack', 'runFwd', 'jumpNeutral', 'jumpBack', 'jumpFwd', 'yaccel'] as const) {
+      stats[key] = stats[key] * coordScale;
+    }
+  }
 
   const dataConstants: Record<string, number> = { pi: Math.PI };
   const constantSources = ['Data', 'Velocity', 'Movement', 'Size', 'Constants'];
@@ -335,6 +413,8 @@ export function importMugenFighter(files: MugenFile[], preferredDef?: string): M
   dataConstants['data.walk.back'] = stats.walkBack;
   dataConstants['data.jump.neutral'] = stats.jumpNeutral;
   dataConstants['data.yaccel'] = stats.yaccel;
+  dataConstants['localcoord.width'] = localcoord[0];
+  dataConstants['localcoord.height'] = localcoord[1];
 
   // ------------------------------ states --------------------------------
   let states: FighterState[] = cns.states;
@@ -374,6 +454,13 @@ export function importMugenFighter(files: MugenFile[], preferredDef?: string): M
     }
   }
 
+  if (ignoredMissing.length > 0) {
+    // Common state files are part of the MUGEN engine. The engine supplies its
+    // own fallback implementations and warns once rather than per file.
+    warnings.push(
+      `Uses the engine common state file(s) ${ignoredMissing.join(', ')}; engine defaults supply those states.`,
+    );
+  }
   if (missingKeys.size > 0) {
     warnings.push(`${missingKeys.size} referenced sprite(s) were missing from the SFF and were replaced with placeholders.`);
   }
@@ -397,7 +484,8 @@ export function importMugenFighter(files: MugenFile[], preferredDef?: string): M
     palette: ['#3f78d8', '#24488c', '#f3ad3a', '#f0c48f', '#5b3a24'],
     portrait,
     icon: portrait,
-    scale: 1,
+    scale: coordScale,
+    coordScale,
     ai: { ...DEFAULT_FIGHTER_AI },
     constants: dataConstants,
     warnings,

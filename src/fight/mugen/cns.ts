@@ -147,17 +147,26 @@ export function parseCns(texts: string[]): CnsParseResult {
         const triggers: string[] = [];
         const triggerAll: string[] = [];
         const params: { key: string; value: string }[] = [];
+        const groups = new Map<number, string[]>();
         for (const entry of section.entries) {
-          if (entry.key.startsWith('trigger') && /^trigger\d+$/i.test(entry.key)) triggers.push(entry.value);
-          else if (entry.key === 'triggerall' || /^triggerall\d+$/i.test(entry.key)) triggerAll.push(entry.value);
+          const numbered = /^trigger(\d+)$/i.exec(entry.key);
+          if (numbered) {
+            const group = Number(numbered[1]);
+            const list = groups.get(group) ?? [];
+            list.push(entry.value);
+            groups.set(group, list);
+            triggers.push(entry.value);
+          } else if (entry.key === 'triggerall' || /^triggerall\d+$/i.test(entry.key)) triggerAll.push(entry.value);
           else if (['type', 'ignorehitpause', 'persistent'].includes(entry.key)) continue;
           else params.push({ key: entry.key, value: entry.value });
         }
+        const triggerGroups = [...groups.entries()].sort((a, b) => a[0] - b[0]).map(([, list]) => list);
         const controller: StateController = {
           type: canonicalController(typeValue),
           params,
           triggerAll,
           triggers,
+          triggerGroups,
         };
         state.controllers.push(controller);
         continue;

@@ -1,0 +1,94 @@
+import { describe, expect, it } from 'vitest';
+import { parseAir } from '../src/fight/mugen/air';
+import { parseCmd } from '../src/fight/mugen/cmd';
+import { parseCns } from '../src/fight/mugen/cns';
+
+/* Regression tests for MUGEN syntax the importer used to get wrong. Each case
+   here silently broke real characters (Kung Fu Man in particular) even though
+   the file parsed without errors. */
+
+describe('MUGEN command syntax', () => {
+  it('keeps lower-case b/z as buttons and upper-case B as back', () => {
+    const cmd = parseCmd('[Command]\nname = "b"\ncommand = b\ntime = 1\n\n[Command]\nname = "holdback"\ncommand = /$B\ntime = 1\n');
+    expect(cmd.commands.find((c) => c.name === 'b')?.alternatives[0]).toEqual(['b']);
+    expect(cmd.commands.find((c) => c.name === 'holdback')?.alternatives[0]).toEqual(['B']);
+    expect(cmd.warnings).toEqual([]);
+  });
+
+  it('accepts x+y and Start without dropping the command', () => {
+    const cmd = parseCmd('[Command]\nname = "recovery"\ncommand = x+y\ntime = 1\n\n[Command]\nname = "start"\ncommand = s\ntime = 1\n');
+    expect(cmd.warnings).toEqual([]);
+    // Simultaneous buttons stay in one step.
+    expect(cmd.commands.find((c) => c.name === 'recovery')?.alternatives[0]).toEqual(['x+y']);
+  });
+});
+
+describe('MUGEN animation hitboxes', () => {
+  it('reads indexed Clsn lines that follow a Clsn2Default header', () => {
+    const air = parseAir(`
+[Begin Action 0]
+Clsn2Default: 2
+ Clsn2[0] = -52,0,64,-316
+ Clsn2[1] =   20,-316,-28,-372
+0,0,0,0, 10
+0,1,0,0, 7
+`);
+    const anim = air.animations.get(0)!;
+    expect(anim.frames).toHaveLength(2);
+    for (const frame of anim.frames) {
+      expect(frame.clsn2).toHaveLength(2);
+      expect(frame.clsn2[0]).toEqual({ x1: -52, y1: 0, x2: 64, y2: -316 });
+    }
+  });
+
+  it('applies inline Clsn1[i] boxes to the frame above them and only that frame', () => {
+    const air = parseAir(`
+[Begin Action 200]
+Clsn2Default: 1
+ Clsn2[0] = -40,0,40,-300
+200,0,0,0, 3
+Clsn1: 1
+ Clsn1[0] = 60,-320,240,-280
+Clsn2: 1
+ Clsn2[0] = 76,0,-40,-320
+200,1,0,0, 4
+200,2,0,0, 4
+`);
+    const frames = air.animations.get(200)!.frames;
+    // Frame 0 is pure start-up: it uses the default hurtbox and has no hitbox.
+    // The hitbox declared after it belongs to the *next* frame, not to frame 0
+    // and not to the frame that follows.
+    expect(frames[0].clsn1).toHaveLength(0);
+    expect(frames[0].clsn2).toEqual([{ x1: -40, y1: 0, x2: 40, y2: -300 }]);
+    expect(frames[1].clsn1).toEqual([{ x1: 60, y1: -320, x2: 240, y2: -280 }]);
+    expect(frames[1].clsn2).toEqual([{ x1: 76, y1: 0, x2: -40, y2: -320 }]);
+    // The override must not leak into the frame after it.
+    expect(frames[2].clsn1).toHaveLength(0);
+    expect(frames[2].clsn2).toEqual([{ x1: -40, y1: 0, x2: 40, y2: -300 }]);
+  });
+
+  it('does not loop animations that never declare LoopStart', () => {
+    const air = parseAir('[Begin Action 200]\n200,0,0,0, 2\n200,1,0,0, 2\n');
+    expect(air.animations.get(200)?.loopStart).toBe(-1);
+    const looped = parseAir('[Begin Action 20]\n20,0,0,0, 5\nLoopStart\n20,1,0,0, 5\n');
+    expect(looped.animations.get(20)?.loopStart).toBe(1);
+  });
+});
+
+describe('MUGEN state controllers', () => {
+  it('ANDs trigger1 lines and ORs separate trigger numbers', () => {
+    const cns = parseCns([`[Statedef 200]
+type = S
+[State 200, 1]
+type = ChangeState
+value = 200
+trigger1 = command = "x"
+trigger1 = ctrl
+trigger2 = command = "y"
+`]);
+    const controller = cns.states[0].controllers[0];
+    expect(controller.triggerGroups).toEqual([['command = "x"', 'ctrl'], ['command = "y"']]);
+    // `triggers` stays a flat list for editor display.
+    expect(controller.triggers).toHaveLength(3);
+  });
+});
