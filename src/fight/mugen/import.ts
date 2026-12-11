@@ -14,7 +14,7 @@ import { parseAir } from './air';
 import { parseCmd } from './cmd';
 import { parseCns, withFallbackStates } from './cns';
 import { parseIni, readFloat, readInt, splitList } from './ini';
-import { parseSff, SffFile, SffSprite } from './sff';
+import { parseAct, parseSff, recolorSff, SffFile, SffSprite } from './sff';
 import { parseSnd } from './snd';
 import { Pix } from '../../data/png';
 import { uid } from '../../util';
@@ -207,6 +207,44 @@ export function importMugenFighter(files: MugenFile[], preferredDef?: string): M
     warnings.push(...sff.warnings);
   } catch (error) {
     throw new Error(`Could not read ${sffFile.path}: ${error instanceof Error ? error.message : String(error)}`);
+  }
+
+  /* Alternate palettes. A character ships `pal1.act`..`pal12.act`, and `pal1` is
+     the default it is drawn with; the rest exist for `RemapPal`/palette select.
+     Each is a full recolour of the sprite set, so they are built lazily and
+     only when a character actually references one. */
+  const palettes = new Map<string, { name: string; sprites: Record<string, FighterSprite> }>();
+  {
+    const palSection = def.getSection('Palette Keymap') ?? def.getSection('Palette keymap');
+    const defaultPal = def.get('Files', 'pal1') ?? def.get('Files', 'pal');
+    if (defaultPal) {
+      // The default palette is already baked into `parseSff`'s output, so only
+      // the alternates need a recolour pass.
+      palettes.set('default', { name: 'default', sprites: {} });
+    }
+    let loaded = 0;
+    for (let slot = 2; slot <= 12; slot++) {
+      const reference = def.get('Files', `pal${slot}`) ?? palSection?.values[`${slot}`];
+      if (!reference) continue;
+      const file = index.find(reference, defFile.path);
+      if (!file) {
+        warnings.push(`Palette ${slot} (${reference}) is referenced but missing.`);
+        continue;
+      }
+      const act = parseAct(file.data);
+      if (!act) {
+        warnings.push(`Palette ${slot} (${reference}) is not a valid .act file.`);
+        continue;
+      }
+      const recolored = recolorSff(sff, act);
+      const mapped: Record<string, FighterSprite> = {};
+      for (const [key, sprite] of recolored.sprites) {
+        mapped[key] = { src: sprite.src, w: sprite.width, h: sprite.height, ax: sprite.axisX, ay: sprite.axisY };
+      }
+      palettes.set(`pal${slot}`, { name: `pal${slot}`, sprites: mapped });
+      loaded++;
+    }
+    if (loaded > 0) warnings.push(`Loaded ${loaded} alternate palette${loaded === 1 ? '' : 's'}.`);
   }
 
   const airText = textOf(airFile);
@@ -590,6 +628,7 @@ export function importMugenFighter(files: MugenFile[], preferredDef?: string): M
     commands,
     stats,
     palette: ['#3f78d8', '#24488c', '#f3ad3a', '#f0c48f', '#5b3a24'],
+    palettes: palettes.size > 0 ? Object.fromEntries([...palettes].map(([key, value]) => [key, value.sprites])) : undefined,
     portrait,
     icon: portrait,
     scale: coordScale,

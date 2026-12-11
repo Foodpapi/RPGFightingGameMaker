@@ -19,6 +19,12 @@ export interface SffSprite {
   /** RGBA pixels, kept for tests / tinting. */
   rgba?: Uint8Array;
   paletteIndex?: number;
+  /**
+   * Raw 8-bit palette indices, kept so an alternate `.act` palette can be
+   * applied later. `RemapPal`/`pal2`-`pal12` are meaningless without these: the
+   * RGBA conversion has already thrown the indices away.
+   */
+  indices?: Uint8Array;
 }
 
 export interface SffFile {
@@ -203,7 +209,10 @@ function pngFromRgba(width: number, height: number, rgba: Uint8Array): string {
   return pix.toDataUrl();
 }
 
-function decodePcx(block: Uint8Array, warn: (msg: string) => void): { width: number; height: number; rgba: Uint8Array } | null {
+function decodePcx(
+  block: Uint8Array,
+  warn: (msg: string) => void,
+): { width: number; height: number; rgba: Uint8Array; indices: Uint8Array } | null {
   if (block.length < 128) return null;
   const manufacturer = block[0];
   if (manufacturer !== 0x0a) {
@@ -267,7 +276,7 @@ function decodePcx(block: Uint8Array, warn: (msg: string) => void): { width: num
     }
   }
   const rgba = indexedToRgba(pixels, paletteRgba, width, height);
-  return { width, height, rgba };
+  return { width, height, rgba, indices: pixels };
 }
 
 interface PaletteEntry {
@@ -336,6 +345,7 @@ export function parseSff(buffer: ArrayBuffer | Uint8Array): SffFile {
           group, image, width: pcx.width, height: pcx.height, axisX, axisY,
           src: pngFromRgba(pcx.width, pcx.height, pcx.rgba),
           rgba: pcx.rgba,
+          indices: pcx.indices,
         };
         spriteList.push(sprite);
         const key = spriteKey(group, image);
@@ -525,21 +535,75 @@ export function parseSff(buffer: ArrayBuffer | Uint8Array): SffFile {
       }
       rgba = indexedToRgba(pixels, entry?.colors, width, height);
       src = pngFromRgba(width, height, rgba);
+      // Paletted sprite: keep the indices so an alternate .act can be applied.
+      sprites.set(key, { group, image, width, height, axisX, axisY, src, rgba, paletteIndex, indices: pixels });
+      continue;
     }
     sprites.set(key, { group, image, width, height, axisX, axisY, src, rgba, paletteIndex });
   }
   return { version: 2, sprites, warnings };
 }
 
-/** Minimal palette support for ACT files (768 RGB bytes). */
-export function parseAct(bytes: Uint8Array): Uint8Array {
-  const rgba = new Uint8Array(256 * 4);
-  const count = Math.min(256, Math.floor(bytes.length / 3));
-  for (let i = 0; i < count; i++) {
-    rgba[i * 4] = bytes[i * 3];
-    rgba[i * 4 + 1] = bytes[i * 3 + 1];
-    rgba[i * 4 + 2] = bytes[i * 3 + 2];
-    rgba[i * 4 + 3] = i === 0 ? 0 : 255;
+/* -------------------------------------------------------------------------
+   Alternate palettes (.act).
+
+   A MUGEN character ships `pal1.act` .. `pal12.act`; the DEF's `pal1` names the
+   default and `RemapPal`/`PalSelect` switch between them at runtime. Supporting
+   them means retaining each sprite's 8-bit indices (which `parseSff` now does)
+   and re-running the index -> RGBA conversion with the new table.
+   ------------------------------------------------------------------------- */
+
+/** A 256-entry RGB palette, as stored in a Photoshop-compatible `.act` file. */
+export interface ActPalette {
+  colors: Uint8Array;
+  /** MUGEN ignores the colour count in the footer; 256 is the useful answer. */
+  count: number;
+}
+
+/**
+ * Parse an `.act` palette. The format is a flat 768-byte RGB table, optionally
+ * followed by a 4-byte count and a 2-byte transparency index. The count is
+ * advisory: plenty of MUGEN palettes declare 0 or a stale value, and the table
+ * is always 768 bytes, so a long-enough buffer is what matters.
+ */
+export function parseAct(buffer: ArrayBuffer | Uint8Array): ActPalette | null {
+  const bytes = buffer instanceof Uint8Array ? buffer : new Uint8Array(buffer);
+  if (bytes.length < 768) return null;
+  const colors = new Uint8Array(768);
+  colors.set(bytes.subarray(0, 768));
+  return { colors, count: 256 };
+}
+
+/** Render indices to RGBA through a palette, preserving index 0 as transparent. */
+export function indicesToRgba(indices: Uint8Array, palette: Uint8Array): Uint8Array {
+  const rgba = new Uint8Array(indices.length * 4);
+  for (let i = 0; i < indices.length; i++) {
+    const idx = indices[i] ?? 0;
+    if (idx === 0) continue;
+    rgba[i * 4] = palette[idx * 3];
+    rgba[i * 4 + 1] = palette[idx * 3 + 1];
+    rgba[i * 4 + 2] = palette[idx * 3 + 2];
+    rgba[i * 4 + 3] = 255;
   }
   return rgba;
+}
+
+/**
+ * Re-render every sprite in an SFF through a new palette. Sprites that were
+ * authored as true-colour PNGs (no indices) are left alone, which is what SFFv2
+ * alpha sprites expect: they already carry final colours.
+ */
+export function recolorSff(sff: SffFile, palette: ActPalette): { sprites: Map<string, SffSprite>; recolored: number } {
+  const sprites = new Map<string, SffSprite>();
+  let recolored = 0;
+  for (const [key, sprite] of sff.sprites) {
+    if (!sprite.indices) {
+      sprites.set(key, sprite);
+      continue;
+    }
+    const rgba = indicesToRgba(sprite.indices, palette.colors);
+    sprites.set(key, { ...sprite, rgba, src: pngFromRgba(sprite.width, sprite.height, rgba) });
+    recolored++;
+  }
+  return { sprites, recolored };
 }

@@ -10,7 +10,7 @@ import { TriggerContext } from './expression';
 import { relativeDirection } from './mugen/cmd';
 import {
   ExplodInstance, FighterRuntime, FightSound, FightWorld, InputSnapshot,
-  ProjectileInstance, ResolvedHitDef, SparkInstance, SparkKind,
+  PaletteEffect, ProjectileInstance, ResolvedHitDef, SparkInstance, SparkKind,
   boxesOverlap, resolveHitDef,
 } from './runtime';
 
@@ -100,6 +100,8 @@ export class FightEngine implements FightWorld {
 
   private wins: [number, number] = [0, 0];
   private winsNeeded: number;
+  /** Monotonic tick counter. Drives sine-based effect phases and test traces. */
+  frame = 0;
   private timerFrames: number;
   private timerMaxFrames: number;
   private introTimer = 110;
@@ -313,6 +315,36 @@ export class FightEngine implements FightWorld {
     helper.setState(stateNo, true);
     helper.stateTime = -1;
     this.helpers.push(helper);
+  }
+
+  /* ------------------------------ palettes ------------------------------ */
+
+  /** Live `BGPalFX` for the stage background. */
+  backgroundPalette: PaletteEffect | null = null;
+
+  setBackgroundPalette(effect: PaletteEffect): void {
+    this.backgroundPalette = effect;
+  }
+
+  /** Advance the stage tint alongside the characters'. */
+  private tickBackgroundPalette(): void {
+    const effect = this.backgroundPalette;
+    if (!effect) return;
+    if (effect.time > 0) effect.time--;
+    if (effect.time <= 0) this.backgroundPalette = null;
+  }
+
+  /**
+   * The `AllPalFX` in force this frame. A helper's flash belongs to its parent,
+   * and only the newest surviving request is visible, so the last live one wins.
+   */
+  allPalette(): PaletteEffect | null {
+    let best: PaletteEffect | null = null;
+    for (const fighter of [...this.fighters, ...this.helpers]) {
+      const request = fighter.globalPalFx?.effect;
+      if (request && request.time > 0) best = request;
+    }
+    return best;
   }
 
   removeHelpersFrom(parent: FighterRuntime, id: number | null): void {
@@ -719,11 +751,13 @@ export class FightEngine implements FightWorld {
     }
 
     // Fight in progress.
+    this.frame++;
     this.timerFrames--;
     this.timeRemaining = Math.max(0, Math.ceil(this.timerFrames / 60));
     this.fighters[0].tick(this.snapshotFor(0, inputs[0]));
     this.fighters[1].tick(this.snapshotFor(1, inputs[1]));
     this.updateHelpers();
+    this.tickBackgroundPalette();
     this.pushApart();
     this.resolveHits();
     this.resolveProjectileHits();

@@ -5,7 +5,10 @@
 
 import { AnimFrame, FighterAnimation, FighterSprite, StageLayer } from '../data/types';
 import { FightEngine } from './engine';
-import { ExplodInstance, FighterRuntime, ProjectileInstance } from './runtime';
+import {
+  ExplodInstance, FighterRuntime, ProjectileInstance,
+  paletteIsNeutral, paletteKey, paletteLut,
+} from './runtime';
 
 const SCALE = 3;
 const VIEW_TOP = 60;
@@ -43,6 +46,11 @@ function getImage(src: string): HTMLImageElement | null {
   return ready(image) ? image : null;
 }
 
+/** Tinted copies of decoded sprites, keyed by source + palette transform. */
+const tintCache = new Map<string, HTMLImageElement>();
+/** Per-tick channel lookup tables, so 256 evaluations are shared by every pixel. */
+const lutCache = new Map<string, { r: Uint8Array; g: Uint8Array; b: Uint8Array }>();
+
 /**
  * Drop every cached decode attempt. The cache is keyed by sprite data URL and
  * is deliberately process-wide (identical sources are shared by all fights),
@@ -51,6 +59,53 @@ function getImage(src: string): HTMLImageElement | null {
 export function clearImageCache(): void {
   imageCache.clear();
   failedOnce.clear();
+  tintCache.clear();
+  lutCache.clear();
+}
+
+/**
+ * Build a recoloured copy of a sprite through a 2D canvas so `PalFX` actually
+ * changes what is on screen. MUGEN tints per pixel with a channel formula, and
+ * the canvas equivalent is a `getImageData` pass with a per-channel LUT.
+ *
+ * Returns null when the environment cannot do it (no 2D context, or a
+ * cross-origin source that would taint the canvas). Callers then draw the
+ * original image: a super that looks untinted is a far better failure than one
+ * that disappears.
+ */
+function tintImage(image: HTMLImageElement, key: string, lut: { r: Uint8Array; g: Uint8Array; b: Uint8Array }): HTMLImageElement | null {
+  const cached = tintCache.get(key);
+  if (cached) return ready(cached) ? cached : null;
+  const width = image.naturalWidth || image.width;
+  const height = image.naturalHeight || image.height;
+  if (!width || !height) return null;
+  let canvas: HTMLCanvasElement | null = null;
+  try {
+    canvas = document.createElement('canvas');
+    canvas.width = width;
+    canvas.height = height;
+    const ctx = canvas.getContext('2d');
+    if (!ctx) return null;
+    ctx.drawImage(image, 0, 0);
+    const pixels = ctx.getImageData(0, 0, width, height);
+    const data = pixels.data;
+    for (let i = 0; i < data.length; i += 4) {
+      if (data[i + 3] === 0) continue;
+      data[i] = lut.r[data[i]];
+      data[i + 1] = lut.g[data[i + 1]];
+      data[i + 2] = lut.b[data[i + 2]];
+    }
+    ctx.putImageData(pixels, 0, 0);
+    const tinted = new Image();
+    tinted.decoding = 'async';
+    tinted.src = canvas.toDataURL('image/png');
+    tintCache.set(key, tinted);
+    return ready(tinted) ? tinted : null;
+  } catch {
+    // Tainted canvas (or no DOM): fall through to the untinted sprite.
+    tintCache.delete(key);
+    return null;
+  }
 }
 
 /**
@@ -60,9 +115,15 @@ export function clearImageCache(): void {
  * nameplate for the first frames of the fight. Sprite PNGs are data URLs, so
  * this is a decode pass rather than a network fetch.
  */
-export function preloadFighterImages(fighters: Iterable<{ sprites: Record<string, FighterSprite> }>): void {
+export function preloadFighterImages(
+  fighters: Iterable<{ sprites: Record<string, FighterSprite>; palettes?: Record<string, Record<string, FighterSprite>> }>,
+): void {
   for (const fighter of fighters) {
     for (const sprite of Object.values(fighter.sprites)) getImage(sprite.src);
+    // Alternate palettes are a whole second sprite set, so warm those too.
+    for (const set of Object.values(fighter.palettes ?? {})) {
+      for (const sprite of Object.values(set)) getImage(sprite.src);
+    }
   }
 }
 
@@ -173,8 +234,21 @@ export class FightRenderer {
   private drawLayer(layer: StageLayer, engine: FightEngine): void {
     const frame = this.layerFrame(layer, engine.gameTime);
     if (!frame) return;
-    const image = getImage(frame.src);
+    let image = getImage(frame.src);
     if (!image) return;
+    // `BGPalFX` recolours the stage. Layer-0 art is treated as background;
+    // layer-1 front art is part of the scene and stays untinted.
+    const bg = engine.backgroundPalette;
+    if (layer.layerNo === 0 && bg && !paletteIsNeutral(bg)) {
+      const lutKey = paletteKey(bg, engine.frame);
+      let lut = lutCache.get(lutKey);
+      if (!lut) {
+        lut = paletteLut(bg, engine.frame);
+        if (lutCache.size > 32) lutCache.clear();
+        lutCache.set(lutKey, lut);
+      }
+      image = tintImage(image, `${frame.src}#${lutKey}`, lut) ?? image;
+    }
     const ctx = this.ctx;
     const w = image.naturalWidth * SCALE;
     const h = image.naturalHeight * SCALE;
@@ -216,11 +290,38 @@ export class FightRenderer {
     return (engine.stage.floorY + worldY - VIEW_TOP) * SCALE;
   }
 
+  /**
+   * The image to draw for this fighter this frame, recoloured if a `PalFX` is
+   * in force. Falls back to the untinted sprite whenever the effect is neutral
+   * or the environment cannot recolour - the character must never vanish
+   * because a colour transform could not be applied.
+   */
+  private tinted(
+    fighter: FighterRuntime,
+    engine: FightEngine,
+    src: string,
+    image: HTMLImageElement,
+  ): HTMLImageElement {
+    const effect = fighter.activePalette();
+    if (!effect || paletteIsNeutral(effect)) return image;
+    const tick = engine.frame ?? 0;
+    const lutKey = paletteKey(effect, tick);
+    let lut = lutCache.get(lutKey);
+    if (!lut) {
+      lut = paletteLut(effect, tick);
+      // Bound the cache: a pulsing super would otherwise grow it once per tick.
+      if (lutCache.size > 32) lutCache.clear();
+      lutCache.set(lutKey, lut);
+    }
+    return tintImage(image, `${src}#${lutKey}`, lut) ?? image;
+  }
+
   private drawFighter(fighter: FighterRuntime, engine: FightEngine, debug?: boolean): void {
     const ctx = this.ctx;
     const anim = fighter.currentAnimation();
     const frame = fighter.currentFrame();
-    const sprite = frame ? fighter.fighter.sprites[frame.sprite] : undefined;
+    // `spriteFor` honours an active `RemapPal` palette slot.
+    const sprite = frame ? fighter.spriteFor(frame.sprite) : undefined;
     const image = sprite ? getImage(sprite.src) : null;
 
     const floorScreenY = this.screenY(0, engine);
@@ -246,6 +347,9 @@ export class FightRenderer {
 
     if (fighter.invisible) return;
 
+    // `PalFX`/`AllPalFX`: recolour the sprite when a character asks for it.
+    const artwork = this.tinted(fighter, engine, sprite.src, image);
+
     const scale = fighter.fighter.scale * fighter.scaleMul;
     const alpha = Math.max(0, Math.min(1, (frame.alpha ?? 255) / 255));
     ctx.save();
@@ -257,7 +361,7 @@ export class FightRenderer {
     if (frame.blend === 'add') ctx.globalCompositeOperation = 'lighter';
     else if (frame.blend === 'sub') ctx.globalCompositeOperation = 'source-over';
     ctx.drawImage(
-      image,
+      artwork,
       -sprite.ax + frame.offsetX + fighter.drawOffset[0],
       -sprite.ay + frame.offsetY + fighter.drawOffset[1],
       sprite.w,

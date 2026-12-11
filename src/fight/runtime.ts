@@ -55,6 +55,10 @@ export interface FightWorld {
   addHelperFrom(parent: FighterRuntime, params: Map<string, string>, context: TriggerContext): void;
   /** `RemoveExplod`/`DestroySelf` for helpers, keyed by hero id. */
   removeHelpersFrom(parent: FighterRuntime, id: number | null): void;
+  /** `BGPalFX` tints the stage; the engine owns the current effect. */
+  setBackgroundPalette(effect: PaletteEffect): void;
+  /** The `AllPalFX` in force this frame, if any character asked for one. */
+  allPalette?(): PaletteEffect | null;
 }
 
 export type SparkKind = 'hit' | 'block' | 'ko' | 'special' | 'dust' | 'charge';
@@ -92,6 +96,106 @@ export interface ProjectileInstance {
   gravity: number;
   /** position offset relative to owner, used while projpos is set */
   followOwner: boolean;
+}
+
+/**
+ * A live `PalFX` (or `AllPalFX`) applied to a character's artwork.
+ *
+ * MUGEN's model is a simple per-channel transform, evaluated once per frame:
+ *
+ *   out = clamp(((in + add) * mul / 256 + add2) * mul2 / 256)
+ *
+ * `sinadd` adds a sine wave on top of `add`, which is what makes supers pulse.
+ * `time` counts down; 0 means "no effect".
+ */
+export interface PaletteEffect {
+  /** Remaining ticks; 0 or less means the effect is finished. */
+  time: number;
+  add: [number, number, number];
+  mul: [number, number, number];
+  add2: [number, number, number];
+  mul2: [number, number, number];
+  sinadd: [number, number, number];
+  /** `sinadd` frequency divisor (`,`-list item 4); 0 disables the wave. */
+  sinPeriod: number;
+  /** Which characters the effect applies to; `AllPalFX` sets the broad masks. */
+  mask: PaletteMask;
+}
+
+/** Who a palette effect applies to. Mirrors MUGEN's PalFX mask fields. */
+export interface PaletteMask {
+  own: boolean;
+  /** Apply to the other fighter too (`AllPalFX`). */
+  all: boolean;
+  /** Restricted to these state types when non-empty (`PalFX` `mid`/`statetype`). */
+  stateTypes: string[];
+}
+
+export function newPaletteEffect(): PaletteEffect {
+  return {
+    time: 0,
+    add: [0, 0, 0],
+    mul: [256, 256, 256],
+    add2: [0, 0, 0],
+    mul2: [256, 256, 256],
+    sinadd: [0, 0, 0],
+    sinPeriod: 0,
+    mask: { own: true, all: false, stateTypes: [] },
+  };
+}
+
+/** Evaluate one channel of the PalFX transform. */
+function paletteChannel(value: number, add: number, mul: number, add2: number, mul2: number): number {
+  const first = ((value + add) * mul) / 256;
+  return Math.max(0, Math.min(255, (first + add2) * (mul2 / 256)));
+}
+
+/**
+ * Evaluate a palette effect into a per-channel 256-entry lookup table. Doing it
+ * once per draw (not once per pixel) keeps the tint cheap even for large sprites.
+ */
+export function paletteLut(effect: PaletteEffect, tick = 0): { r: Uint8Array; g: Uint8Array; b: Uint8Array } {
+  const wave = (channel: number): number => {
+    if (!effect.sinPeriod || !effect.sinadd[channel]) return 0;
+    const amplitude = effect.sinadd[channel];
+    // MUGEN's sine term is sampled from the effect's remaining time, so every
+    // character sharing the effect pulses in step.
+    return Math.round(amplitude * Math.sin((tick * 2 * Math.PI) / Math.max(1, effect.sinPeriod)));
+  };
+  const chans: Uint8Array[] = [];
+  for (let channel = 0; channel < 3; channel++) {
+    const table = new Uint8Array(256);
+    const add = effect.add[channel] + wave(channel);
+    const mul = effect.mul[channel];
+    const add2 = effect.add2[channel];
+    const mul2 = effect.mul2[channel];
+    for (let value = 0; value < 256; value++) {
+      table[value] = paletteChannel(value, add, mul, add2, mul2);
+    }
+    chans.push(table);
+  }
+  return { r: chans[0], g: chans[1], b: chans[2] };
+}
+
+/** A stable key so identical tints only pay for one recolor per tick. */
+export function paletteKey(effect: PaletteEffect, tick = 0): string {
+  return [
+    effect.add.join(','), effect.mul.join(','), effect.add2.join(','),
+    effect.mul2.join(','), effect.sinadd.join(','), effect.sinPeriod, tick,
+  ].join('|');
+}
+
+/** True when a transform is the identity and can be skipped entirely. */
+export function paletteIsNeutral(effect: PaletteEffect | null): boolean {
+  if (!effect || effect.time <= 0) return true;
+  const same = (a: number[], b: number[]) => a[0] === b[0] && a[1] === b[1] && a[2] === b[2];
+  return (
+    same(effect.add, [0, 0, 0]) &&
+    same(effect.mul, [256, 256, 256]) &&
+    same(effect.add2, [0, 0, 0]) &&
+    same(effect.mul2, [256, 256, 256]) &&
+    same(effect.sinadd, [0, 0, 0])
+  );
 }
 
 export interface ExplodInstance {
@@ -567,6 +671,14 @@ export class FighterRuntime {
   depth = 0;
   /** Set by DestroySelf on a helper; the engine reaps it after the tick. */
   dead = false;
+  /** Live colour transform from `PalFX`; null when the character is untinted. */
+  palFx: PaletteEffect | null = null;
+  /** `AllPalFX` effects targeted at every fighter, keyed by owner for cleanup. */
+  globalPalFx: { effect: PaletteEffect; owner: FighterRuntime } | null = null;
+  /** `RemapPal` requests: source palette name -> destination name. */
+  paletteRemaps = new Map<string, string>();
+  /** Active alternate palette slot (`pal2`), or null for the default art. */
+  paletteSlot: string | null = null;
   /** State a helper handed back to its parent on DestroySelf (recovertime). */
   helperRecover: number | null = null;
 
@@ -973,6 +1085,20 @@ export class FighterRuntime {
         const oppFront = opp.frontBodyWidth();
         const gap = dxWorld - ownFront - oppFront;
         return Math.max(0, gap) / this.unitScale;
+      }
+      // `PalFX` read-back. Characters gate follow-up moves on `palfx.time` or on
+      // a specific channel, so these must reflect the live effect, not a no-op.
+      case 'palfxvar': {
+        // PalFXVar(what, channel): what 0=time, 1=add, 2=mul, 3=add2, 4=mul2.
+        const effect = this.palFx;
+        if (!effect || effect.time <= 0) return 0;
+        const what = Math.round(num(0));
+        const channel = Math.max(0, Math.min(2, Math.round(num(1, 0))));
+        if (what === 0) return effect.time;
+        if (what === 2) return effect.mul[channel];
+        if (what === 3) return effect.add2[channel];
+        if (what === 4) return effect.mul2[channel];
+        return effect.add[channel];
       }
       // Parent/root relations. A real fighter is its own parent and root, so
       // these read naturally on both sides of the spawn chain.
@@ -1544,14 +1670,60 @@ export class FighterRuntime {
         this.world.setExplodBindTime(this, id, number('value', 0));
         return false;
       }
-      // `PalFX`/`AllPalFX`/`BGPalFX`/`RemapPal` change colours. The engine
-      // draws the source art, so these are recorded (so `palfx.time` advancing
-      // and repeated application behave) but do not recolour yet.
+      /* Colour transforms. `PalFX` tints the character itself; `AllPalFX` tints
+         every character (the whole screen reads as a flash when a super lands);
+         `BGPalFX` tints the stage background. All three share MUGEN's channel
+         maths: out = ((in + add) * mul/256 + add2) * mul2/256, with `sinadd` a
+         sine wave added on top so a super can pulse instead of holding. */
       case 'palfx':
       case 'allpalfx':
-      case 'bgpalfx':
-      case 'remappal':
+      case 'bgpalfx': {
+        const time = number('time', 0);
+        if (time <= 0) return false;
+        const effect = newPaletteEffect();
+        effect.time = Math.round(time);
+        effect.mul = numbers('mul', [256, 256, 256]).length === 3
+          ? numbers('mul', [256, 256, 256]) as [number, number, number]
+          : [256, 256, 256];
+        effect.add = numbers('add', [0, 0, 0]) as [number, number, number];
+        effect.mul2 = numbers('mul2', [256, 256, 256]) as [number, number, number];
+        effect.add2 = numbers('add2', [0, 0, 0]) as [number, number, number];
+        // `sinadd = R, G, B, period` (period is the fourth list item).
+        const sinadd = numbers('sinadd', [0, 0, 0, 0]);
+        effect.sinadd = [sinadd[0] ?? 0, sinadd[1] ?? 0, sinadd[2] ?? 0];
+        effect.sinPeriod = sinadd[3] ?? 0;
+        const stateType = stringArg('statetype');
+        effect.mask = {
+          own: type === 'palfx',
+          all: type !== 'palfx',
+          stateTypes: stateType ? stateType.split(',').map((entry) => entry.trim().toUpperCase()).filter(Boolean) : [],
+        };
+        if (type === 'bgpalfx') {
+          this.world.setBackgroundPalette(effect);
+        } else if (type === 'palfx') {
+          this.palFx = effect;
+        } else {
+          this.globalPalFx = { effect, owner: this };
+        }
         return false;
+      }
+      // `RemapPal` swaps one palette for another. With a single imported palette
+      // there is nothing to swap to yet, but recording the request keeps the
+      // controller honest and leaves the hook in place.
+      case 'remappal': {
+        const source = stringArg('source');
+        const dest = stringArg('dest');
+        if (source || dest) {
+          this.paletteRemaps.set(source || 'none', dest);
+        }
+        /* `dest` is either a palette slot (`pal2`) or a sprite group,image pair
+           naming the palette sprite to take colours from. Slot names are the
+           common case and the one an imported character's DEF already provides,
+           so switching is a straight swap of the active sprite map. */
+        const slot = (dest || '').trim().toLowerCase();
+        if (slot) this.setPaletteSlot(slot);
+        return false;
+      }
       // Draw offset in pixels, applied on top of the sprite's own axis offset.
       case 'offset':
         if (get('x') !== undefined || get('value') !== undefined) {
@@ -1932,7 +2104,18 @@ export class FighterRuntime {
 
   /* ------------------------------- ticking ------------------------------ */
 
+  /**
+   * Advance the colour transforms one frame. This runs even during hitstop,
+   * because a super's flash is authored to keep pulsing while the screen is
+   * frozen - holding it would make the effect last far longer than intended.
+   */
+  private tickPalette(): void {
+    if (this.palFx && this.palFx.time > 0) this.palFx.time--;
+    if (this.globalPalFx && this.globalPalFx.effect.time > 0) this.globalPalFx.effect.time--;
+  }
+
   tick(input: InputSnapshot): void {
+    this.tickPalette();
     if (this.hitstop > 0) {
       this.hitstop--;
       this.prevDirUp = input.dir.includes('U');
@@ -2330,10 +2513,49 @@ export class FighterRuntime {
     this.pendingHitVelocity = null;
   }
 
+  /**
+   * Switch to an alternate palette slot (`pal2`..`pal12`) from the Fighter's
+   * imported palette maps. Unknown slots are ignored, so a `RemapPal` that names
+   * a sprite rather than a palette cannot leave a character invisible.
+   */
+  setPaletteSlot(slot: string): boolean {
+    const key = slot.trim().toLowerCase();
+    if (key === 'pal1' || key === 'default') {
+      this.paletteSlot = null;
+      return true;
+    }
+    const set = this.fighter.palettes?.[key];
+    if (!set) return false;
+    this.paletteSlot = key;
+    return true;
+  }
+
+  /** The sprite for a group/image key, honouring the active palette slot. */
+  spriteFor(key: string): { src: string; w: number; h: number; ax: number; ay: number } | undefined {
+    const set = this.paletteSlot ? this.fighter.palettes?.[this.paletteSlot] : undefined;
+    return set?.[key] ?? this.fighter.sprites[key];
+  }
+
   /** Helpers this fighter currently owns, optionally filtered by hero id. */
   helpersOf(id: number | null = null): FighterRuntime[] {
     const pool = this.world.helpers ?? [];
     return pool.filter((helper) => helper.parent === this && (id === null || helper.helperId === id));
+  }
+
+  /**
+   * The palette transform to evaluate this frame, or null. `AllPalFX` from any
+   * character wins over a local `PalFX` (a super flash covers the screen), and
+   * a state-type mask makes the effect conditional on the current stance.
+   */
+  activePalette(): PaletteEffect | null {
+    const global = this.world.allPalette?.();
+    if (global && global.time > 0 && (global.mask.stateTypes.length === 0 || global.mask.stateTypes.includes(this.statetype.toUpperCase()))) {
+      return global;
+    }
+    const local = this.palFx;
+    if (!local || local.time <= 0) return null;
+    if (local.mask.stateTypes.length > 0 && !local.mask.stateTypes.includes(this.statetype.toUpperCase())) return null;
+    return local;
   }
 
   /** The fighter `Parent*` triggers refer to: the spawner, or self at root. */

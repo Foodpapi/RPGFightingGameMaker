@@ -591,6 +591,13 @@ export interface FighterStats {
    * source of `p2bodydist`; `height` is what the opponent jumps over.
    */
   size?: FighterSize;
+  /**
+   * Base colour multipliers from `[Palette Keymap]`/`PalFx` defaults. `PalFX`
+   * controller values are relative to these in MUGEN (`mul` defaults to 256),
+   * so dividing the controller value by 256 is enough; they exist here so an
+   * importer can carry a character's default tint through.
+   */
+  paletteMul?: { r: number; g: number; b: number };
 }
 
 export interface FighterSize {
@@ -623,6 +630,13 @@ export interface Fighter {
   source: 'native' | 'mugen';
   sourceInfo?: string;
   sprites: Record<string, FighterSprite>;
+  /**
+   * Alternate sprite sets from the DEF's `pal2`..`pal12` .act files, keyed by
+   * palette name (e.g. `pal2`). Each entry is a full recoloured sprite map, so
+   * `RemapPal` can swap a character's colours at runtime. Absent when the
+   * character ships no alternates.
+   */
+  palettes?: Record<string, Record<string, FighterSprite>>;
   animations: FighterAnimation[];
   states: FighterState[];
   commands: FighterCommand[];

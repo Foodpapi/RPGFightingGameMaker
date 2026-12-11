@@ -35,7 +35,7 @@ app via Electron (`electron/main.cjs`, `electron/preload.cjs`). Tests use Vitest
 
 ## 2. Current status (one screen)
 
-* **80/80 tests pass** across 12 files, `tsc --noEmit` is clean, `vite build`
+* **94/94 tests pass** across 13 files, `tsc --noEmit` is clean, `vite build`
   succeeds and fingerprints the bundled MUGEN sample (`.sff` and `.snd`).
 * The real MUGEN character **Kung Fu Man (720p)** now imports and genuinely
   fights: he walks, runs (double-tap), jumps with a correct arc, punches,
@@ -58,7 +58,7 @@ app via Electron (`electron/main.cjs`, `electron/preload.cjs`). Tests use Vitest
   floor. `[Size]`, Clsn3 and real body distances made the throw trigger at all.
 * **Imports use the full MUGEN vocabulary**: 55/55 documented controllers and
   120/120 documented triggers, with `tests/controllers.test.ts` pinning both.
-* Remaining fidelity gaps are palettes, then guard/dizzy points (see §7).
+* Remaining fidelity gaps are guard/dizzy points, then explod `postype` (see §7).
 
 Branch state:
 
@@ -291,10 +291,13 @@ Notes and traps:
    `Helper(id)`, `IsHelper(id,index)`, `ParentDist`, `RootDist`, `ParentVar`,
    `RootVar`, `ParentStateNo` and friends all read live values. See
    `tests/helpers.test.ts`.
-2. **Palettes.** `PalFX`/`AllPalFX`/`RemapPal`/`BGPalFX` are accepted no-ops, and
-   only `pal1` is loaded. Characters that rely on palette flashes for supers, or
-   on alternate ACT palettes, will not show them. This is now the largest
-   remaining fidelity gap.
+2. ~~Palettes.~~ **Done.** `PalFX`/`AllPalFX`/`BGPalFX` implement MUGEN's channel
+   transform (`out = ((in+add)*mul/256 + add2)*mul2/256`, plus a `sinadd` wave)
+   and genuinely recolour pixels through a cached canvas pass; `PalFXVar` reads
+   the live effect. `pal2`..`pal12` .act files are imported as alternate sprite
+   sets and `RemapPal` switches between them. Verified against KFM's own
+   authored "Blink Yellow" super flash and a synthetic yellow-pulse .act. See
+   `tests/palette.test.ts`.
 3. **Guard and dizzy points.** `GuardPoints`/`DizzyPoints` are no-ops, so guard
    meter and stun are not modelled.
 4. **Explod `postype`.** Explod positions are owner-relative; `postype =
@@ -341,7 +344,7 @@ Notes and traps:
 $ node node_modules/typescript/bin/tsc --noEmit      # clean, no output
 $ node node_modules/vitest/vitest.mjs run
   Test Files  11 passed (11)
-       Tests  80 passed (80)
+       Tests  94 passed (94)
 $ node node_modules/vite/bin/vite.js build           # built in ~216ms
 ```
 
