@@ -10,7 +10,7 @@ import {
 import { getBuiltinStage } from '../data/art';
 import { createNativeFighter } from '../fight/nativeArt';
 import { FightEngine } from '../fight/engine';
-import { FightRenderer } from '../fight/render';
+import { FightRenderer, preloadFighterImages } from '../fight/render';
 import { FightKeyboard, P1_CONTROLS } from '../fight/input';
 import { FightAudio } from '../fight/audio';
 import { button, h, icon, iconButton } from '../ui';
@@ -429,6 +429,7 @@ export class BattleSession {
     });
     // Warm the characters' voices during the round intro so the first hit of
     // the duel is audible; decoding is asynchronous in every browser.
+    preloadFighterImages([playerFighter, enemyFighter]);
     this.fightAudio.preload([
       ...Object.values(playerFighter.sounds ?? {}).map((sample) => sample.src),
       ...Object.values(enemyFighter.sounds ?? {}).map((sample) => sample.src),

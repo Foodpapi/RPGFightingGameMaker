@@ -121,7 +121,8 @@ in this order:
 2. **CNS collection** — every `cns`/`st`/`stcommon`/`stN` file from `[Files]`,
    **plus the `.cmd` file when it contains `[Statedef ...]`**. This is
    essential: MUGEN stores the command router in the `.cmd`.
-4. Sprites from SFF (v1 and v2, linked palettes, RLE5/RLE8/LZ5, raw 8/24/32-bit).
+4. Sprites from SFF (v1 and v2, linked palettes, RLE5/RLE8/LZ5, raw 8/24/32-bit,
+   PNG passthrough for formats 10-12).
    Group `-1` is MUGEN's "draw nothing" sprite and gets a transparent 1×1 PNG.
 5. Animations from AIR, with boxes scaled by `coordScale`.
 5b. **Sounds** from `[Files] sound = *.snd` (`parseSnd` in `mugen/snd.ts`):
@@ -129,6 +130,8 @@ in this order:
    32-bit `index`) each followed by a complete RIFF/WAVE payload. Payloads
    are kept byte-for-byte as `audio/wav` data URLs on
    `Fighter.sounds["group,index"]`; WAV timings come from the chunk headers.
+5c. Sprites are decoded to RGBA and PNG **before** any animation is read, so
+   `parseSff` is the only place that knows about palettes, LZ5 or axis points.
 6. Stats from `[Data]`/`[Velocity]`/`[Movement]`/`[Size]`, with signs
    normalised (jumps/`walk.back` become positive magnitudes) and scaled by
    `coordScale`. Jump entries are x,y **pairs** (`jump.neu = 0,-33.6`), and
@@ -160,6 +163,8 @@ success. **Do not regress them**; `tests/mugenSemantics.test.ts` guards most.
 | `-1,0` sprite | Draw nothing, not "missing asset". |
 | Common states | `common1.cns` ships with MUGEN, not with the character. States 100/105 (run) are engine-driven; anything unauthored must recover instead of freezing. |
 | Knockdown | 5100/5110 are invulnerable and have no pushbox. |
+| SFF RLE5/RLE8/LZ5 | Port Ikemen's `image.go` **literally**, including its `i < len-1` guards and its odd `rl`/`dl` loop. A merely plausible decoder throws no error and yields streaked, half-black sprites. RLE5 run lengths are *repeats after the first pixel* (`rl+1` pixels); an explicit colour does **not** reset `rl`. LZ5 has **no** "`d & 0xc0 == 0` means n=0" case — inventing one drops every 1..64-byte back-reference to a single black pixel. |
+| SFF palettes | Resolve by the sprite header's `palidx`, **not** by table position, and clamp to the last palette (`kfm720.sff` has 8 palettes of 32 and 256 colours, and sprites index 6/7). Keep the file's own RGBA; only 2.0.0.0 (`Version[2] == 0`) has padding instead of alpha. |
 | PlaySnd | `value = group, index`; `F5,2` / `S0,0` carry a bank prefix, not a number. Both banks resolve to the character's own sound file here (the maker ships no global bank). Volume is 0..100 with 100 = unity gain. |
 | HitDef sounds | `hitsound` / `guardsound` are (group,index) pairs read from the **attacker's** bank, not the defender's. |
 
@@ -211,6 +216,23 @@ Commit *Add MUGEN sound import* (this doc's commit):
 6. Tests: +6 in `tests/kfm.test.ts` (bank shape, PlaySnd routing, hit sample,
    guard sample, container layout, rejection) and `tests/audio.test.ts` (3).
 
+Commit *Fix SFF sprite decoding* (this doc's commit):
+
+1. `decodeRle8`, `decodeRle5`, `decodeLz5` are now literal ports of Ikemen's
+   `Rle8Decode`/`Rle5Decode`/`Lz5Decode`, with `export` so they can be unit
+   tested. KFM is 100% LZ5 (`format 4`) and was rendering as streaks because
+   of two things: the LZ5 else-if that mapped `d & 0xc0 == 0` to `n = 0`, and
+   an extra `runLength = 1` in the RLE5 explicit-colour branch.
+2. Palette lookup now uses the sprite's `palidx` with Ikemen's clamp, instead
+   of `Math.min(paletteIndex, palettes.length - 1)` smeared over the table;
+   palettes keep their declared colour count and links resolve properly.
+3. `preloadFighterImages()` in `render.ts`, called by the Fight Lab overlay and
+   the RPG battle, starts decoding every kept sprite before the round so a
+   freshly imported fighter is never a shadow-only frame.
+4. `tests/sff.test.ts`: decoder-level fixtures for all three formats plus real
+   sheet assertions (281 sprites, no warnings, <= 20 colours, identical
+   palettes across poses, portrait sprites, preload coverage).
+
 Gotcha worth remembering: the sub-header's `group`/`index` are **32-bit**, not
 the 16-bit pair the older MUGEN docs imply (`num [2]int32` in Ikemen's
 `sound.go`). Reading them as 16-bit reads `index` as 0 and makes the second
@@ -231,6 +253,7 @@ the sandbox; `node_modules/.bin/vitest` also works). Typecheck with
 | `tests/import.test.ts` | in-memory SFF v2 writer → DEF/CMD/CNS/AIR/SFF import → engine fight; stage import; minimal fallback |
 | `tests/mugenSemantics.test.ts` | regressions for every parser bug in §4.3 |
 | `tests/kfm.test.ts` | the real sample: localcoord normalisation, `.cmd` router, command matching, punch connecting, AI-vs-AI match, jump arc, walk vs run, knockdown |
+| `tests/sff.test.ts` | RLE8/RLE5/LZ5 decoders against hand-built streams; the real sheet (281 sprites, palette identity across poses, transparency, portrait, image preload) |
 | `tests/audio.test.ts` | `FightAudio` sample path in jsdom: decode-on-first-trigger, `preload` dedupe, zero-volume skip |
 | `tests/kfmBattle.test.ts` | import → register as enemy → real RPG battle duel in the playtest runtime, zero console errors |
 | `tests/game.test.ts` | maps, events, inn, shop, dungeon battle, saves, menu |
@@ -301,8 +324,8 @@ Notes and traps:
 ```
 $ node node_modules/typescript/bin/tsc --noEmit      # clean, no output
 $ node node_modules/vitest/vitest.mjs run
-  Test Files  8 passed (8)
-       Tests  37 passed (37)
+  Test Files  9 passed (9)
+       Tests  52 passed (52)
 $ node node_modules/vite/bin/vite.js build           # built in ~200ms
   dist/assets/kfm720-*.sff   937.02 kB              # sample fingerprinted
   dist/assets/kfm-*.snd       76.63 kB              # sound bank fingerprinted

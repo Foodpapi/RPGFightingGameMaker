@@ -25,6 +25,19 @@ function getImage(src: string): HTMLImageElement | null {
   return image.complete && image.naturalWidth > 0 ? image : null;
 }
 
+/**
+ * Start decoding every sprite a fighter can draw, before the round begins.
+ * Images decode asynchronously and `getImage` has to skip anything that has
+ * not arrived yet, so an imported character would otherwise be a shadow and a
+ * nameplate for the first frames of the fight. Sprite PNGs are data URLs, so
+ * this is a decode pass rather than a network fetch.
+ */
+export function preloadFighterImages(fighters: Iterable<{ sprites: Record<string, FighterSprite> }>): void {
+  for (const fighter of fighters) {
+    for (const sprite of Object.values(fighter.sprites)) getImage(sprite.src);
+  }
+}
+
 function hexToRgba(color: string, alpha: number): string {
   if (color.startsWith('#')) {
     const value = color.slice(1);
