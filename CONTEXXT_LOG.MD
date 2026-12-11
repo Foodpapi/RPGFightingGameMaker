@@ -35,7 +35,7 @@ app via Electron (`electron/main.cjs`, `electron/preload.cjs`). Tests use Vitest
 
 ## 2. Current status (one screen)
 
-* **74/74 tests pass** across 11 files, `tsc --noEmit` is clean, `vite build`
+* **80/80 tests pass** across 12 files, `tsc --noEmit` is clean, `vite build`
   succeeds and fingerprints the bundled MUGEN sample (`.sff` and `.snd`).
 * The real MUGEN character **Kung Fu Man (720p)** now imports and genuinely
   fights: he walks, runs (double-tap), jumps with a correct arc, punches,
@@ -58,7 +58,7 @@ app via Electron (`electron/main.cjs`, `electron/preload.cjs`). Tests use Vitest
   floor. `[Size]`, Clsn3 and real body distances made the throw trigger at all.
 * **Imports use the full MUGEN vocabulary**: 55/55 documented controllers and
   120/120 documented triggers, with `tests/controllers.test.ts` pinning both.
-* Remaining fidelity gaps are helpers and palettes (see §7).
+* Remaining fidelity gaps are palettes, then guard/dizzy points (see §7).
 
 Branch state:
 
@@ -285,17 +285,20 @@ Notes and traps:
 
 ## 7. Known gaps / next steps (ordered by value)
 
-1. **Helpers.** `Helper` is accepted but creates an explod rather than a real
-   sub-character with its own state machine, variables and lifecycle. Any
-   character whose moves are helper-driven (a great many modern ones) will look
-   wrong. This is now the single largest fidelity gap.
+1. ~~Helpers.~~ **Done.** `Helper` now spawns a real sub-character: its own
+   state machine, variables, position, facing and lifetime, drawn and ticked
+   independently, able to attack on its parent's behalf. `NumHelper(id)`,
+   `Helper(id)`, `IsHelper(id,index)`, `ParentDist`, `RootDist`, `ParentVar`,
+   `RootVar`, `ParentStateNo` and friends all read live values. See
+   `tests/helpers.test.ts`.
 2. **Palettes.** `PalFX`/`AllPalFX`/`RemapPal`/`BGPalFX` are accepted no-ops, and
    only `pal1` is loaded. Characters that rely on palette flashes for supers, or
-   on alternate ACT palettes, will not show them.
+   on alternate ACT palettes, will not show them. This is now the largest
+   remaining fidelity gap.
 3. **Guard and dizzy points.** `GuardPoints`/`DizzyPoints` are no-ops, so guard
    meter and stun are not modelled.
-4. **Explod/helper `postype`.** Explod positions are owner-relative; `postype =
-   p2`/`front`/`back` are not distinguished.
+4. **Explod `postype`.** Explod positions are owner-relative; `postype =
+   p2`/`front`/`back` are not distinguished. (Helpers *do* honour all four.)
 5. **AI for imported characters** only uses single-button commands plus its own
    heuristics; it never performs motion inputs. KFM vs KFM works but looks
    simple. `chooseAiAttack` in `engine.ts` is the place to extend.
@@ -338,7 +341,7 @@ Notes and traps:
 $ node node_modules/typescript/bin/tsc --noEmit      # clean, no output
 $ node node_modules/vitest/vitest.mjs run
   Test Files  11 passed (11)
-       Tests  74 passed (74)
+       Tests  80 passed (80)
 $ node node_modules/vite/bin/vite.js build           # built in ~216ms
 ```
 

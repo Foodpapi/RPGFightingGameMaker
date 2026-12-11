@@ -192,4 +192,51 @@ describe.skipIf(!existsSync('samples/mugen/kfm720'))('fighter rendering never di
       expect(Math.abs(h)).toBeGreaterThan(4);
     }
   });
+
+  it('draws spawned helpers with the fighters', async () => {
+    const { importMugenFighter } = await import('../src/fight/mugen/import');
+    const { readFileSync, readdirSync, statSync } = await import('node:fs');
+    const { join, relative } = await import('node:path');
+    const files: { path: string; data: Uint8Array }[] = [];
+    const walk = (dir: string): void => {
+      for (const name of readdirSync(dir)) {
+        const path = join(dir, name);
+        if (statSync(path).isDirectory()) walk(path);
+        else files.push({ path: relative(process.cwd(), path).replace(/\\/g, '/'), data: new Uint8Array(readFileSync(path)) });
+      }
+    };
+    walk('samples/mugen/kfm720');
+    const kfm = importMugenFighter(files, 'kfm720.def').value;
+    const controller = (type: string, params: Record<string, string>) => ({
+      type,
+      params: Object.entries(params).map(([key, value]) => ({ key, value })),
+      triggerAll: [],
+      triggers: ['Time = 0'],
+      triggerGroups: [['Time = 0']],
+    });
+    kfm.states.push({
+      id: 7000, name: 'spawn', type: 'S', moveType: 'A', physics: 'S', anim: 0, ctrl: false,
+      controllers: [controller('Helper', { stateno: '7010', pos: '60,-40', removetime: '120' })],
+    });
+    kfm.states.push({ id: 7010, name: 'body', type: 'S', moveType: 'I', physics: 'N', anim: 0, ctrl: false, controllers: [] });
+
+    const engine = new FightEngine({
+      stage: stage(),
+      sides: [{ fighter: kfm, ai: false }, { fighter: kfm, ai: false }],
+      rounds: 1,
+      timerSeconds: 90,
+      autoStart: true,
+    });
+    settle(engine);
+    const { renderer, log } = makeRenderer(() => true);
+    engine.fighters[0].setState(7000, true);
+    engine.update(neutral(), neutral());
+    expect(engine.helpers).toHaveLength(1);
+
+    log.calls.length = 0;
+    renderer.render(engine);
+    // Two fighters, the helper body, and the stage layers.
+    const draws = log.calls.filter((call) => call.op === 'drawImage').length;
+    expect(draws).toBeGreaterThanOrEqual(4);
+  });
 });

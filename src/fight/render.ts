@@ -125,6 +125,12 @@ export class FightRenderer {
       return a.side - b.side;
     });
     for (const fighter of fighters) this.drawFighter(fighter, engine, options.debug);
+    // Helpers are drawn with the fighters (they are characters, not effects) but
+    // after them, so a spawned clone or projectile-body reads in front.
+    for (const helper of engine.helpers) {
+      if (helper.dead) continue;
+      this.drawFighter(helper, engine, options.debug);
+    }
     for (const projectile of engine.projectiles) this.drawProjectile(projectile, engine);
 
     for (const explod of engine.explods) if (!explod.behind) this.drawExplod(explod, engine);
@@ -224,7 +230,7 @@ export class FightRenderer {
     ctx.globalAlpha = 0.35;
     ctx.fillStyle = '#000';
     ctx.beginPath();
-    const shadowScale = fighter.fighter.scale;
+    const shadowScale = fighter.fighter.scale * fighter.scaleMul;
     ctx.ellipse(cx, floorScreenY, 44 * shadowScale * SCALE, 7 * shadowScale * SCALE, 0, 0, Math.PI * 2);
     ctx.fill();
     ctx.restore();
@@ -240,7 +246,7 @@ export class FightRenderer {
 
     if (fighter.invisible) return;
 
-    const scale = fighter.fighter.scale;
+    const scale = fighter.fighter.scale * fighter.scaleMul;
     const alpha = Math.max(0, Math.min(1, (frame.alpha ?? 255) / 255));
     ctx.save();
     ctx.translate(cx, this.screenY(fighter.y, engine));

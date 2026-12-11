@@ -49,6 +49,12 @@ export interface FightWorld {
   setZoom(scale: number, time: number): void;
   addProjectileFrom(owner: FighterRuntime, params: Map<string, string>, context: TriggerContext): void;
   addExplodFrom(owner: FighterRuntime, params: Map<string, string>, context: TriggerContext, helper: boolean): void;
+  /** Live helpers spawned by characters (MUGEN's `Helper` controller). */
+  helpers: FighterRuntime[];
+  /** Spawn a helper from a `Helper` controller. */
+  addHelperFrom(parent: FighterRuntime, params: Map<string, string>, context: TriggerContext): void;
+  /** `RemoveExplod`/`DestroySelf` for helpers, keyed by hero id. */
+  removeHelpersFrom(parent: FighterRuntime, id: number | null): void;
 }
 
 export type SparkKind = 'hit' | 'block' | 'ko' | 'special' | 'dust' | 'charge';
@@ -208,6 +214,13 @@ export interface FighterRuntimeOptions {
   ai?: boolean;
   aiLevel?: number;
   startPower?: number;
+  /** Set for a `Helper`: the fighter that spawned it. */
+  parent?: FighterRuntime | null;
+  /** `id` given to the Helper controller; `NumHelper(id)` and IsHelper read it. */
+  helperId?: number;
+  helperIndex?: number;
+  /** `keyctrl = 0` (default for helpers): ignore the player's input entirely. */
+  keyCtrl?: boolean;
 }
 
 /* ------------------------------- helpers -------------------------------- */
@@ -530,6 +543,32 @@ export class FighterRuntime {
   aiControlled: boolean;
   aiLevel = 0.5;
   aiCommand: string | null = null;
+  /**
+   * `Helper` support. A helper is a full fighter-like runtime that shares the
+   * parent's fighter definition (states, animations, sprites) but has its own
+   * state machine, position, variables and lifetime. `parent` is null for the
+   * two real fighters.
+   */
+  parent: FighterRuntime | null = null;
+  heroId = 0;
+  /** `id` passed to the Helper controller (`NumHelper(id)`, `IsHelper(id)`). */
+  helperId = 0;
+  helperIndex = 0;
+  /** Root of the spawn chain (the real fighter), used by RootVar and RootDist. */
+  root: FighterRuntime | null = null;
+  /** `keyctrl`: a helper ignores the player's input unless it asks for it. */
+  keyCtrl = true;
+  /** Ticks this helper may live; -1 means "until it destroys itself". */
+  helperLife = -1;
+  /** Visual scale multipliers a Helper controller can request (`xscale`). */
+  scaleMul = 1;
+  scaleMulY = 1;
+  /** Draw order layer: helpers sit in front of their parent by default. */
+  depth = 0;
+  /** Set by DestroySelf on a helper; the engine reaps it after the tick. */
+  dead = false;
+  /** State a helper handed back to its parent on DestroySelf (recovertime). */
+  helperRecover: number | null = null;
 
   input: InputSnapshot = emptyInput();
   private prevDirUp = false;
@@ -570,6 +609,11 @@ export class FighterRuntime {
     this.attackScale = options.attackScale ?? 1;
     this.defenceScale = options.defenceScale ?? 1;
     this.unitScale = options.fighter.coordScale && options.fighter.coordScale > 0 ? options.fighter.coordScale : 1;
+    this.parent = options.parent ?? null;
+    this.root = this.parent ? (this.parent.root ?? this.parent) : null;
+    this.keyCtrl = options.keyCtrl ?? true;
+    this.helperId = options.helperId ?? 0;
+    this.helperIndex = options.helperIndex ?? 0;
     this.commands = fighterCommandsToParsed(options.fighter.commands);
     for (const state of options.fighter.states) {
       if (!this.stateMap.has(state.id)) this.stateMap.set(state.id, state);
@@ -930,6 +974,34 @@ export class FighterRuntime {
         const gap = dxWorld - ownFront - oppFront;
         return Math.max(0, gap) / this.unitScale;
       }
+      // Parent/root relations. A real fighter is its own parent and root, so
+      // these read naturally on both sides of the spawn chain.
+      case 'parentdist':
+        if (axis() === 'x') return (this.parentFighter.x - this.x) / this.unitScale;
+        return (this.parentFighter.y - this.y) / this.unitScale;
+      case 'rootdist':
+        if (axis() === 'x') return (this.rootFighter.x - this.x) / this.unitScale;
+        return (this.rootFighter.y - this.y) / this.unitScale;
+      case 'parentstateno':
+        return this.parentFighter.stateNo;
+      case 'rootstateno':
+        return this.rootFighter.stateNo;
+      case 'parentlife':
+        return this.parentFighter.life;
+      case 'parentpower':
+        return this.parentFighter.power;
+      case 'parentvar':
+        return this.parentFighter.vars[Math.round(num(0))] ?? 0;
+      case 'rootvar':
+        return this.rootFighter.vars[Math.round(num(0))] ?? 0;
+      case 'parentfvar':
+        return this.parentFighter.fvars[Math.round(num(0))] ?? 0;
+      case 'rootfvar':
+        return this.rootFighter.fvars[Math.round(num(0))] ?? 0;
+      case 'parentfacing':
+        return this.parentFighter.facing;
+      case 'rootfacing':
+        return this.rootFighter.facing;
       // Screen-edge and camera-space triggers. Ikemen's `backedge`/`frontedge`
       // are the stage bounds (not the screen), and the `*dist` variants are the
       // distance to them, which is what AI and corner logic read.
@@ -1149,13 +1221,29 @@ export class FighterRuntime {
         return Math.max(num(0), num(1));
       case 'mod':
         return num(1) === 0 ? 0 : num(0) % num(1);
-      case 'numhelper':
-      case 'helper':
-        return 0;
+      case 'numhelper': {
+        // `NumHelper` with an id counts only that id; bare counts all of ours.
+        const id = args[0] === undefined ? null : Math.round(num(0));
+        return this.helpersOf(id).length;
+      }
+      case 'helper': {
+        // `Helper(id)` reports whether we currently own a helper with that id.
+        const id = Math.round(num(0));
+        return this.helpersOf(id).length > 0 ? 1 : 0;
+      }
       case 'rootdist':
         return 0;
-      case 'ishelper':
-        return 0;
+      case 'ishelper': {
+        // Ikemen signature: IsHelper(id, index). Negative/-1 wildcards follow
+        // MUGEN's documented behaviour (any helper, or match by id).
+        const id = args[0] === undefined ? -1 : Math.round(num(0, -1));
+        const index = args[1] === undefined ? -1 : Math.round(num(1, -1));
+        if (!this.parent) return 0;
+        if (id < 0 && index < 0) return 1;
+        if (id >= 0 && index < 0) return this.helperId === id ? 1 : 0;
+        if (id < 0 && index >= 0) return this.helperIndex === index ? 1 : 0;
+        return this.helperId === id && this.helperIndex === index ? 1 : 0;
+      }
       case 'hitdefattr': {
         if (args.length === 0) return 0;
         const target = String(args[0]).toUpperCase().replace(/\s+/g, '');
@@ -1447,6 +1535,8 @@ export class FighterRuntime {
       case 'removeexplod': {
         const id = get('id') !== undefined ? Math.round(number('id', -1)) : null;
         this.world.removeExplodsFrom(this, id, false);
+        // MUGEN's RemoveExplod also clears helpers when `id` names one.
+        this.world.removeHelpersFrom(this, id);
         return false;
       }
       case 'explodbindtime': {
@@ -1531,7 +1621,8 @@ export class FighterRuntime {
         this.world.addProjectileFrom(this, params, context);
         return false;
       case 'helper':
-        this.world.addExplodFrom(this, params, context, true);
+        // A real helper: its own state machine, sharing our fighter definition.
+        this.world.addHelperFrom(this, params, context);
         return false;
       case 'explod':
       case 'modifyexplod':
@@ -1728,8 +1819,14 @@ export class FighterRuntime {
       case 'movehitreset':
         if (type === 'movehitreset') this.moveHit = false;
         return false;
-      case 'destroyself':
+      // `DestroySelf` ends a helper (and can hand its position/state to the
+      // parent first). A real fighter ignores it, as MUGEN does.
+      case 'destroyself': {
+        if (!this.parent) return false;
+        this.dead = true;
+        if (truthy(evalNumber(get('recovertime') ?? '0', context, 0))) this.parent.helperRecover = this.stateNo;
         return false;
+      }
       default:
         return false;
     }
@@ -2231,6 +2328,22 @@ export class FighterRuntime {
     this.vy = this.pendingHitVelocity.y;
     if (this.vy > -1 && this.statetype === 'A') this.vy = -3;
     this.pendingHitVelocity = null;
+  }
+
+  /** Helpers this fighter currently owns, optionally filtered by hero id. */
+  helpersOf(id: number | null = null): FighterRuntime[] {
+    const pool = this.world.helpers ?? [];
+    return pool.filter((helper) => helper.parent === this && (id === null || helper.helperId === id));
+  }
+
+  /** The fighter `Parent*` triggers refer to: the spawner, or self at root. */
+  get parentFighter(): FighterRuntime {
+    return this.parent ?? this;
+  }
+
+  /** The fighter `Root*` triggers refer to (top of the spawn chain). */
+  get rootFighter(): FighterRuntime {
+    return this.root ?? this;
   }
 
   /** Front body width from Clsn3 when authored, else the DEF `[Size]` value. */

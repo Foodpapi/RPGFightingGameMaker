@@ -109,7 +109,7 @@ export class FightEngine implements FightWorld {
   private soundQueue: SoundEvent[] = [];
   private sampleQueue: SampleEvent[] = [];
   private aiStates: [AiState, AiState];
-  private previousButtons: [Set<string>, Set<string>] = [new Set(), new Set()];
+  private previousButtons: (Set<string> | undefined)[] = [new Set(), new Set()];
   private difficulty: 'easy' | 'normal' | 'hard';
   private lastHitSide: number | null = null;
   private slowMotion = 0;
@@ -159,7 +159,11 @@ export class FightEngine implements FightWorld {
   }
 
   opponentOf(fighter: FighterRuntime): FighterRuntime {
-    return fighter === this.fighters[0] ? this.fighters[1] : this.fighters[0];
+    // Helpers share their parent's side, so "the opponent" is the fighter the
+    // parent is facing - not `fighters[0]`, which a helper would otherwise read
+    // as its own enemy and attack its owner.
+    const side = fighter.parent ? fighter.parent.side : fighter.side;
+    return this.fighters[side === 0 ? 1 : 0];
   }
 
   /* -------------------------------- world API --------------------------- */
@@ -220,6 +224,119 @@ export class FightEngine implements FightWorld {
     const out = this.sampleQueue;
     this.sampleQueue = [];
     return out;
+  }
+
+  /* ------------------------------- helpers ------------------------------ */
+
+  helpers: FighterRuntime[] = [];
+
+  /**
+   * Spawn a `Helper` from a character's Helper controller. The helper shares
+   * the parent's fighter definition (states, animations, sprites, sounds) but
+   * runs its own state machine, so a move that spawns a projectile-body, a
+   * clone or a floating effect behaves the way its author wrote it.
+   *
+   * MUGEN parameters honoured here: `stateno`, `id`, `keyctrl`, `pos`/`postype`,
+   * `facing`, `ownpal` (ignored - single palette), `size`/`xscale` (visual
+   * scale), `removetime`, `supermovetime`/`pausemovetime` (treated as
+   * removetime). `name`/`anim` are not a helper's business: the helper's own
+   * Statedef supplies both.
+   */
+  addHelperFrom(parent: FighterRuntime, params: Map<string, string>, context: TriggerContext): void {
+    const get = (...keys: string[]): string | undefined => {
+      for (const key of keys) {
+        const value = params.get(key);
+        if (value !== undefined) return value;
+      }
+      return undefined;
+    };
+    const units = parent.unitScale;
+    const stateNo = Math.round(evalNumber(get('stateno') ?? get('value') ?? '0', context, 0));
+    const id = Math.round(evalNumber(get('id') ?? '0', context, 0));
+    // MUGEN caps helpers per id (default 1 unless `helper.limit` says otherwise)
+    // so a move held down does not spawn a helper every frame.
+    const limit = Math.max(1, Math.round(evalNumber(get('helper.limit') ?? '1', context, 1)));
+    if (parent.helpersOf(id).length >= limit) return;
+
+    /* `pos = 60, -30` is a MUGEN comma list (x first). `evalNumber` on the
+       whole string returns 0, which silently parked every helper on its
+       parent's axis, so split first and fall back to the `postype.x` form. */
+    const posList = splitMugenList(get('pos') ?? '');
+    const pxRaw = get('pos.x') ?? get('postype.x') ?? posList[0] ?? '0';
+    const pyRaw = get('pos.y') ?? get('postype.y') ?? posList[1] ?? '0';
+    const px = evalNumber(pxRaw, context, 0) * units;
+    const py = evalNumber(pyRaw, context, 0) * units;
+    const postype = (get('postype') ?? 'p1').trim().toLowerCase();
+    let baseX = parent.x;
+    let baseY = parent.y;
+    if (postype === 'p2') {
+      const enemy = this.opponentOf(parent);
+      baseX = enemy.x;
+      baseY = enemy.y;
+    } else if (postype === 'front') {
+      baseX = parent.x + parent.facing * 40 * units;
+    } else if (postype === 'back') {
+      baseX = parent.x - parent.facing * 40 * units;
+    }
+
+    const index = parent.helpersOf(id).length;
+    const helper = new FighterRuntime({
+      fighter: parent.fighter,
+      side: parent.side,
+      world: this,
+      name: `${parent.name} helper`,
+      parent,
+      helperId: id,
+      helperIndex: index,
+      ai: false,
+      keyCtrl: evalNumber(get('keyctrl') ?? '0', context, 0) !== 0,
+      life: 1,
+      startPower: 0,
+    });
+    helper.x = baseX + px * parent.facing;
+    helper.y = baseY + py;
+    // `facing = 1`/`-1` pins it; anything else inherits the parent's facing.
+    const facingRaw = get('facing');
+    helper.facing = facingRaw === undefined
+      ? parent.facing
+      : (evalNumber(facingRaw, context, 1) >= 0 ? 1 : -1);
+    helper.depth = parent.depth;
+    // `xscale`/`size` scale the drawn art relative to the parent.
+    const xscale = evalNumber(get('xscale') ?? '1', context, 1);
+    const yscale = evalNumber(get('yscale') ?? get('xscale') ?? '1', context, 1);
+    helper.scaleMul = Math.max(0.05, Math.min(10, xscale));
+    helper.scaleMulY = Math.max(0.05, Math.min(10, yscale));
+    // `removetime` (and friends) bound the helper's life; -1 means unlimited.
+    const removeTime = evalNumber(get('removetime') ?? get('time') ?? '-1', context, -1);
+    helper.helperLife = removeTime > 0 ? Math.round(removeTime) : -1;
+    helper.startAnim(0);
+    helper.setState(stateNo, true);
+    helper.stateTime = -1;
+    this.helpers.push(helper);
+  }
+
+  removeHelpersFrom(parent: FighterRuntime, id: number | null): void {
+    this.helpers = this.helpers.filter(
+      (helper) => helper.parent !== parent || (id !== null && helper.helperId !== id),
+    );
+  }
+
+  /** Tick every helper and reap the dead/unexpired ones. */
+  private updateHelpers(): void {
+    if (this.helpers.length === 0) return;
+    for (let i = 0; i < this.helpers.length; i++) {
+      const helper = this.helpers[i];
+      if (helper.dead) continue;
+      // `keyctrl = 0` (the default) means the helper never sees the pad.
+      helper.tick(this.snapshotFor(helper, 2 + i, neutralFightInput()));
+      if (helper.helperLife > 0) {
+        helper.helperLife--;
+        if (helper.helperLife === 0) helper.dead = true;
+      }
+      // A helper that fell out of the stage or lost its parent is gone.
+      if (!helper.parent || helper.parent.dead) helper.dead = true;
+    }
+    this.helpers = this.helpers.filter((helper) => !helper.dead);
   }
 
   removeExplodsFrom(owner: FighterRuntime, id: number | null, helpers: boolean): void {
@@ -566,6 +683,7 @@ export class FightEngine implements FightWorld {
       const neutral = neutralFightInput();
       this.fighters[0].tick(this.snapshotFor(0, neutral));
       this.fighters[1].tick(this.snapshotFor(1, neutral));
+      this.updateHelpers();
       this.pushApart();
       this.updateCamera();
       if (this.introTimer <= 0) {
@@ -605,6 +723,7 @@ export class FightEngine implements FightWorld {
     this.timeRemaining = Math.max(0, Math.ceil(this.timerFrames / 60));
     this.fighters[0].tick(this.snapshotFor(0, inputs[0]));
     this.fighters[1].tick(this.snapshotFor(1, inputs[1]));
+    this.updateHelpers();
     this.pushApart();
     this.resolveHits();
     this.resolveProjectileHits();
@@ -624,10 +743,27 @@ export class FightEngine implements FightWorld {
     }
   }
 
-  private snapshotFor(index: 0 | 1, input: FightInput): InputSnapshot {
-    const fighter = this.fighters[index];
+  private snapshotFor(index: 0 | 1, input: FightInput): InputSnapshot;
+  private snapshotFor(fighter: FighterRuntime, indexKey: number, input: FightInput): InputSnapshot;
+  private snapshotFor(
+    indexOrFighter: 0 | 1 | FighterRuntime,
+    inputOrIndex: FightInput | number,
+    maybeInput?: FightInput,
+  ): InputSnapshot {
+    let fighter: FighterRuntime;
+    let index: number;
+    let input: FightInput;
+    if (typeof indexOrFighter === 'number') {
+      index = indexOrFighter;
+      fighter = this.fighters[index];
+      input = inputOrIndex as FightInput;
+    } else {
+      fighter = indexOrFighter;
+      index = inputOrIndex as number;
+      input = maybeInput as FightInput;
+    }
     const buttons = new Set(input.buttons.map((b) => b.toLowerCase()));
-    const prev = this.previousButtons[index];
+    const prev = this.previousButtons[index] ?? new Set<string>();
     const pressed = new Set<string>();
     for (const button of buttons) if (!prev.has(button)) pressed.add(button);
     this.previousButtons[index] = new Set(buttons);
@@ -658,7 +794,14 @@ export class FightEngine implements FightWorld {
   }
 
   private resolveHits(): void {
-    for (const attacker of this.fighters) {
+    // Helpers attack on their owner's behalf, so an attack helper's HitDef has
+    // to connect with the parent's opponent. `registerHit` keeps its own
+    // per-target set, and `applyHit` credits the helper as the attacker, which
+    // is exactly what MUGEN's GetHitVar(hitter) reports.
+    const attackers: FighterRuntime[] = [...this.fighters, ...this.helpers];
+    for (const attacker of attackers) {
+      if (attacker.dead) continue;
+      if (attacker.parent && attacker.parent.dead) continue;
       const defender = this.opponentOf(attacker);
       if (!attacker.hitDef || !attacker.canHit(defender)) continue;
       const attackBoxes = attacker.attackBoxes();
