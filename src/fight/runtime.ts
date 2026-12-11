@@ -1082,7 +1082,8 @@ export class FighterRuntime {
       this.vx = vx;
       this.vy = -this.fighter.stats.jumpNeutral;
       this.y = -0.01;
-      this.setState(40, true);
+      // keepVelocity: entering the state must not discard the launch impulse.
+      this.setState(40, true, true);
       return;
     }
 
@@ -1125,7 +1126,7 @@ export class FighterRuntime {
       this.vx = this.fighter.stats.jumpFwd * this.facing;
       this.vy = -this.fighter.stats.jumpNeutral;
       this.y = -0.01;
-      this.setState(40, true);
+      this.setState(40, true, true);
       return;
     }
     if (this.stateNo === 100) {
@@ -1156,7 +1157,11 @@ export class FighterRuntime {
       return;
     }
     const airborne = this.y < 0 || this.vy < 0 || this.statetype === 'A' || this.physics === 'A';
-    if (airborne && this.physics !== 'N') {
+    // MUGEN applies gravity whenever the fighter's physics is airborne, which
+    // includes the single frame on which a jump starts (y is still 0 and vy is
+    // already negative). Requiring `airborne` here would add a frame of
+    // gravity-free hang and made jumps land oddly.
+    if ((airborne || this.physics === 'A') && this.physics !== 'N') {
       this.vy += this.fighter.stats.yaccel;
     }
     if (this.grounded && this.physics === 'S' && this.movetype === 'H') {
@@ -1202,6 +1207,8 @@ export class FighterRuntime {
         return;
       }
     }
+    // 40 (jump start) and 41 (air) only land once they are back on the floor;
+    // physics already guarantees this branch is reached when y >= 0.
     if (this.automoveState || this.stateNo === 40 || this.stateNo === 41) {
       this.setState(50, true);
       return;
@@ -1229,8 +1236,15 @@ export class FighterRuntime {
       return;
     }
     if (this.automoveState) {
-      if (this.stateNo === 40 && (this.animEnded || this.stateTime >= 8)) {
-        this.setState(41, true);
+      // Jump start holds for a few frames before the airborne state. MUGEN
+      // characters often give it a single short animation, so the state time
+      // (not the animation) decides when the fighter becomes airborne -
+      // otherwise the jump was cancelled in the very frame it began.
+      if (this.stateNo === 40 && this.stateTime >= 4) {
+        this.setState(41, true, true);
+      } else if (this.stateNo === 40) {
+        // Still rising: stay in the jump start and keep the launch velocity.
+        this.y = Math.min(this.y, -0.01);
       } else if (this.stateNo === 41 && this.grounded) {
         this.setState(50, true);
       } else if (this.stateNo === 50 && (this.animEnded || this.stateTime >= 12)) {

@@ -151,6 +151,63 @@ describe.skipIf(!existsSync(KFM_DIR))('Kung Fu Man 720 sample', () => {
     expect(engine.roundNo).toBeGreaterThanOrEqual(1);
   });
 
+  it('reads the 1.0 jump velocity pair and gets airborne', () => {
+    const kfm = importFile().value;
+    // MUGEN 1.0 authors `jump.neu = 0,-33.6` (x,y); only the second value is
+    // the jump height, and it must be normalised by the localcoord.
+    expect(kfm.stats.jumpNeutral).toBeCloseTo(33.6 / 3, 4);
+    expect(kfm.stats.jumpFwd).toBeCloseTo(10 / 3, 4);
+    const e = new FightEngine({
+      stage: stage(),
+      sides: [{ fighter: kfm, ai: false }, { fighter: createNativeFighter({ name: 'E', palette: 'azure' }), ai: false }],
+      rounds: 1,
+      timerSeconds: 90,
+    });
+    for (let i = 0; i < 130; i++) e.update(neutral(), neutral());
+    const f = e.fighters[0];
+    e.update({ ...neutral(), up: true }, neutral());
+    let peak = 0;
+    let airborne = 0;
+    for (let i = 0; i < 120 && !(airborne > 3 && f.stateNo === 0); i++) {
+      e.update(neutral(), neutral());
+      peak = Math.min(peak, f.y);
+      if (f.y < 0) airborne++;
+    }
+    // A jump has to leave the floor, arc up and land back in the stand state.
+    expect(-peak).toBeGreaterThan(40);
+    expect(airborne).toBeGreaterThan(20);
+    expect(f.stateNo).toBe(0);
+    expect(f.y).toBe(0);
+  });
+
+  it('walks when forward is held and runs on a double tap', () => {
+    const kfm = importFile().value;
+    const e = new FightEngine({
+      stage: stage(),
+      sides: [{ fighter: kfm, ai: false }, { fighter: createNativeFighter({ name: 'E', palette: 'azure' }), ai: false }],
+      rounds: 1,
+      timerSeconds: 90,
+    });
+    for (let i = 0; i < 130; i++) e.update(neutral(), neutral());
+    const f = e.fighters[0];
+    const held = new Set<number>();
+    for (let i = 0; i < 40; i++) {
+      e.update({ ...neutral(), right: true }, neutral());
+      held.add(f.stateNo);
+    }
+    expect(held.has(20)).toBe(true);
+    expect(held.has(100)).toBe(false);
+    const tapped = new Set<number>();
+    for (let i = 0; i < 6; i++) e.update(neutral(), neutral());
+    e.update({ ...neutral(), right: true }, neutral());
+    for (let i = 0; i < 4; i++) e.update(neutral(), neutral());
+    for (let i = 0; i < 30; i++) {
+      e.update({ ...neutral(), right: true }, neutral());
+      tapped.add(f.stateNo);
+    }
+    expect(tapped.has(100)).toBe(true);
+  });
+
   it('does not let a knocked-down fighter be juggled on the floor', () => {
     const kfm = importFile().value;
     const dummy = createNativeFighter({ name: 'Dummy', palette: 'crimson' });

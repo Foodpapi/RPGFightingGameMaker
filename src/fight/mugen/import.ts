@@ -356,7 +356,33 @@ export function importMugenFighter(files: MugenFile[], preferredDef?: string): M
     }
     return undefined;
   };
-  const dataNumber = (section: string, key: string, fallback: number): number => readFloat(readSource(section, key), fallback);
+  const dataNumber = (section: string, key: string, fallback: number, ...aliases: string[]): number => {
+    for (const candidate of [key, ...aliases]) {
+      const raw = readSource(section, candidate);
+      if (raw !== undefined && raw.trim() !== '') return readFloat(raw, fallback);
+    }
+    return fallback;
+  };
+  /**
+   * Velocity entries are usually x,y pairs (`jump.neu = 0,-33.6`) but a few
+   * characters write a single number. Read the requested component and fall
+   * back to the scalar form when there is only one value.
+   */
+  const velocityComponent = (
+    key: string,
+    axis: 'x' | 'y',
+    fallback: number,
+    ...aliases: string[]
+  ): number => {
+    for (const candidate of [key, ...aliases]) {
+      const raw = readSource('Velocity', candidate);
+      if (raw === undefined || raw.trim() === '') continue;
+      const parts = splitList(raw);
+      const value = axis === 'x' ? parts[0] : parts[1] ?? parts[0];
+      return readFloat(value, fallback);
+    }
+    return fallback;
+  };
   const stats = makeFighterStats({
     life: dataNumber('Data', 'life', 1000),
     attack: dataNumber('Data', 'attack', 100),
@@ -364,9 +390,13 @@ export function importMugenFighter(files: MugenFile[], preferredDef?: string): M
     walkFwd: dataNumber('Velocity', 'walk.fwd', 2.4),
     walkBack: dataNumber('Velocity', 'walk.back', 2.0),
     runFwd: dataNumber('Velocity', 'run.fwd', 4.6),
-    jumpNeutral: -dataNumber('Velocity', 'jump.neutral', -7.6),
-    jumpBack: -dataNumber('Velocity', 'jump.back', -7.2),
-    jumpFwd: -dataNumber('Velocity', 'jump.fwd', -8.0),
+    // MUGEN 1.0 renamed `jump.neutral` to `jump.neu`; both are in the wild.
+    // These entries are x,y pairs: `jump.fwd = 10,-33.6` means "move forward
+    // at 10 and rise at 33.6", so the horizontal and vertical parts are read
+    // separately.
+    jumpNeutral: -velocityComponent('jump.neutral', 'y', -7.6, 'jump.neu'),
+    jumpBack: -velocityComponent('jump.back', 'x', -7.2),
+    jumpFwd: -velocityComponent('jump.fwd', 'x', -8.0),
     yaccel: dataNumber('Movement', 'yaccel', 0.44),
     standFriction: dataNumber('Movement', 'stand.friction', 0.85),
     crouchFriction: dataNumber('Movement', 'crouch.friction', 0.82),
