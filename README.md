@@ -83,6 +83,15 @@ On first launch the welcome screen offers three starting points:
   back, a simultaneous press such as `x+y` is one step, `F, F` is a double tap
   (holding forward walks, it does not run), and repeated `trigger1` lines are
   ANDed while `trigger2`/`trigger3` are alternatives.
+* Throws are real throws. A throw HitDef names two states - `p1stateno` moves
+  the attacker into its carry animation, `p2stateno` puts the victim in the
+  attacker's file - and the victim is moved along the arc by the attacker's
+  `TargetBind` controllers until a `TargetState` flings them and the victim's
+  own `SelfState` hands them back to their get-up states. A victim that ships
+  none of those states borrows the attacker's, the way MUGEN resolves
+  `p2getp1state`.
+* A defeated fighter lies down (5150) instead of standing back up: common1.cns
+  sends a dead character there from 5110 and that state has no exit.
 * Player life at the end of a duel is written back to the RPG party, and
   victory/defeat/escape branches run the event commands you authored.
 
@@ -145,8 +154,8 @@ Not yet built:
 
 * ACT palette-swap authoring UI — characters import with the palette their
   sprites already carry, and authoring alternates is not offered yet.
-* Assist states that bind the opponent (`TargetBind`) are parsed but not
-  simulated, so authored throws and command grabs play as close-range strikes.
+* Hit-box authoring overlays and frame-by-frame animation editing beyond the
+  existing preview.
 * Map editor niceties such as a region-painting tool and copy/paste between maps.
 
 ## Credits & licensing

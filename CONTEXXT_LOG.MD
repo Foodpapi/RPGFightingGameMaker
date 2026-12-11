@@ -35,7 +35,7 @@ app via Electron (`electron/main.cjs`, `electron/preload.cjs`). Tests use Vitest
 
 ## 2. Current status (one screen)
 
-* **143/143 tests pass** across 18 files, `tsc --noEmit` is clean, `vite build`
+* **147/147 tests pass** across 18 files, `tsc --noEmit` is clean, `vite build`
   succeeds and fingerprints the bundled MUGEN sample (`.sff` and `.snd`).
 * The real MUGEN character **Kung Fu Man (720p)** now imports and genuinely
   fights: he walks, runs (double-tap), jumps with a correct arc, punches,
@@ -397,6 +397,9 @@ Notes and traps:
    page and **executes the real bundle in jsdom** to prove it reaches the title
    screen, so a broken entrypoint cannot ship as a well-formed black screen.
 8. **Editor niceties.** Region painting, map copy/paste, ACT palette authoring.
+   (`TargetBind`/`TargetState`/`TargetDrop` and `p1stateno` were the other
+   items on this list; they turned out to be engine bugs rather than missing
+   features and are fixed - see §9.)
 9. **Performance.** Importing a full 720p character takes ~2.2s and produces a
    ~1.75 MB fighter JSON (mostly sprite data URLs). A sprite atlas or blob store
    would help for multiple characters.
@@ -430,7 +433,7 @@ Notes and traps:
 $ node node_modules/typescript/bin/tsc --noEmit      # clean, no output
 $ node node_modules/vitest/vitest.mjs run
   Test Files  18 passed (18)
-       Tests  143 passed (143)
+       Tests  147 passed (147)
 $ node node_modules/vite/bin/vite.js build           # built in ~216ms
 ```
 
@@ -443,6 +446,31 @@ Reported-bug verification (last run):
 POWER start=0 peak=26        # landing KFM's jab fills the bar
 ART   frames=80 framesWithoutArtwork=0   # defender art resolves every frame
 ```
+
+Throws (the fix that took the longest to find three separate bugs to explain):
+
+```
+SEQ A810@0 V820@0 V821@43 A20@73 V5120@84 V0@104    # KFM throws a plain fighter
+peak = 787 world units above the floor, victim loses 390/980 life
+```
+
+Three things had to be fixed together, and each one alone looked like "throws
+sort of work":
+1. `p1stateno` was parsed and never acted on, so the attacker stayed in 800 and
+   the carry animation never ran.
+2. `TargetBind` / `TargetState` shared a `case` with `TargetDrop`, so *every*
+   bind released the victim (KFM binds thirteen times per throw). The victim
+   fell out of 820 on the first frame.
+3. `gethitvar(isbound)` returned 0 always, because the expression parser
+   evaluated the bare word `isbound` as a trigger call and passed its numeric
+   result as the key. So even a correct binding made the victim's `SelfState`
+   guard `!gethitvar(isbound)` fire immediately. Every `gethitvar`/`hitdefvar`
+   read in every character was dead for the same reason.
+
+Plus two state-machine corrections found on the way: `onLand` snapped any
+grounded state that was not 0/20/21 back to neutral (which alone bounced a
+bound victim out of 820), and a KO'd fighter cycled 5040 -> 5120 -> 0 forever
+instead of lying down in 5150.
 
 3-round AI-vs-AI soak (KFM vs KFM, 20k frames): `roundState` reached 4 (match
 over) with no NaN in x/y/life/power, 9 round transitions. 41 distinct states

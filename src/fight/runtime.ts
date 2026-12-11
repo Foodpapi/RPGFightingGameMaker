@@ -2092,9 +2092,12 @@ export class FighterRuntime {
         };
         return false;
       }
-      case 'targetbind':
-      case 'targetstate':
-      // `TargetDrop` releases every grabbed target (a throw ending early).
+      /* `TargetDrop` releases every grabbed target (a throw ending early).
+         It used to share this case with TargetBind/TargetState, which meant a
+         character's `TargetBind` - the controller that places the victim along
+         the throw's arc - silently *dropped* them instead. KFM's throw binds the
+         victim thirteen times across its animation, so the victim was released
+         on the first one and the whole carry-and-throw never played. */
       case 'targetdrop': {
         for (const target of this.targetsHit) {
           if (target === this) continue;
@@ -2107,6 +2110,15 @@ export class FighterRuntime {
           }
         }
         this.targetsHit = [];
+        return false;
+      }
+      // Position (TargetBind) / redirect (TargetState) a grabbed target. These
+      // never release the binding; only a TargetDrop or the target's own
+      // `SelfState` does that.
+      case 'targetbind':
+      case 'targetstate': {
+        const target = this.hitTargetsSeen().pop() ?? this.targetsHit[this.targetsHit.length - 1];
+        if (target && target !== this) this.applyTargetController(type, target, get, number, context);
         return false;
       }
       // Helpers are not modelled, so binding to a root is a no-op: a character
@@ -2546,8 +2558,15 @@ export class FighterRuntime {
       this.hitStun = Math.max(this.hitStun, 8);
       return;
     }
-    if (this.stateNo === 0 || this.stateNo === 20 || this.stateNo === 21) return;
-    if (this.statetype === 'A') this.setState(0);
+    /* A character whose state keeps it on the floor - a throw victim held at
+       y = 0 by TargetBind, a custom grounded move with physics N - must not be
+       bounced back to neutral just for not being airborne. This used to run
+       `if (statetype === 'A') setState(0)` on every grounded state that was not
+       0/20/21, so a thrown victim reached state 820 and was thrown out of it on
+       the first frame, before the attacker's bind arc could play. Only the
+       engine's own jump states need the landing transition, and they are
+       handled just above. */
+    if (this.statetype === 'A' && this.physics !== 'N' && !this.stateOwner) this.setState(0);
   }
 
   /**
@@ -2684,6 +2703,7 @@ export class FighterRuntime {
       this.stateNo > 0 &&
       this.stateNo < 5000 &&
       this.movetype !== 'A' &&
+      !this.stateOwner &&
       !this.stateAuthored(this.stateNo) &&
       this.stateTime > 4
     ) {
@@ -2713,11 +2733,15 @@ export class FighterRuntime {
     if (this.stateNo === 5100) {
       this.downTimer--;
       if (this.downTimer <= 0) {
-        this.setState(5120);
+        this.setState(this.life <= 0 ? 5150 : 5120);
       }
     }
     if (this.stateNo === 5120 && (this.animEnded || this.stateTime >= 40)) {
-      this.setState(0);
+      /* A defeated fighter does not stand back up. common1.cns 5110 hands a
+         dead character to 5150 ("lying defeated") and 5150 has no exit, so
+         checking `alive` here is what stops a KO'd fighter cycling
+         5040 -> 5120 -> 0 -> 5040 forever. */
+      this.setState(this.life <= 0 ? 5150 : 0);
     }
   }
 
@@ -2917,7 +2941,9 @@ export class FighterRuntime {
       }
       if (this.downTimer > 0) this.downTimer--;
       if (this.downTimer <= 0) {
-        this.setState(5120);
+        // Get up, or lie there if the hit was fatal (5110 -> 5150 in
+        // common1.cns when `!alive`).
+        this.setState(this.life <= 0 ? 5150 : 5120);
         this.statetype = 'L';
       }
     }
@@ -3209,9 +3235,17 @@ export class FighterRuntime {
         target.ctrl = false;
         break;
       }
-      case 'targetstate':
-        target.setState(Math.round(number('value', 0)), true, true);
+      case 'targetstate': {
+        /* A throw's carry state moves the victim on through states that live in
+           the *attacker's* file (KFM's 820 -> 821). A victim that authors none
+           of them borrows the attacker's definition, the same way the initial
+           `p2stateno` does; otherwise the victim lands in a state it cannot run
+           and the unmatched-state recovery dumps it in neutral mid-throw. */
+        const id = Math.round(number('value', 0));
+        if (target.stateAuthored(id)) target.setState(id, true, true);
+        else target.setStateFromAttacker(id, this);
         break;
+      }
       case 'targetlifeadd':
         target.life = Math.max(0, Math.min(target.maxLife, target.life + number('value', 0)));
         break;
@@ -3349,16 +3383,51 @@ export class FighterRuntime {
        and the knockback velocity is applied when that expires, which is why a
        MUGEN character visibly reacts before it moves. */
 
-    // A throw HitDef redirects the victim into the *attacker's* state
-    // (`p2stateno`, e.g. KFM's 820) instead of a get-hit state. That state owns
-    // the victim's pose, sound and damage from then on, and its SelfState /
-    // gethitvar(isbound) checks release the victim, so no shake timer is set.
-    if (hit.p2StateNo !== null && hit.p2GetP1State) {
+    /* A throw HitDef redirects the victim into the *attacker's* state
+       (`p2stateno`, e.g. KFM's 820) instead of a get-hit state. That state owns
+       the victim's pose, sound and damage from then on, and its SelfState /
+       gethitvar(isbound) checks release the victim, so no shake timer is set.
+
+       `p2getp1state` defaults to on, and a character that ships no such state
+       still has to fall back to its *own* table rather than being dropped: a
+       KFM throw on a plain fighter used to send the victim to "borrowed state
+       821", which nothing owned, so the victim popped back to neutral on the
+       next frame. MUGEN resolves the state in the victim's own files when the
+       attacker's copy does not exist. */
+    const borrowState = hit.p2StateNo !== null
+      && (hit.p2GetP1State ? attacker.resolveState(hit.p2StateNo) !== undefined : false);
+    if (hit.p2StateNo !== null && !borrowState) {
+      this.hitShakeTime = 0;
+      this.pendingHitVelocity = null;
+      this.lastHitVars.isbound = 0;
+      this.setState(hit.p2StateNo, true);
+      this.statetype = this.statetype ?? 'S';
+      this.movetype = 'H';
+      this.physics = 'N';
+      this.ctrl = false;
+      if (hit.p1StateNo !== null && attacker.stateNo !== hit.p1StateNo) {
+        attacker.setState(hit.p1StateNo, true);
+        attacker.hitDef = null;
+      }
+      return;
+    }
+    if (borrowState && hit.p2StateNo !== null) {
       this.hitShakeTime = 0;
       this.pendingHitVelocity = null;
       this.pendingHitState = { stateNo: hit.p2StateNo, owner: attacker };
       this.lastHitVars.isbound = 1;
       this.setStateFromAttacker(hit.p2StateNo, attacker);
+      /* `p1stateno` is the other half of a throw: the *attacker* continues in
+         its own carry state (KFM: 800 -> 810) while the victim runs 820. It was
+         parsed and never acted on, so a throw connected, dropped the victim
+         where they stood and the attacker walked away as if it had whiffed -
+         the whole "pick them up, carry them, throw them down" animation never
+         played. Velocities are kept because the carry state usually sets its
+         own. */
+      if (hit.p1StateNo !== null && attacker.stateNo !== hit.p1StateNo) {
+        attacker.setState(hit.p1StateNo, true);
+        attacker.hitDef = null;
+      }
       this.statetype = this.statetype ?? 'S';
       this.movetype = 'H';
       this.physics = 'N';

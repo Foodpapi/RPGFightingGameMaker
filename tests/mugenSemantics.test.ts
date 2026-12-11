@@ -2,6 +2,7 @@ import { describe, expect, it } from 'vitest';
 import { parseAir } from '../src/fight/mugen/air';
 import { parseCmd } from '../src/fight/mugen/cmd';
 import { parseCns } from '../src/fight/mugen/cns';
+import { evalNumber, type TriggerContext } from '../src/fight/expression';
 
 /* Regression tests for MUGEN syntax the importer used to get wrong. Each case
    here silently broke real characters (Kung Fu Man in particular) even though
@@ -92,6 +93,54 @@ trigger2 = command = "y"
     expect(controller.triggerGroups).toEqual([['command = "x"', 'ctrl'], ['command = "y"']]);
     // `triggers` stays a flat list for editor display.
     expect(controller.triggers).toHaveLength(3);
+  });
+});
+
+describe('MUGEN trigger arguments', () => {
+  /* `gethitvar(isbound)` and `hitdefvar(attr)` take a *name*, not a value.
+     The generic argument parser evaluated a bare identifier as a trigger call
+     first, so `gethitvar(isbound)` looked up hit variable "0" and returned 0,
+     always. KFM's throw guard `!gethitvar(isbound)` therefore fired on the
+     first frame of the throw and released the victim before the carry animation
+     could play, and every `hitdefvar(p1stateno)`-style read in every character
+     was dead. */
+  it('passes bare words to gethitvar and hitdefvar as names', () => {
+    const seen: Array<[string, unknown[]]> = [];
+    const context: TriggerContext = {
+      call: (name, args) => {
+        seen.push([name, args]);
+        // The triggers that would otherwise swallow the word as a call.
+        if (name === 'isbound' || name === 'attr') throw new Error('evaluated as a call');
+        return name === 'gethitvar' || name === 'hitdefvar' ? 1 : 0;
+      },
+      constants: {},
+    };
+    expect(evalNumber('gethitvar(isbound)', context, -1)).toBe(1);
+    expect(evalNumber('hitdefvar(attr)', context, -1)).toBe(1);
+    expect(seen).toEqual([
+      ['gethitvar', ['isbound']],
+      ['hitdefvar', ['attr']],
+    ]);
+    // `!` over the fixed form is what releases a throw victim.
+    expect(evalNumber('!gethitvar(isbound)', context, -1)).toBe(0);
+  });
+
+  it('still evaluates a quoted argument and an expression argument', () => {
+    const seen: Array<[string, unknown[]]> = [];
+    const context: TriggerContext = {
+      call: (name, args) => {
+        seen.push([name, args]);
+        return name === 'gethitvar' ? 7 : 0;
+      },
+      constants: {},
+    };
+    expect(evalNumber('gethitvar("isbound")', context, -1)).toBe(7);
+    // A compound argument is still computed, not taken as text.
+    expect(evalNumber('gethitvar(1 + 1)', context, -1)).toBe(7);
+    expect(seen).toEqual([
+      ['gethitvar', ['isbound']],
+      ['gethitvar', [2]],
+    ]);
   });
 });
 

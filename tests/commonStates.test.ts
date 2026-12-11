@@ -241,6 +241,65 @@ describe('common1.cns behaviour in a match', () => {
     expect(states).not.toContain(5010);
   });
 
+  it('carries a throw through the attacker\'s own states', () => {
+    /* KFM's throw is two halves: `p2stateno = 820` puts the victim in his file,
+       `p1stateno = 810` moves KFM into his own carry state. The carry animation
+       is driven by thirteen TargetBind controllers that place the victim along
+       the arc, then TargetState 821 launches them. */
+    const engine = new FightEngine({
+      stage: stage(),
+      sides: [
+        { fighter: kfm(), ai: false },
+        // A plain fighter with none of KFM's states: the throw still has to
+        // work, by resolving 820/821 against KFM's table on the victim's behalf.
+        { fighter: createNativeFighter({ name: 'Dummy', palette: 'crimson' }), ai: false },
+      ],
+      rounds: 1,
+      timerSeconds: 90,
+      autoStart: true,
+    });
+    for (let i = 0; i < 130; i++) engine.update(neutral(), neutral());
+    const [attacker, victim] = engine.fighters;
+    attacker.x = 300;
+    victim.x = 308;
+    engine.update({ ...neutral(), right: true }, neutral());
+    engine.update({ ...neutral(), right: true }, neutral());
+    engine.update({ ...neutral(), right: true, buttons: ['y'] }, neutral());
+
+    /* The HitDef that grabs sits a few frames into 800, so 810 follows. */
+    if (victim.stateNo !== 820) expect(attacker.stateNo).toBe(800);
+    for (let i = 0; i < 10 && victim.stateNo !== 820; i++) {
+      engine.update({ ...neutral(), right: true }, neutral());
+    }
+    expect(victim.stateNo).toBe(820);
+    expect(attacker.stateNo).toBe(810);
+    /* TargetBind must place the victim and keep the binding. It used to share a
+       case with TargetDrop, so the very first bind released the victim - the
+       throw dropped them where they stood and never did its damage. */
+    expect(victim.lastHitVars.isbound).toBe(1);
+    expect(victim.stateOwner).toBe(attacker);
+    /* KFM's first bind is `pos = 112,0` at 1280x720 localcoord, i.e. ~37 world
+       units in front of him. Before the fix the victim was still where the grab
+       caught them (8 units away) and the binding was already gone. */
+    expect(victim.x).toBeGreaterThan(attacker.x + 20);
+
+    let peak = 0;
+    const states: number[] = [];
+    for (let i = 0; i < 160; i++) {
+      engine.update({ ...neutral(), right: true }, neutral());
+      if (states[states.length - 1] !== victim.stateNo) states.push(victim.stateNo);
+      peak = Math.max(peak, -victim.y);
+    }
+    // Carried, launched, and flung clear of the floor...
+    expect(states).toContain(820);
+    expect(states).toContain(821);
+    expect(peak).toBeGreaterThan(100);
+    // ...it lands, takes the throw's damage and gets up under its own power.
+    expect(victim.life).toBeLessThan(victim.maxLife);
+    expect(victim.stateNo).toBe(0);
+    expect(attacker.stateNo).not.toBe(810);
+  });
+
   it('leaves the loser lying down and gives the winner its own pose', () => {
     // Close enough for a jab to connect (the native punch reaches ~70 units).
     const engine = engineWith(360);
@@ -252,9 +311,12 @@ describe('common1.cns behaviour in a match', () => {
       engine.drainSounds();
     }
     expect(loser.life).toBe(0);
-    // `if !alive { changeState 5050 }` plus the round ending: the body stays on
-    // the floor instead of standing back up to keep fighting.
-    expect(loser.stateNo).toBe(5040);
+    /* `if !alive { changeState 5050 }` plus the round ending: the body stays on
+       the floor instead of standing back up to keep fighting. A KO'd fighter
+       ends in 5150 ("lying defeated") - common1.cns 5110 hands a dead character
+       to 5150 and 5150 has no exit. It used to sit in 5040 and then be pulled
+       through 5120 back to neutral, so a KO'd fighter kept popping up. */
+    expect(loser.stateNo).toBe(5150);
     expect(loser.ctrl).toBe(false);
     // A defeated fighter is out of reach, so the winner cannot combo the body.
     expect(loser.isInvulnerable()).toBe(true);

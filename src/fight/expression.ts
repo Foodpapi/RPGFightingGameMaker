@@ -28,6 +28,16 @@ const BARE_ARG_FUNCS = new Set([
   'pos', 'vel', 'animelem', 'p2bodydist', 'screenpos', 'gethitvar',
 ]);
 
+/* Functions whose argument is a *word*, not a value: `gethitvar(isbound)`,
+   `hitdefvar(attr)`. The generic argument parser evaluates a bare identifier as
+   a trigger call, so `gethitvar(isbound)` used to resolve `isbound` first
+   (giving 0), pass 0 as the argument, and then look up hit-variable "0" - which
+   never exists. Every one of these returned 0, always, so KFM's `SelfState`
+   guard `!gethitvar(isbound)` fired on the first frame of a throw and released
+   the victim before the throw animation could play. The argument is taken as
+   text here instead. */
+const WORD_ARG_FUNCS = new Set(['gethitvar', 'hitdefvar', 'projvar']);
+
 const KEYWORD_STRINGS = new Set(['S', 'C', 'A', 'L', 'N', 'I', 'H', 'U', 'SP', 'SU']);
 
 /** Replace `command = "Name"` with `command("Name")` and their != variants. */
@@ -123,6 +133,11 @@ class Parser {
 
   private next(): Token {
     return this.tokens[this.pos++];
+  }
+
+  /** Look ahead without consuming (`peekAt(1)` is the token after `peek()`). */
+  private peekAt(offset: number): Token {
+    return this.tokens[Math.min(this.pos + offset, this.tokens.length - 1)];
   }
 
   private accept(value: string): boolean {
@@ -298,12 +313,23 @@ class Parser {
         this.next();
         const args: TriggerValue[] = [];
         const rawArgs: string[] = [];
+        const wordArgs = WORD_ARG_FUNCS.has(name.toLowerCase());
         if (!(this.peek().type === 'op' && this.peek().value === ')')) {
           for (;;) {
             const argToken = this.peek();
-            const arg = this.parseTernary();
-            args.push(arg);
-            rawArgs.push(argToken.type === 'ident' || argToken.type === 'str' ? String(arg) : String(arg));
+            /* A bare word argument stays a word: `gethitvar(isbound)` must
+               key on "isbound", not on whatever the trigger `isbound`
+               evaluates to. Quoted and numeric arguments parse as usual. */
+            if (wordArgs && argToken.type === 'ident' && this.peekAt(1).type === 'op'
+                && (this.peekAt(1).value === ')' || this.peekAt(1).value === ',')) {
+              this.next();
+              args.push(argToken.value);
+              rawArgs.push(argToken.value);
+            } else {
+              const arg = this.parseTernary();
+              args.push(arg);
+              rawArgs.push(String(arg));
+            }
             if (this.accept(',')) continue;
             break;
           }

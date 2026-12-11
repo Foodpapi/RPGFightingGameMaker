@@ -393,7 +393,11 @@ describe.skipIf(!existsSync(KFM_DIR))('Kung Fu Man 720 sample', () => {
     // `endRound` -> 3 (the KO close-up) and then `finishMatch` -> 4 (over).
     expect(losing.roundState).toBeGreaterThanOrEqual(3);
     expect(loser.life).toBe(0);
-    expect(loser.stateNo).toBe(5040);
+    /* Defeated means lying there, not cycling. common1.cns 5110 hands a dead
+       fighter to 5150 ("lying defeated") and 5150 has no exit; the engine used
+       to run 5040 -> 5120 -> 0 -> 5040 forever, so a KO'd fighter kept hopping
+       back to his feet. */
+    expect(loser.stateNo).toBe(5150);
     expect(loser.isInvulnerable()).toBe(true);
     // ...and the winner takes the round with its own win pose (180 -> 181).
     expect(losing.fighters[0].stateNo).toBe(180);
@@ -699,22 +703,46 @@ describe.skipIf(!existsSync(KFM_DIR))('Kung Fu Man 720 sample', () => {
       if (victim.stateNo === 820) grabbed = true;
       else engine.update({ ...neutral(), right: true }, neutral());
     }
-    expect(attacker.stateNo).toBe(800);
     expect(grabbed, 'the victim should enter the attacker\'s state 820').toBe(true);
+    /* `p1stateno` in the throw's HitDef moves the *attacker* into its own carry
+       state. It was parsed and never acted on, so the attacker sat in 800 while
+       the victim ran 820 on its own - the carry-and-throw animation never
+       played. */
+    expect(attacker.stateNo).toBe(810);
 
     const attackerSeq: number[] = [];
     const victimSeq: number[] = [];
-    for (let i = 0; i < 120; i++) {
+    let highest = 0;
+    for (let i = 0; i < 200; i++) {
       engine.update({ ...neutral(), right: true }, neutral());
       if (attackerSeq[attackerSeq.length - 1] !== attacker.stateNo) attackerSeq.push(attacker.stateNo);
       if (victimSeq[victimSeq.length - 1] !== victim.stateNo) victimSeq.push(victim.stateNo);
+      highest = Math.max(highest, -victim.y);
     }
     // The throw lands damage, then the victim is released down to the floor and
     // gets up under its own power.
     expect(victim.life).toBeLessThan(victim.maxLife);
+    /* 820 is the bound carry (driven by the attacker's TargetBind controllers,
+       821 the launch into the air). The victim used to be dropped by the first
+       TargetBind because that controller shared a branch with TargetDrop. */
     expect(victimSeq).toContain(820);
-    expect(victimSeq).toContain(5040);
-    expect(victimSeq).toContain(5120);
+    expect(victimSeq).toContain(821);
+    /* 821 launches with `velset = 11.2,-28` at KFM's 1280x720 localcoord, which
+       is 9.33 world units per frame of lift - the victim has to actually leave
+       the floor and come back down. (The native dummy's own height is ~100, so
+       a magic height would be testing the dummy, not the throw.) */
+    expect(highest).toBeGreaterThan(100);
+    /* The dummy is not fatal here, so it lands in 5100 (hit ground) and gets up
+       under its own power - the whole point of `p1stateno` is that the throw
+       completes instead of dropping the victim on the first frame. */
+    expect(victimSeq.some((id) => id >= 5100 && id <= 5120)).toBe(true);
     expect(victim.stateNo).toBe(0);
+    /* ...and the attacker finishes its own throw animation and gets control
+       back. `right` is held throughout, so by the end he is walking (20) -
+       what matters is that the throw released him rather than trapping him in
+       the carry state. */
+    expect(attackerSeq).toContain(810);
+    expect(attacker.stateNo).not.toBe(810);
+    expect(attacker.ctrl).toBe(true);
   });
 });
