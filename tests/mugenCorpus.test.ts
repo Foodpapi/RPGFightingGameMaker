@@ -2,7 +2,7 @@ import { describe, expect, it } from 'vitest';
 import { readFileSync } from 'node:fs';
 import { auditCorpus } from '../src/fight/mugen/corpus';
 import { triggerNames } from '../src/fight/mugen/capability';
-import { ALL_RUNTIME_NAMES, CONTROLLER_NO_OPS, SUPPORTED_TRIGGERS } from '../src/fight/mugen/support';
+import { ALL_RUNTIME_NAMES, CONTROLLER_NO_OPS, PARAMETER_KEYS, SUPPORTED_TRIGGERS } from '../src/fight/mugen/support';
 
 /* A character that "imports" is not the same as a character that *works*.
  *
@@ -23,6 +23,8 @@ import { ALL_RUNTIME_NAMES, CONTROLLER_NO_OPS, SUPPORTED_TRIGGERS } from '../src
 interface Fixture {
   controllers: string[];
   triggers: string[];
+  /** `controller.key` pairs the corpus sets, for parameter coverage. */
+  params?: string[];
 }
 
 const fixtures = JSON.parse(
@@ -33,6 +35,7 @@ const support = {
   known: ALL_RUNTIME_NAMES,
   controllerNoOps: CONTROLLER_NO_OPS,
   triggers: SUPPORTED_TRIGGERS,
+  parameters: PARAMETER_KEYS,
 };
 
 /* One state per character, with every controller and every trigger expression
@@ -47,6 +50,21 @@ const entries = Object.entries(fixtures).map(([name, fixture]) => {
     // A second state carries the expressions, on a controller every character
     // already has, so the trigger half is scored without inventing a name.
     states.push({ id: 1, controllers: [{ type: 'changestate', triggers: fixture.triggers }] });
+  }
+  if (fixture.params && fixture.params.length > 0) {
+    /* Parameter coverage is scored through real controllers: group the keys by
+       the controller they belong to and hand each group to one controller. */
+    const byController = new Map<string, { key: string; value: string }[]>();
+    for (const entry of fixture.params) {
+      const [controller, key] = entry.split('.');
+      const list = byController.get(controller!) ?? [];
+      list.push({ key: key!, value: '1' });
+      byController.set(controller!, list);
+    }
+    states.push({
+      id: 2,
+      controllers: [...byController].map(([type, params]) => ({ type, triggers: [] as string[], params })),
+    });
   }
   return { name, states };
 });
@@ -88,6 +106,22 @@ describe('real-character corpus', () => {
       const unexpected = gaps.filter(real);
       expect(unexpected, `${name} has new gaps: ${unexpected.join(', ')}`).toEqual([]);
     }
+  });
+
+  it('reads the parameters real characters set on behaviour controllers', () => {
+    /* A controller can be fully implemented and still ignore half its
+       parameters - the helper spawns, the explod appears, and the one key the
+       author depended on is silently dropped. This floor exists so parameter
+       coverage cannot quietly regress. Raise it as gaps close.
+
+       Note the fixture counts each *distinct* key once, whereas
+       `npm run audit:corpus` weights by how often a key is actually set, so the
+       CLI reports a higher number (71%) than this floor. Both are useful: the
+       CLI says how much of a typical character is affected, this says how many
+       distinct features are missing. */
+    const report = auditCorpus(entries, support);
+    expect(report.totals.parameterReferences).toBeGreaterThan(0);
+    expect(report.parameterCoverage).toBeGreaterThanOrEqual(0.42);
   });
 
   it('parses comparison right-hand sides out of trigger expressions', () => {

@@ -19,9 +19,19 @@ export interface TriggerContext {
    * evaluator for the remaining expression. Returning null/undefined means the
    * target does not exist, and the whole expression is false.
    */
+  /**
+   * Resolve a redirection pointer.
+   *
+   * `helper(id, index)` and `target(id, index)` take two arguments in Ikemen
+   * (`compiler.go` OC_helper/OC_target pop both). The first narrows by id, the
+   * second picks among the matches, so both must survive the split - a
+   * `helper(7, 2)` that collapsed to id 7 picked the newest helper with that id
+   * and read the wrong character's state.
+   */
   redirect?: (
     target: string,
     index: number | null,
+    subIndex: number | null,
   ) => ((source: string) => TriggerValue) | null;
 }
 
@@ -57,7 +67,7 @@ const KEYWORD_STRINGS = new Set(['S', 'C', 'A', 'L', 'N', 'I', 'H', 'U', 'SP', '
    of the expression - so `enemy, life > 0` meant "an enemy exists" and
    `enemy, life <= 0` meant the same thing, which silently inverts whatever the
    character's author wrote. */
-const REDIRECTION = /^\s*(enemy|enemynear|player|target|partner|root|parent|helper|p2|p3|p4)\s*(\(\s*(-?\d+)\s*\))?\s*,\s*(.+)$/is;
+const REDIRECTION = /^\s*(enemy|enemynear|player|target|partner|root|parent|helper|p2|p3|p4)\s*(?:\(\s*(-?\d+)\s*(?:,\s*(-?\d+)\s*)?\))?\s*,\s*(.+)$/is;
 
 function preprocess(source: string): string {
   let result = source;
@@ -68,12 +78,15 @@ function preprocess(source: string): string {
 }
 
 /** Split `player(2), life > 0` into its redirection target and the rest. */
-export function splitRedirection(source: string): { target: string; index: number | null; rest: string } | null {
+export function splitRedirection(
+  source: string,
+): { target: string; index: number | null; subIndex: number | null; rest: string } | null {
   const match = REDIRECTION.exec(source);
   if (!match) return null;
   return {
     target: match[1].toLowerCase(),
-    index: match[3] === undefined ? null : Number(match[3]),
+    index: match[2] === undefined ? null : Number(match[2]),
+    subIndex: match[3] === undefined ? null : Number(match[3]),
     rest: match[4],
   };
 }
@@ -158,7 +171,7 @@ class Parser {
     this.redirectTarget = redirection;
   }
 
-  private redirectTarget: { target: string; index: number | null; rest: string } | null = null;
+  private redirectTarget: { target: string; index: number | null; subIndex: number | null; rest: string } | null = null;
 
   parse(): TriggerValue {
     const value = this.parseTernary();
@@ -168,7 +181,11 @@ class Parser {
        what MUGEN reports - returning the handle would be a different bug. */
     const redirect = this.context.redirect;
     if (!redirect) return 0;
-    const resolved = redirect(this.redirectTarget.target, this.redirectTarget.index);
+    const resolved = redirect(
+      this.redirectTarget.target,
+      this.redirectTarget.index,
+      this.redirectTarget.subIndex,
+    );
     if (!resolved) return 0;
     return resolved(this.redirectTarget.rest);
   }

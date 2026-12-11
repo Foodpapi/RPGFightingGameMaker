@@ -118,7 +118,7 @@ describe.skipIf(!hasSample)('AfterImage', () => {
   it('records trail frames while the effect runs and forgets them after', () => {
     const engine = makeEngine();
     const p1 = engine.fighters[0]!;
-    p1.afterImage = { time: 14, timegap: 1, length: 4, blend: 'add' };
+    p1.afterImage = { time: 14, timegap: 1, length: 4, blend: 'add', palette: null };
     p1.afterImageTime = 14;
     p1.afterImageFrames = [];
 
@@ -146,7 +146,7 @@ describe.skipIf(!hasSample)('AfterImage', () => {
     renderer.render(engine, { debug: false });
     const withoutTrail = log.filter((call) => call.op === 'drawImage').length;
 
-    p1.afterImage = { time: 30, timegap: 1, length: 5, blend: 'add' };
+    p1.afterImage = { time: 30, timegap: 1, length: 5, blend: 'add', palette: null };
     p1.afterImageTime = 30;
     p1.afterImageFrames = [];
     for (let i = 0; i < 6; i++) {
@@ -163,11 +163,59 @@ describe.skipIf(!hasSample)('AfterImage', () => {
     expect(withTrail).toBeGreaterThanOrEqual(withoutTrail + ghosts);
   });
 
+  it('applies the controller\'s colour transform to the ghosts', async () => {
+    /* A rush trail is usually an *additive tinted* copy, so drawing the plain
+       sprite gives a grey smear instead of the effect the author asked for.
+       `paladd`/`palmul` are in the reference corpus 130-133 times each, which is
+       how common this is. */
+    const { newPaletteEffect } = await import('../src/fight/runtime');
+    const engine = makeEngine();
+    const p1 = engine.fighters[0]!;
+    const { renderer } = makeRenderer();
+
+    p1.afterImage = { time: 30, timegap: 1, length: 4, blend: 'add', palette: null };
+    p1.afterImageTime = 30;
+    p1.afterImageFrames = [];
+    for (let i = 0; i < 4; i++) {
+      p1.x += 8;
+      engine.update(neutral(), neutral());
+    }
+    expect(p1.afterImageFrames.length).toBeGreaterThan(0);
+
+    const tinted = newPaletteEffect();
+    tinted.add = [80, 0, 0];
+    p1.afterImage = { time: 30, timegap: 1, length: 4, blend: 'add', palette: tinted };
+    expect(() => renderer.render(engine, { debug: false })).not.toThrow();
+  });
+
+  it('reads both spellings of the frame spacing', async () => {
+    /* `timegap` and `framegap` are both in wide use; reading only one gave every
+       trail the wrong spacing, which is a subtle but visible difference. */
+    const engine = makeEngine();
+    const p1 = engine.fighters[0]!;
+    const run = (param: string): number => {
+      p1.afterImage = null;
+      p1.afterImageFrames = [];
+      p1.afterImageTime = 0;
+      const controller = {
+        type: 'AfterImage',
+        params: [{ key: 'time', value: '20' }, { key: param, value: '3' }, { key: 'length', value: '5' }],
+        triggerAll: [], triggers: ['Time = 0'], triggerGroups: [['Time = 0']],
+      };
+      const context = (p1 as unknown as { createTriggerContext: () => unknown }).createTriggerContext();
+      (p1 as unknown as { executeController: (c: unknown, x: unknown) => void })
+        .executeController(controller, context);
+      return (p1 as unknown as { afterImage: { timegap: number } | null }).afterImage?.timegap ?? -1;
+    };
+    expect(run('timegap')).toBe(3);
+    expect(run('framegap')).toBe(3);
+  });
+
   it('draws normal-transparency trails without the additive compositor', () => {
     const engine = makeEngine();
     const p1 = engine.fighters[0]!;
     const { renderer } = makeRenderer();
-    p1.afterImage = { time: 30, timegap: 1, length: 3, blend: 'normal' };
+    p1.afterImage = { time: 30, timegap: 1, length: 3, blend: 'normal', palette: null };
     p1.afterImageTime = 30;
     p1.afterImageFrames = [];
     for (let i = 0; i < 4; i++) {

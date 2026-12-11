@@ -13,6 +13,7 @@ import { join, relative } from 'node:path';
 import { getBuiltinStage } from '../src/data/art';
 import { FightStage, Fighter, StateController } from '../src/data/types';
 import { FightEngine } from '../src/fight/engine';
+import type { ResolvedHitDef } from '../src/fight/runtime';
 import { createNativeFighter } from '../src/fight/nativeArt';
 import { importMugenFighter, MugenFile } from '../src/fight/mugen/import';
 
@@ -66,8 +67,17 @@ function controller(type: string, params: Record<string, string>, trigger = 'Tim
  * Give KFM a spawn state and a helper body state. The ids are deliberately high
  * and unused: pushing a duplicate state id is silently ignored by the runtime.
  */
-function withHelperStates(kfm: Fighter, options: { pos?: string; removeTime?: string; attack?: boolean } = {}): Fighter {
-  const { pos = '120,-50', removeTime = '60', attack = false } = options;
+function withHelperStates(
+  kfm: Fighter,
+  options: {
+    pos?: string;
+    removeTime?: string;
+    attack?: boolean;
+    /** Extra Helper controller parameters, spliced in verbatim. */
+    params?: Record<string, string>;
+  } = {},
+): Fighter {
+  const { pos = '120,-50', removeTime = '60', attack = false, params = {} } = options;
   kfm.states.push({
     id: 7000,
     name: 'Test Spawn',
@@ -76,7 +86,7 @@ function withHelperStates(kfm: Fighter, options: { pos?: string; removeTime?: st
     physics: 'S',
     anim: 0,
     ctrl: false,
-    controllers: [controller('Helper', { stateno: '7010', id: '42', pos, removetime: removeTime })],
+    controllers: [controller('Helper', { stateno: '7010', id: '42', pos, removetime: removeTime, ...params })],
   });
   kfm.states.push({
     id: 7010,
@@ -163,6 +173,125 @@ describe('Helper controller', () => {
     expect(helper.stateNo).toBe(7011);
     // ...and the parent is untouched by that transition.
     expect(engine.fighters[0].stateNo).toBe(7000);
+  });
+
+  it('carries the identity parameters Ikemen accepts', () => {
+    /* Ikemen's Helper controller takes 36 parameters. The ones that change what
+       a helper *is* - rather than merely where it starts - are the ones that
+       decide whether a clone fights or an effect stands still, so they are
+       checked against the spawned runtime rather than against the parser. */
+    const kfm = withHelperStates(importMugenFighter(loadFolder(KFM_DIR), 'kfm720.def').value, {
+      params: {
+        helpertype: '1',
+        name: 'Shadow',
+        ownpal: '1',
+        immortal: '1',
+        inheritjuggle: '3',
+        pausemovetime: '12',
+        supermovetime: '8',
+        remappal: '1, 4',
+        'pos.z': '7',
+      },
+    });
+    const engine = engineWith(kfm);
+    settle(engine);
+    engine.update(neutral(), neutral());
+    engine.fighters[0].setState(7000, true);
+    engine.update(neutral(), neutral());
+
+    const helper = engine.helpers[0];
+    expect(helper.helperType, 'helpertype distinguishes a player clone').toBe(1);
+    expect(helper.helperName).toBe('Shadow');
+    expect(helper.ownPal).toBe(true);
+    expect(helper.immortal).toBe(true);
+    expect(helper.inheritJuggle).toBe(3);
+    expect(helper.pauseMovetime).toBe(12);
+    expect(helper.superMovetime).toBe(8);
+    expect(helper.remapPal).toEqual({ source: 1, dest: 4 });
+    // The third `pos` value is a draw-order depth offset, not a physics axis.
+    expect(helper.depth).toBe(engine.fighters[0].depth + 7);
+    // `HelperType` reads back what the controller stored.
+    const read = (helper as unknown as { callTrigger: (n: string, a: unknown[]) => number }).callTrigger('helpertype', []);
+    expect(read).toBe(1);
+  });
+
+  it('honours defaults when the optional parameters are absent', () => {
+    const kfm = withHelperStates(importMugenFighter(loadFolder(KFM_DIR), 'kfm720.def').value);
+    const engine = engineWith(kfm);
+    settle(engine);
+    engine.update(neutral(), neutral());
+    engine.fighters[0].setState(7000, true);
+    engine.update(neutral(), neutral());
+
+    const helper = engine.helpers[0];
+    expect(helper.helperType, 'a plain Helper is type 0, not 1').toBe(0);
+    expect(helper.ownPal).toBe(false);
+    expect(helper.immortal).toBe(false);
+    expect(helper.remapPal).toBeNull();
+  });
+
+  it('inherits the spawner\'s palette slot unless ownpal is set', () => {
+    /* A shadow clone is supposed to match its owner. The bundled sample ships no
+       alternate palettes, so the slot is set by hand here and the *rule* is
+       asserted: without `ownpal` the helper copies the spawner's slot, with it
+       the helper keeps its own. */
+    const spawn = (params: Record<string, string>): { slot: string | null; ownPal: boolean } => {
+      const kfm = withHelperStates(importMugenFighter(loadFolder(KFM_DIR), 'kfm720.def').value, { params });
+      // Give the character an alternate palette slot to inherit.
+      kfm.palettes = { ...(kfm.palettes ?? {}), pal2: { ...kfm.sprites } };
+      const engine = engineWith(kfm);
+      settle(engine);
+      engine.update(neutral(), neutral());
+      engine.fighters[0].setPaletteSlot('pal2');
+      engine.fighters[0].setState(7000, true);
+      engine.update(neutral(), neutral());
+      const helper = engine.helpers[0];
+      return { slot: helper.paletteSlot, ownPal: helper.ownPal };
+    };
+
+    const inherited = spawn({});
+    expect(inherited.ownPal).toBe(false);
+    expect(inherited.slot, 'a plain helper wears the spawner palette').toBe('pal2');
+
+    const own = spawn({ ownpal: '1' });
+    expect(own.ownPal).toBe(true);
+    expect(own.slot, 'ownpal keeps the helper on its own palette').toBeNull();
+  });
+
+  it('keeps an immortal helper alive through damage it would otherwise die of', () => {
+    /* A helper spawns with 1 life. Without `immortal` the first jab kills it,
+       which is why so many community "shield" helpers vanished on contact. */
+    const kfm = withHelperStates(importMugenFighter(loadFolder(KFM_DIR), 'kfm720.def').value, {
+      params: { immortal: '1' },
+    });
+    const engine = engineWith(kfm);
+    settle(engine);
+    engine.update(neutral(), neutral());
+    engine.fighters[0].setState(7000, true);
+    engine.update(neutral(), neutral());
+    const helper = engine.helpers[0];
+    const attacker = engine.fighters[1];
+
+    // Apply a hit that would certainly kill a 1-life helper.
+    const hit: ResolvedHitDef = {
+      attr: 'S, NA', guardFlags: 'MA',
+      damage: 500, guardDamage: 0, dizzyPoints: 0, guardPoints: 0,
+      pauseAttacker: 3, pauseDefender: 3,
+      groundType: 'High', groundHittime: 12, airHittime: 12,
+      animType: 'light', airAnimType: 'light', fallAnimType: 'light',
+      groundSlideTime: 0, airSlideTime: 0,
+      groundVelocity: [-2, 0], airVelocity: [-2, 0], guardVelocity: [1, 0],
+      yaccel: 0.5,
+      fall: false, fallRecover: false, fallRecoverTime: 0,
+      p2StateNo: null, p1StateNo: null, p2GetP1State: false,
+      getPower: [0, 0], givePower: [0, 0],
+      hitSound: 0, hitSoundIndex: 0, guardSound: 0, guardSoundIndex: 0,
+      sparkNo: 0, sparkOffset: [0, 0], airGuard: false,
+    };
+    helper.applyHit(attacker, hit);
+
+    expect(helper.life, 'immortality floors life at 1').toBeGreaterThanOrEqual(1);
+    expect(helper.dead).toBe(false);
   });
 
   it('reaps the helper when removetime expires', () => {

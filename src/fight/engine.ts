@@ -346,18 +346,67 @@ export class FightEngine implements FightWorld {
       keyCtrl: evalNumber(get('keyctrl') ?? '0', context, 0) !== 0,
       life: 1,
       startPower: 0,
+      /* The identity and lifetime parameters. Ikemen's Helper controller takes
+         36 of these; the ones below are the ones that change what a helper
+         *is* rather than merely where it starts. A helper that spawns as the
+         wrong type is the difference between a clone that fights and an
+         effect that stands still. */
+      helperType: Math.round(evalNumber(get('helpertype') ?? '0', context, 0)),
+      helperName: (get('name') ?? '').replace(/^"|"$/g, ''),
+      ownPal: evalNumber(get('ownpal') ?? '0', context, 0) !== 0,
+      immortal: evalNumber(get('immortal') ?? '0', context, 0) !== 0,
+      inheritJuggle: Math.round(evalNumber(get('inheritjuggle') ?? '0', context, 0)),
+      pauseMovetime: Math.round(evalNumber(get('pausemovetime') ?? '0', context, 0)),
+      superMovetime: Math.round(evalNumber(get('supermovetime') ?? '0', context, 0)),
     });
     helper.x = baseX + px * parent.facing;
     helper.y = baseY + py;
+    /* `pos` takes a third value in Ikemen: the depth (z) offset, used by helpers
+       that stand in front of or behind the spawner. It is a draw-order offset
+       here, not a physics axis. Applied after the base depth copy below so the
+       offset is not immediately overwritten. */
+    const pzRaw = get('pos.z') ?? posList[2];
+    /* `remappal = source, dest` names two palette slots. A helper that spawns
+       with the wrong palette is instantly recognisable on screen, so the pair is
+       parsed as a MUGEN list rather than through `evalNumber` (which would read
+       the whole compound as 0). */
+    const remapList = splitMugenList(get('remappal') ?? '');
+    if (remapList.length >= 2) {
+      helper.remapPal = {
+        source: Math.round(evalNumber(remapList[0]!, context, 0)),
+        dest: Math.round(evalNumber(remapList[1]!, context, 0)),
+      };
+    }
     // `facing = 1`/`-1` pins it; anything else inherits the parent's facing.
     const facingRaw = get('facing');
     helper.facing = facingRaw === undefined
       ? parent.facing
       : (evalNumber(facingRaw, context, 1) >= 0 ? 1 : -1);
-    helper.depth = parent.depth;
-    // `xscale`/`size` scale the drawn art relative to the parent.
-    const xscale = evalNumber(get('xscale') ?? '1', context, 1);
-    const yscale = evalNumber(get('yscale') ?? get('xscale') ?? '1', context, 1);
+    helper.depth = parent.depth + (pzRaw === undefined ? 0 : evalNumber(pzRaw, context, 0));
+    /* `ownpal`: a helper without it draws with the *spawner's* palette, which is
+       why a shadow clone matches its owner. With `ownpal = 1` it keeps its own
+       colouring - and `remappal = source, dest` then picks the slot. Getting
+       this backwards makes every clone the wrong colour, which is immediately
+       visible and very common in characters with a "dark clone" move. */
+    if (!helper.ownPal && parent.paletteSlot) {
+      helper.setPaletteSlot(parent.paletteSlot);
+    }
+    if (helper.remapPal && !helper.setPaletteSlot(`pal${helper.remapPal.dest}`)) {
+      // A `dest` that names a slot the character does not ship falls back to the
+      // spawner's palette rather than to an unstyled sprite.
+      if (parent.paletteSlot) helper.setPaletteSlot(parent.paletteSlot);
+    }
+    /* Scale the drawn art relative to the parent. Characters spell this
+       `size.xscale` far more often than the bare `xscale` (91 references vs a
+       handful in the reference corpus), and a helper that silently spawned at
+       1.0 when the author asked for 0.5 is visibly the wrong size. `size` as a
+       plain number is MUGEN's older shorthand for both axes. */
+    const xscale = evalNumber(get('size.xscale') ?? get('xscale') ?? get('size') ?? '1', context, 1);
+    const yscale = evalNumber(
+      get('size.yscale') ?? get('yscale') ?? get('size.xscale') ?? get('xscale') ?? get('size') ?? '1',
+      context,
+      1,
+    );
     helper.scaleMul = Math.max(0.05, Math.min(10, xscale));
     helper.scaleMulY = Math.max(0.05, Math.min(10, yscale));
     // `removetime` (and friends) bound the helper's life; -1 means unlimited.
@@ -413,6 +462,19 @@ export class FightEngine implements FightWorld {
       if (helper.dead) continue;
       // `keyctrl = 0` (the default) means the helper never sees the pad.
       helper.tick(this.snapshotFor(helper, 2 + i, neutralFightInput()));
+      /* A bound helper rides its anchor. Applied after the tick so the state
+         machine still ran (and can unbind or re-bind from inside), but before
+         collision so the helper is where it will be drawn and hit. */
+      if (helper.bind) {
+        const anchor = helper.bind.anchor;
+        helper.x = anchor.x + helper.bind.offsetX;
+        helper.y = anchor.y + helper.bind.offsetY;
+        if (helper.bind.time > 0) {
+          helper.bind.time--;
+          if (helper.bind.time === 0) helper.bind = null;
+        }
+        if (anchor.dead) helper.bind = null;
+      }
       if (helper.helperLife > 0) {
         helper.helperLife--;
         if (helper.helperLife === 0) helper.dead = true;
@@ -427,14 +489,16 @@ export class FightEngine implements FightWorld {
     this.explods = this.explods.filter((explod) => {
       if (explod.owner !== owner) return true;
       if (helpers && !explod.helper) return true;
-      return id !== null && explod.animNo !== id;
+      // `id` selects an explod by the id it was spawned with; without one,
+      // MUGEN removes only the explods that have no id at all.
+      return id !== null && explod.id !== id;
     });
   }
 
   setExplodBindTime(owner: FighterRuntime, id: number | null, value: number): void {
     for (const explod of this.explods) {
       if (explod.owner !== owner) continue;
-      if (id !== null && explod.animNo !== id) continue;
+      if (id !== null && explod.id !== id) continue;
       explod.life = Math.max(0, explod.life + value);
     }
   }
@@ -539,6 +603,13 @@ export class FightEngine implements FightWorld {
     const bindTime = Math.round(evalNumber(get('bindtime') ?? '1', context, 1));
     this.explods.push({
       owner,
+      id: get('id') === undefined ? null : Math.round(evalNumber(get('id') ?? '0', context, 0)),
+      /* `sprpriority` decides the side of the fighters an explod draws on. The
+         `ontop`/`under` flags are honoured too, since characters still use
+         them, but priority is the general mechanism and it wins. */
+      sprPriority: get('sprpriority') !== undefined
+        ? Math.round(evalNumber(get('sprpriority') ?? '0', context, 0))
+        : (evalNumber(get('ontop') ?? get('under') ?? '0', context, 0) !== 0 ? 1 : 0),
       animNo,
       x: anchored.x,
       y: anchored.y,

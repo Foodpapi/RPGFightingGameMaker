@@ -6,7 +6,7 @@
 import { AnimFrame, FighterAnimation, FighterSprite, StageLayer } from '../data/types';
 import { FightEngine } from './engine';
 import {
-  ExplodInstance, FighterRuntime, ProjectileInstance,
+  ExplodInstance, FighterRuntime, PaletteEffect, ProjectileInstance,
   paletteIsNeutral, paletteKey, paletteLut,
 } from './runtime';
 
@@ -175,7 +175,13 @@ export class FightRenderer {
     const layers = [...stage.layers].sort((a, b) => a.z - b.z);
     for (const layer of layers) if (layer.layerNo === 0) this.drawLayer(layer, engine);
 
+    /* Explicitly-behind explods first, then the ones at negative priority, so a
+       character that only sets `sprpriority = -1` still gets its shadow and dust
+       under the fighters it belongs to. */
     for (const explod of engine.explods) if (explod.behind) this.drawExplod(explod, engine);
+    for (const explod of engine.explods) {
+      if (!explod.behind && explod.sprPriority < 0) this.drawExplod(explod, engine);
+    }
 
     const fighters = [...engine.fighters].sort((a, b) => {
       // Sprite priority combines the state's own value with any SprPriority
@@ -194,7 +200,9 @@ export class FightRenderer {
     }
     for (const projectile of engine.projectiles) this.drawProjectile(projectile, engine);
 
-    for (const explod of engine.explods) if (!explod.behind) this.drawExplod(explod, engine);
+    for (const explod of engine.explods) {
+      if (!explod.behind && explod.sprPriority >= 0) this.drawExplod(explod, engine);
+    }
     for (const layer of layers) if (layer.layerNo === 1) this.drawLayer(layer, engine);
     for (const spark of engine.sparks) this.drawSpark(spark.x, spark.y, engine, spark.kind, spark.color, spark.life / spark.maxLife, spark.size);
 
@@ -296,6 +304,17 @@ export class FightRenderer {
    * or the environment cannot recolour - the character must never vanish
    * because a colour transform could not be applied.
    */
+  /** `tinted` for an arbitrary effect, used by the AfterImage trail. */
+  private tintedWith(
+    effect: PaletteEffect,
+    engine: FightEngine,
+    src: string,
+    image: HTMLImageElement,
+  ): HTMLImageElement {
+    if (paletteIsNeutral(effect)) return image;
+    return this.applyLut(effect, engine, src, image);
+  }
+
   private tinted(
     fighter: FighterRuntime,
     engine: FightEngine,
@@ -304,6 +323,16 @@ export class FightRenderer {
   ): HTMLImageElement {
     const effect = fighter.activePalette();
     if (!effect || paletteIsNeutral(effect)) return image;
+    return this.applyLut(effect, engine, src, image);
+  }
+
+  /** Build (or reuse) the colour LUT for `effect` and map `image` through it. */
+  private applyLut(
+    effect: PaletteEffect,
+    engine: FightEngine,
+    src: string,
+    image: HTMLImageElement,
+  ): HTMLImageElement {
     const tick = engine.frame ?? 0;
     const lutKey = paletteKey(effect, tick);
     let lut = lutCache.get(lutKey);
@@ -399,7 +428,13 @@ export class FightRenderer {
       const sprite = fighter.spriteFor(frame.sprite);
       const image = sprite ? getImage(sprite.src) : null;
       if (!sprite || !image) continue;
-      const artwork = this.tinted(fighter, engine, sprite.src, image);
+      /* A trail's own colour transform wins over the fighter's PalFX: a rush
+         trail is usually an additive tinted copy, and applying the character's
+         tint instead drew a grey smear. Falls back to the fighter's palette when
+         the AfterImage asked for no transform. */
+      const artwork = effect.palette
+        ? this.tintedWith(effect.palette, engine, sprite.src, image)
+        : this.tinted(fighter, engine, sprite.src, image);
       // Oldest first: index 0 is the faintest.
       const fade = ((i + 1) / (frames.length + 1)) * 0.5;
       const cx = this.screenX(ghost.x, engine);

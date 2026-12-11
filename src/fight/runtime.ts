@@ -212,6 +212,24 @@ export function paletteIsNeutral(effect: PaletteEffect | null): boolean {
 
 export interface ExplodInstance {
   owner: FighterRuntime;
+  /**
+   * `id` from the spawning Explod/ModifyExplod.
+   *
+   * Without it, `RemoveExplod`/`ExplodBindTime`/`ModifyExplod` could only match
+   * on the animation number, so a character that spawns two explods from the
+   * same animation and then removes one by id removed both - or neither. The
+   * corpus sets an explod id 837 times, which is how central it is.
+   */
+  id: number | null;
+  /**
+   * `sprpriority`: draw order relative to the fighters.
+   *
+   * Positive draws in front of the characters, negative behind them. Characters
+   * use it constantly (1410 references in the reference corpus) for hit sparks,
+   * ground shadows and dust; folding it into the single `ontop` flag meant every
+   * one of those drew on the wrong side of the fighter it belonged to.
+   */
+  sprPriority: number;
   animNo: number;
   x: number;
   y: number;
@@ -264,6 +282,20 @@ export interface ResolvedHitDef {
   pauseAttacker: number;
   pauseDefender: number;
   groundType: string;
+  /**
+   * `animtype` / `air.animtype` / `fall.animtype`: the hit *animation* class.
+   *
+   * `animtype = Back` is what makes a hit read as a knockback rather than a
+   * stagger, and it is set on 565 hits in the reference corpus. The engine
+   * previously inferred the reaction purely from velocity, so a `Back` hit and a
+   * `Medium` hit with similar velocity looked identical.
+   */
+  animType: 'light' | 'medium' | 'hard' | 'back' | 'up' | 'diagup';
+  airAnimType: 'light' | 'medium' | 'hard' | 'back' | 'up' | 'diagup';
+  fallAnimType: 'light' | 'medium' | 'hard' | 'back' | 'up' | 'diagup';
+  /** `ground.slidetime` / `air.slidetime`: ticks of slide before recovery. */
+  groundSlideTime: number;
+  airSlideTime: number;
   groundHittime: number;
   airHittime: number;
   groundVelocity: [number, number];
@@ -392,6 +424,21 @@ export interface FighterRuntimeOptions {
   helperIndex?: number;
   /** `keyctrl = 0` (default for helpers): ignore the player's input entirely. */
   keyCtrl?: boolean;
+  /** `helpertype`: 0 normal (default), 1 player-type, 2 projectile attached. */
+  helperType?: number;
+  /** `name = "..."`: a helper's own name, read by `HelperName`. */
+  helperName?: string;
+  /** `ownpal`: the helper keeps its own palette instead of the spawner's. */
+  ownPal?: boolean;
+  /** `immortal`: the helper cannot be killed, only removed. */
+  immortal?: boolean;
+  /** `inheritjuggle`: the helper starts with this juggle counter. */
+  inheritJuggle?: number;
+  /** `pausemovetime`/`supermovetime`: ticks a helper keeps moving while paused. */
+  pauseMovetime?: number;
+  superMovetime?: number;
+  /** `remappal`: the palette slot this helper draws with. */
+  remapPal?: { source: number; dest: number } | null;
 }
 
 /* ------------------------------- helpers -------------------------------- */
@@ -519,6 +566,15 @@ export function resolveHitDef(
     ? evalNumber(get('guardpoints') ?? '0', context, 0)
     : Math.trunc(guardMul * damageForPower);
   const groundType = (get('ground.type') ?? 'High').toUpperCase();
+  /* MUGEN spells the animation class as a word (Light/Medium/Hard/Back/Up) or
+     as a number 0-5 in the same order. */
+  const animTypeOf = (raw: string | undefined, fallback: string): 'light' | 'medium' | 'hard' | 'back' | 'up' | 'diagup' => {
+    const value = (raw ?? fallback).trim().toLowerCase();
+    const names = ['light', 'medium', 'hard', 'back', 'up', 'diagup'] as const;
+    const numeric = Number(value);
+    if (Number.isFinite(numeric) && numeric >= 0 && numeric < names.length) return names[Math.trunc(numeric)]!;
+    return (names as readonly string[]).includes(value) ? (value as typeof names[number]) : 'light';
+  };
   const attr = (get('attr') ?? 'S, NA').toUpperCase();
   const guardFlags = (get('guardflag') ?? 'MA').toUpperCase();
   const fall = evalNumber(get('fall') ?? '0', context, 0) !== 0;
@@ -542,6 +598,11 @@ export function resolveHitDef(
     pauseAttacker: pauseValues[0] ?? 2,
     pauseDefender: pauseValues[1] ?? 2,
     groundType,
+    animType: animTypeOf(get('animtype'), 'light'),
+    airAnimType: animTypeOf(get('air.animtype') ?? get('animtype'), 'light'),
+    fallAnimType: animTypeOf(get('fall.animtype') ?? get('air.animtype') ?? get('animtype'), 'light'),
+    groundSlideTime: evalNumber(get('ground.slidetime') ?? '0', context, 0),
+    airSlideTime: evalNumber(get('air.slidetime') ?? get('ground.slidetime') ?? '0', context, 0),
     groundHittime: evalNumber(get('ground.hittime') ?? '12', context, 12),
     airHittime: evalNumber(get('air.hittime') ?? get('ground.hittime') ?? '12', context, 12),
     groundVelocity: scaled(pairOf(groundVel, 0)),
@@ -689,7 +750,25 @@ export class FighterRuntime {
   /** `Width` controller overrides for the push box, if the character sets them. */
   private width = { front: 34, back: 34 };
   /** `AfterImage` / `AfterImageTime` — purely visual, tracked for the renderer. */
-  afterImage: { time: number; timegap: number; length: number; blend: 'add' | 'normal' } | null = null;
+  /**
+   * The active `AfterImage` effect.
+   *
+   * MUGEN's AfterImage takes a full colour transform (`paladd`, `palmul`,
+   * `palbright`, `palcontrast`, `palpostbright`, `palcolor`), not just a blend
+   * mode. Characters use it heavily: a rush trail is usually an *additive tinted*
+   * copy, so drawing the plain sprite gives a grey smear instead of the effect
+   * the author asked for. The transform is stored as a `PaletteEffect` and
+   * reuses the renderer's existing palette LUT, so a trail costs no extra code
+   * path.
+   */
+  afterImage: {
+    time: number;
+    timegap: number;
+    length: number;
+    blend: 'add' | 'normal';
+    /** Colour transform applied to every ghost. */
+    palette: PaletteEffect | null;
+  } | null = null;
   afterImageTime = 0;
   /**
    * Trail frames recorded while an `AfterImage` is active.
@@ -799,6 +878,45 @@ export class FighterRuntime {
   /** `id` passed to the Helper controller (`NumHelper(id)`, `IsHelper(id)`). */
   helperId = 0;
   helperIndex = 0;
+  /**
+   * `helpertype`: 0 normal, 1 player-type, 2 projectile-type.
+   *
+   * The distinction changes what the helper counts as: a player-type helper
+   * answers `PlayerID`-style questions like a character, and a projectile-type
+   * one is not counted by `NumHelper`. Reading it from a constant (as before)
+   * made every helper claim to be type 1.
+   */
+  helperType = 0;
+  /** A helper's own `name`, read by `HelperName`. */
+  helperName = '';
+  /** `ownpal`: draw with the helper's own palette rather than the spawner's. */
+  ownPal = false;
+  /** `immortal`: cannot be killed by damage, only removed or timed out. */
+  immortal = false;
+  /** `inheritjuggle`: start with the spawner's juggle counter. */
+  inheritJuggle = 0;
+  /** Ticks this helper keeps acting while the game is paused. */
+  pauseMovetime = 0;
+  superMovetime = 0;
+  /** `remappal`: source/dest palette slots for this helper. */
+  remapPal: { source: number; dest: number } | null = null;
+  /**
+   * Active `BindToParent` / `BindToTarget` attachment.
+   *
+   * A bound helper keeps a fixed offset from its anchor and follows it as it
+   * moves. This is how most "aura", "shield" and "attached clone" helpers are
+   * built - the state machine keeps running, but the body rides along. Treating
+   * the controllers as no-ops left those helpers standing at their spawn point
+   * while the character walked away, which reads as the effect being broken.
+   */
+  bind: {
+    anchor: FighterRuntime;
+    /** Offset in world units from the anchor, frozen at bind time. */
+    offsetX: number;
+    offsetY: number;
+    /** Ticks remaining; -1 means until the helper's own state unbinds it. */
+    time: number;
+  } | null = null;
   /** Root of the spawn chain (the real fighter), used by RootVar and RootDist. */
   root: FighterRuntime | null = null;
   /** `keyctrl`: a helper ignores the player's input unless it asks for it. */
@@ -890,6 +1008,14 @@ export class FighterRuntime {
     this.keyCtrl = options.keyCtrl ?? true;
     this.helperId = options.helperId ?? 0;
     this.helperIndex = options.helperIndex ?? 0;
+    this.helperType = options.helperType ?? 0;
+    this.helperName = options.helperName ?? '';
+    this.ownPal = options.ownPal ?? false;
+    this.immortal = options.immortal ?? false;
+    this.inheritJuggle = options.inheritJuggle ?? 0;
+    this.pauseMovetime = options.pauseMovetime ?? 0;
+    this.superMovetime = options.superMovetime ?? 0;
+    this.remapPal = options.remapPal ?? null;
     this.commands = fighterCommandsToParsed(options.fighter.commands);
     for (const state of options.fighter.states) {
       if (!this.stateMap.has(state.id)) this.stateMap.set(state.id, state);
@@ -1189,8 +1315,8 @@ export class FighterRuntime {
          helper with that id. The returned evaluator re-parses the remainder
          against that runtime, which is how MUGEN evaluates the sub-expression -
          it is not a copy of our own state. */
-      redirect: (target, index) => {
-        const other = this.resolveRedirect(target, index);
+      redirect: (target, index, subIndex) => {
+        const other = this.resolveRedirect(target, index, subIndex);
         if (!other) return null;
         return (source: string) => evalTrigger(source, other.createTriggerContext());
       },
@@ -1199,7 +1325,14 @@ export class FighterRuntime {
   }
 
   /** Resolve a redirection prefix to the fighter it refers to, if any. */
-  private resolveRedirect(target: string, index: number | null): FighterRuntime | null {
+  /**
+   * Resolve `enemy,`-style pointers to the character they name.
+   *
+   * `index` and `subIndex` are Ikemen's two optional arguments: `helper(7, 2)`
+   * means "the third helper with id 7". A one-argument `helper(7)` keeps
+   * MUGEN's behaviour of taking the newest match.
+   */
+  private resolveRedirect(target: string, index: number | null, subIndex: number | null): FighterRuntime | null {
     switch (target) {
       case 'enemy':
       case 'enemynear':
@@ -1217,11 +1350,14 @@ export class FighterRuntime {
       case 'helper': {
         const id = index ?? 0;
         const helpers = this.helpersOf(id);
+        if (subIndex !== null) return helpers[subIndex] ?? null;
         return helpers[helpers.length - 1] ?? null;
       }
       case 'target': {
         const seen = this.hitTargetsSeen();
-        return seen.length > 0 ? seen[seen.length - 1] : null;
+        if (seen.length === 0) return null;
+        if (subIndex !== null) return seen[subIndex] ?? null;
+        return seen[seen.length - 1];
       }
       case 'player': {
         // Slots are 1-based in MUGEN: player(1) is us.
@@ -1688,9 +1824,12 @@ export class FighterRuntime {
       case 'p1name':
         return this.world.fighters[0]?.fighter.name ?? '';
       case 'helpername':
-        return this.fighter.name ?? '';
+        return this.helperName || this.name;
+      /* `HelperType(id)`: our helper type, or 0 when we are not a helper at
+         all. A character that spawns a player-type clone tests this to tell its
+         double from a normal effect helper. */
       case 'helpertype':
-        return this.parent ? 1 : 0;
+        return this.parent ? this.helperType : 0;
       case 'parentexist':
         return this.parent ? 1 : 0;
       case 'teamside':
@@ -2564,16 +2703,43 @@ export class FighterRuntime {
       case 'afterimagetime':
         this.afterImageTime = Math.max(0, number('time', 0));
         return false;
-      case 'afterimage':
+      case 'afterimage': {
         this.afterImageFrames = [];
         this.afterImageGap = 0;
+        /* Two spellings of the frame spacing are in circulation: `timegap` and
+           `framegap`. The reference corpus uses both (137 and 120 references),
+           and reading only one silently gave every trail the wrong spacing. */
+        const gap = number('timegap', number('framegap', 1));
+        /* `palcolor = 1` means "colour the trail solid instead of using the
+           sprite's own colours"; `palinvertall` flips it. Both are optional and
+           both default off, which is the neutral transform. */
+        const effect = newPaletteEffect();
+        effect.add = numbers('paladd', [0, 0, 0]) as [number, number, number];
+        effect.mul = numbers('palmul', [256, 256, 256]) as [number, number, number];
+        effect.add2 = numbers('palbright', [0, 0, 0]) as [number, number, number];
+        effect.mul2 = numbers('palcontrast', [256, 256, 256]) as [number, number, number];
+        const palPost = numbers('palpostbright', [0, 0, 0]);
+        effect.sinadd = [
+          (effect.sinadd[0] ?? 0) + (palPost[0] ?? 0),
+          (effect.sinadd[1] ?? 0) + (palPost[1] ?? 0),
+          (effect.sinadd[2] ?? 0) + (palPost[2] ?? 0),
+        ];
+        // Keep the transform only when it actually changes something, so the
+        // common untinted trail skips the LUT path entirely.
+        const neutral = effect.add.every((v) => v === 0)
+          && effect.mul.every((v) => v === 256)
+          && effect.add2.every((v) => v === 0)
+          && effect.mul2.every((v) => v === 256)
+          && effect.sinadd.every((v) => v === 0);
         this.afterImage = {
           time: Math.max(0, number('time', 0)),
-          timegap: Math.max(1, number('timegap', 1)),
+          timegap: Math.max(1, Math.round(gap)),
           length: Math.max(1, number('length', 8)),
           blend: (get('trans') ?? 'add').toLowerCase().startsWith('add') ? 'add' : 'normal',
+          palette: neutral ? null : effect,
         };
         return false;
+      }
       case 'notbyused':
         return false;
       case 'angleset':
@@ -2591,7 +2757,32 @@ export class FighterRuntime {
       case 'superpause':
       case 'pause':
       case 'bindtotarget':
-      case 'bindtoparent':
+      case 'bindtoparent': {
+        /* `time` defaults to 1 tick in MUGEN, and -1 means "until unbound".
+           `pos = x, y` freezes an offset; omitting it keeps the helper's
+           current relative position. */
+        const anchor = type === 'bindtoparent'
+          ? this.parent
+          : (this.targetsHit[this.targetsHit.length - 1] ?? this.parent);
+        if (!anchor) return false;
+        const posList = splitMugenList(get('pos') ?? '');
+        const offsetX = posList.length > 0
+          ? evalNumber(posList[0]!, context, 0) * this.unitScale
+          : this.x - anchor.x;
+        const offsetY = posList.length > 1
+          ? evalNumber(posList[1]!, context, 0) * this.unitScale
+          : this.y - anchor.y;
+        const rawTime = Math.round(evalNumber(get('time') ?? '1', context, 1));
+        this.bind = {
+          anchor,
+          offsetX: offsetX * (this.facing === anchor.facing ? 1 : 1),
+          offsetY,
+          time: rawTime === 0 ? -1 : rawTime,
+        };
+        this.vx = 0;
+        this.vy = 0;
+        return false;
+      }
       case 'targetstate':
       case 'targetlifeadd':
       case 'targetveladd':
@@ -3817,8 +4008,13 @@ export class FighterRuntime {
       return;
     }
 
+    /* `immortal = 1` on a Helper means the helper never dies of damage. It still
+       reacts - it goes through the hit states, which is what an author uses it
+       for (a training dummy, a shield that flinches) - but its life cannot drop
+       below one. Leaving this out made every immortal helper die to the first
+       jab. */
     this.life = Math.max(
-      0,
+      this.immortal ? 1 : 0,
       this.life - Math.max(1, hit.damage) * damageScale * attacker.attackMul / this.defenceMul,
     );
     /* Dizzy points drain on a clean hit, and the cooldown restarts so the meter

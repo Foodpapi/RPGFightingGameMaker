@@ -327,3 +327,44 @@ describe('ModifyExplod', () => {
     expect(engine.explods[0].x).toBeCloseTo(420 - 10 * UNIT, 1);
   });
 });
+
+describe('explod identity', () => {
+  /* `id` is how a character addresses an explod later: RemoveExplod, ExplodBindTime
+     and ModifyExplod all select by it. Matching on the animation number instead
+     meant two explods from the same animation could not be told apart. */
+
+  it('removes only the explod whose id was named', async () => {
+    const { FightEngine } = await import('../src/fight/engine');
+    const engine = makeEngine(kfm());
+    const owner = engine.fighters[0]!;
+    const spawn = (id: string, anim: string): void => {
+      engine.addExplodFrom(owner, new Map([['anim', anim], ['id', id], ['removetime', '200']]),
+        (owner as unknown as { createTriggerContext: () => never }).createTriggerContext(), false);
+    };
+    spawn('7', '5000');
+    spawn('8', '5000');
+    expect(engine.explods).toHaveLength(2);
+
+    const context = (owner as unknown as { createTriggerContext: () => never }).createTriggerContext();
+    (owner as unknown as { executeController: (c: unknown, x: unknown) => void }).executeController({
+      type: 'RemoveExplod',
+      params: [{ key: 'id', value: '7' }],
+      triggerAll: [], triggers: ['Time = 0'], triggerGroups: [['Time = 0']],
+    }, context);
+
+    // The explod with id 8 must survive: they share an animation number.
+    expect(engine.explods).toHaveLength(1);
+    expect(engine.explods[0]!.id).toBe(8);
+  });
+
+  it('records sprpriority so an explod can draw behind its fighter', async () => {
+    const { FightEngine } = await import('../src/fight/engine');
+    const engine = makeEngine(kfm());
+    const owner = engine.fighters[0]!;
+    const context = (owner as unknown as { createTriggerContext: () => never }).createTriggerContext();
+
+    engine.addExplodFrom(owner, new Map([['anim', '5000'], ['sprpriority', '-2']]), context, false);
+    engine.addExplodFrom(owner, new Map([['anim', '5000'], ['sprpriority', '3']]), context, false);
+    expect(engine.explods.map((explod) => explod.sprPriority)).toEqual([-2, 3]);
+  });
+});

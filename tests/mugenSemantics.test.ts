@@ -151,13 +151,29 @@ describe('MUGEN trigger redirection', () => {
      `enemy, life <= 0` both read as "an enemy exists". Any character branching
      on the opponent's condition was inverted. */
   it('splits the pointer from the expression it applies to', () => {
-    expect(splitRedirection('enemy, life > 0')).toEqual({ target: 'enemy', index: null, rest: 'life > 0' });
-    expect(splitRedirection('player(2), statetype = S')).toEqual({ target: 'player', index: 2, rest: 'statetype = S' });
-    expect(splitRedirection('target,stateno=820')).toEqual({ target: 'target', index: null, rest: 'stateno=820' });
-    expect(splitRedirection('root, var(1)')).toEqual({ target: 'root', index: null, rest: 'var(1)' });
+    expect(splitRedirection('enemy, life > 0'))
+      .toEqual({ target: 'enemy', index: null, subIndex: null, rest: 'life > 0' });
+    expect(splitRedirection('player(2), statetype = S'))
+      .toEqual({ target: 'player', index: 2, subIndex: null, rest: 'statetype = S' });
+    expect(splitRedirection('target,stateno=820'))
+      .toEqual({ target: 'target', index: null, subIndex: null, rest: 'stateno=820' });
+    expect(splitRedirection('root, var(1)'))
+      .toEqual({ target: 'root', index: null, subIndex: null, rest: 'var(1)' });
     // Not a redirection: a plain expression, or a comma inside an argument.
     expect(splitRedirection('life > 0')).toBeNull();
     expect(splitRedirection('var(1) = 2')).toBeNull();
+  });
+
+  it('keeps both arguments of a two-argument pointer', () => {
+    /* Ikemen's OC_helper/OC_target pop two values: `helper(7, 2)` is the third
+       helper with id 7. Collapsing that to id 7 alone reads the wrong
+       character's state - which is exactly what a clone character guards on. */
+    expect(splitRedirection('helper(7, 2), stateno = 190'))
+      .toEqual({ target: 'helper', index: 7, subIndex: 2, rest: 'stateno = 190' });
+    expect(splitRedirection('target(0, 1), life > 0'))
+      .toEqual({ target: 'target', index: 0, subIndex: 1, rest: 'life > 0' });
+    expect(splitRedirection('helper(7), stateno = 190'))
+      .toEqual({ target: 'helper', index: 7, subIndex: null, rest: 'stateno = 190' });
   });
 
   it('evaluates against the redirected fighter, not our own state', () => {

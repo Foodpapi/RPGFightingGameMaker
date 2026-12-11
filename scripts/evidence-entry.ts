@@ -72,7 +72,7 @@ export function buildTrailSheet(options: {
 
   // Park the fighter where the trail has room, then run the effect.
   fighter.x = 140;
-  fighter.afterImage = { time: 40, timegap: 1, length, blend: 'add' };
+  fighter.afterImage = { time: 40, timegap: 1, length, blend: 'add', palette: null };
   fighter.afterImageTime = 40;
   fighter.afterImageFrames = [];
   for (let i = 0; i < length + 1; i++) {

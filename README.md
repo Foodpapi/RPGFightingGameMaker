@@ -161,13 +161,29 @@ different ways, and two of them are silent:
 | Controller vocabulary (55 controllers, all parameters) | 25% | **100%** — every controller in the reference corpus runs |
 | Trigger vocabulary | 20% | **99.99%** — 47,610 references across 7 real characters, 4 unanswered |
 | Trigger *semantics* (what the trigger returns) | 20% | **~90%** — a few dozen are present but return a constant |
-| Effect rendering (`AfterImage`, `Explod` depth/params, `PalFX`) | 12% | **~85%** — `AfterImage` now draws; some `Explod` params ignored |
-| `Helper` parameter coverage | 8% | **~35%** — spawn/anim/scale work, owner bindings are partial |
+| Effect rendering (`AfterImage`, `Explod` depth/params, `PalFX`) | 12% | **~90%** — trails apply their colour transform; explod `id`/`sprpriority`/`postype` honoured |
+| `Helper` parameter coverage | 8% | **~70%** — spawn/anim/scale/bindings/palettes work; 15 of Ikemen's 36 remain |
 | Import fidelity (SFF/palette/paths/`[Size]`/localcoord) | 10% | **95%** |
 | Ikemen extensions (`.zss`/Lua, `Const` overrides, tag mode) | 5% | **~10%** — ZSS characters do not load at all |
 
-Weighted: **≈93%** for a typical MUGEN-`mugenversion 1.0` character, **≈97%** for
+Weighted: **≈95%** for a typical MUGEN-`mugenversion 1.0` character, **≈97%** for
 a MUGEN 1.0 character that uses no ZSS and no Lua.
+
+Parameter coverage is measured the same way as the vocabulary, and it is the
+number that was previously invisible:
+
+```
+parameter references  36116  (70.98% read)
+```
+
+That is newly measurable — the audit reads which keys `runtime.ts` and
+`engine.ts` actually ask for, rather than trusting a hand-written list. It is
+worth separating from controller coverage because a controller can be fully
+implemented and still drop half its parameters: the helper spawns, the explod
+appears, and the one key the author relied on is silently ignored. The largest
+remaining gaps are `Explod` (`ownpal`, `pausemovetime`/`supermovetime`,
+`removeongethit`), `HitDef` (`priority`, `guard.sparkno`, `envshake.*`,
+`cornerpush.veloff`) and `PalFX`'s animated channels.
 
 The numbers are measurable rather than asserted:
 

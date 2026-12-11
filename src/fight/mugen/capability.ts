@@ -22,6 +22,15 @@ export interface CapabilitySupport {
   controllerNoOps: ReadonlyMap<string, string>;
   /** Runtime answers this trigger/function. */
   triggers: ReadonlySet<string>;
+  /**
+   * Parameter keys the runtime reads, by controller.
+   *
+   * A controller can be fully implemented and still ignore half its parameters.
+   * That is the failure mode with the worst ratio of damage to visibility: the
+   * helper spawns, the explod appears, and the one key the author relied on is
+   * silently dropped.
+   */
+  parameters?: ReadonlyMap<string, ReadonlySet<string>>;
 }
 
 export interface UnsupportedItem {
@@ -31,6 +40,23 @@ export interface UnsupportedItem {
   /** States that use it, for pointing the author at the right place. */
   states: number[];
   kind: 'controller' | 'trigger';
+}
+
+/**
+ * Controllers whose parameters change behaviour (rather than only presentation
+ * or bookkeeping). These are the ones where an ignored key is a visible bug, so
+ * they are the ones worth reporting per-key.
+ */
+export const PARAMETER_CONTROLLERS: readonly string[] = [
+  'helper', 'explod', 'modifyexplod', 'bindtotarget', 'bindtoparent', 'targetbind',
+  'hitdef', 'projectile', 'palfx', 'afterimage', 'envshake', 'width', 'playerpush',
+];
+
+/** A controller parameter the runtime never reads. */
+export interface UnsupportedParameter {
+  controller: string;
+  key: string;
+  references: number;
 }
 
 export interface CapabilityReport {
@@ -46,11 +72,16 @@ export interface CapabilityReport {
   triggerCoverage: number;
   /** A single headline number: references answered / references seen. */
   overall: number;
+  /** Parameters on behaviour-changing controllers that the runtime ignores. */
+  missingParameters: UnsupportedParameter[];
+  /** Share of parameter references on those controllers that are read. */
+  parameterCoverage: number;
   totals: {
     controllers: number;
     controllerReferences: number;
     triggers: number;
     triggerReferences: number;
+    parameterReferences: number;
   };
 }
 
@@ -164,14 +195,24 @@ function add(
  * actually be played, not as its files are written.
  */
 export function auditCharacter(
-  states: { id: number; controllers: { type: string; triggers: string[] }[] }[],
+  states: {
+    id: number;
+    controllers: {
+      type: string;
+      triggers: string[];
+      /** `{ key, value }` pairs, when the caller has them. */
+      params?: { key: string; value: string }[];
+    }[];
+  }[],
   support: CapabilitySupport,
 ): CapabilityReport {
   const missingControllers = new Map<string, UnsupportedItem>();
   const noopControllers = new Map<string, UnsupportedItem>();
   const missingTriggers = new Map<string, UnsupportedItem>();
+  const missingParameters = new Map<string, UnsupportedParameter>();
   let controllerReferences = 0;
   let triggerReferences = 0;
+  let parameterReferences = 0;
 
   for (const state of states) {
     for (const controller of state.controllers) {
@@ -179,6 +220,23 @@ export function auditCharacter(
       controllerReferences++;
       if (!support.known.has(type)) add(missingControllers, type, 'controller', state.id);
       else if (support.controllerNoOps.has(type)) add(noopControllers, type, 'controller', state.id);
+
+      /* Parameter coverage, only for controllers where a dropped key changes
+         behaviour (see PARAMETER_CONTROLLERS). Counting every key on every
+         controller would fold in section headers and `trigger` lines. */
+      if (support.parameters && PARAMETER_CONTROLLERS.includes(type) && controller.params) {
+        const known = support.parameters.get(type) ?? new Set<string>();
+        for (const param of controller.params) {
+          const key = param.key.toLowerCase();
+          if (key.startsWith('trigger') || key === 'persistent' || key === 'ignorehitpause') continue;
+          parameterReferences++;
+          if (known.has(key)) continue;
+          const id = `${type}:${key}`;
+          const existing = missingParameters.get(id);
+          if (existing) existing.references++;
+          else missingParameters.set(id, { controller: type, key, references: 1 });
+        }
+      }
 
       for (const expression of controller.triggers) {
         for (const name of triggerNames(expression)) {
@@ -193,6 +251,8 @@ export function auditCharacter(
     - [...missingControllers.values()].reduce((total, item) => total + item.references, 0);
   const answeredTriggers = triggerReferences
     - [...missingTriggers.values()].reduce((total, item) => total + item.references, 0);
+  const answeredParameters = parameterReferences
+    - [...missingParameters.values()].reduce((total, item) => total + item.references, 0);
   const references = controllerReferences + triggerReferences;
   const answered = answeredControllers + answeredTriggers;
 
@@ -203,11 +263,14 @@ export function auditCharacter(
     controllerCoverage: controllerReferences === 0 ? 1 : answeredControllers / controllerReferences,
     triggerCoverage: triggerReferences === 0 ? 1 : answeredTriggers / triggerReferences,
     overall: references === 0 ? 1 : answered / references,
+    missingParameters: [...missingParameters.values()].sort((a, b) => b.references - a.references),
+    parameterCoverage: parameterReferences === 0 ? 1 : answeredParameters / parameterReferences,
     totals: {
       controllers: new Set(states.flatMap((state) => state.controllers.map((c) => c.type.toLowerCase()))).size,
       controllerReferences,
       triggers: new Set(states.flatMap((state) => state.controllers.flatMap((c) => c.triggers.flatMap(triggerNames)))).size,
       triggerReferences,
+      parameterReferences,
     },
   };
 }

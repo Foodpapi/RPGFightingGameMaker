@@ -12,7 +12,9 @@
  */
 
 import { auditCharacter, triggerNames } from './capability.ts';
-import type { CapabilityReport, UnsupportedItem, CapabilitySupport } from './capability.ts';
+import type {
+  CapabilityReport, UnsupportedItem, UnsupportedParameter, CapabilitySupport,
+} from './capability.ts';
 
 /** A character reduced to what the audit needs: its state list and triggers. */
 export interface CorpusEntry {
@@ -27,12 +29,16 @@ export interface CorpusReport {
   /** Union of what the corpus asked for and the engine could not answer. */
   missingTriggers: UnsupportedItem[];
   missingControllers: UnsupportedItem[];
+  /** Union of controller parameters the corpus sets and the runtime ignores. */
+  missingParameters: UnsupportedParameter[];
   /** Share of trigger references answered across the whole corpus. */
   triggerCoverage: number;
   controllerCoverage: number;
+  /** Share of behaviour-changing controller parameters the runtime reads. */
+  parameterCoverage: number;
   /** Reference-weighted overall share. */
   overall: number;
-  totals: { triggerReferences: number; controllerReferences: number };
+  totals: { triggerReferences: number; controllerReferences: number; parameterReferences: number };
 }
 
 /** Score several characters and merge their gaps. */
@@ -59,6 +65,22 @@ export function auditCorpus(entries: CorpusEntry[], support: CapabilitySupport):
     return [...merged.values()].sort((a, b) => b.references - a.references);
   };
 
+  /* Parameters merge by controller+key: the same ignored key on three
+     characters is one thing to implement, not three. */
+  const missingParameters = new Map<string, UnsupportedParameter>();
+  for (const { report } of perCharacter) {
+    for (const item of report.missingParameters) {
+      const id = `${item.controller}:${item.key}`;
+      const existing = missingParameters.get(id);
+      if (existing) existing.references += item.references;
+      else missingParameters.set(id, { ...item });
+    }
+  }
+
+  const parameterReferences = perCharacter.reduce(
+    (total, entry) => total + entry.report.totals.parameterReferences, 0,
+  );
+  const missingParameterRefs = [...missingParameters.values()].reduce((total, item) => total + item.references, 0);
   const triggerReferences = perCharacter.reduce((total, entry) => total + entry.report.totals.triggerReferences, 0);
   const controllerReferences = perCharacter.reduce((total, entry) => total + entry.report.totals.controllerReferences, 0);
   const missingTriggerRefs = perCharacter.reduce(
@@ -75,10 +97,12 @@ export function auditCorpus(entries: CorpusEntry[], support: CapabilitySupport):
     perCharacter,
     missingTriggers: merge((report) => report.missingTriggers),
     missingControllers: merge((report) => report.missingControllers),
+    missingParameters: [...missingParameters.values()].sort((a, b) => b.references - a.references),
+    parameterCoverage: parameterReferences === 0 ? 1 : (parameterReferences - missingParameterRefs) / parameterReferences,
     triggerCoverage: triggerReferences === 0 ? 1 : (triggerReferences - missingTriggerRefs) / triggerReferences,
     controllerCoverage: controllerReferences === 0 ? 1 : (controllerReferences - missingControllerRefs) / controllerReferences,
     overall: references === 0 ? 1 : answered / references,
-    totals: { triggerReferences, controllerReferences },
+    totals: { triggerReferences, controllerReferences, parameterReferences },
   };
 }
 
