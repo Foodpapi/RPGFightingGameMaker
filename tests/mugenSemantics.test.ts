@@ -2,7 +2,7 @@ import { describe, expect, it } from 'vitest';
 import { parseAir } from '../src/fight/mugen/air';
 import { parseCmd } from '../src/fight/mugen/cmd';
 import { parseCns } from '../src/fight/mugen/cns';
-import { evalNumber, type TriggerContext } from '../src/fight/expression';
+import { evalNumber, splitRedirection, type TriggerContext } from '../src/fight/expression';
 
 /* Regression tests for MUGEN syntax the importer used to get wrong. Each case
    here silently broke real characters (Kung Fu Man in particular) even though
@@ -141,6 +141,73 @@ describe('MUGEN trigger arguments', () => {
       ['gethitvar', ['isbound']],
       ['gethitvar', [2]],
     ]);
+  });
+});
+
+describe('MUGEN trigger redirection', () => {
+  /* `enemy, life > 0` evaluates the rest of the expression against *another*
+     fighter. The evaluator used to parse the pointer name as a trigger, get a
+     non-zero "handle", and throw the remainder away - so `enemy, life > 0` and
+     `enemy, life <= 0` both read as "an enemy exists". Any character branching
+     on the opponent's condition was inverted. */
+  it('splits the pointer from the expression it applies to', () => {
+    expect(splitRedirection('enemy, life > 0')).toEqual({ target: 'enemy', index: null, rest: 'life > 0' });
+    expect(splitRedirection('player(2), statetype = S')).toEqual({ target: 'player', index: 2, rest: 'statetype = S' });
+    expect(splitRedirection('target,stateno=820')).toEqual({ target: 'target', index: null, rest: 'stateno=820' });
+    expect(splitRedirection('root, var(1)')).toEqual({ target: 'root', index: null, rest: 'var(1)' });
+    // Not a redirection: a plain expression, or a comma inside an argument.
+    expect(splitRedirection('life > 0')).toBeNull();
+    expect(splitRedirection('var(1) = 2')).toBeNull();
+  });
+
+  it('evaluates against the redirected fighter, not our own state', () => {
+    const opponent = { call: (name: string) => (name === 'life' ? 0 : 0), constants: {} };
+    const us = { call: (name: string) => (name === 'life' ? 1000 : 0), constants: {} };
+    const context: TriggerContext = {
+      call: () => 0,
+      constants: {},
+      redirect: (target) => {
+        if (target === 'enemy') return (source) => evalNumber(source, opponent, 0);
+        if (target === 'player') return (source) => evalNumber(source, us, 0);
+        return null;
+      },
+    };
+    // The opponent is dead, we are not.
+    expect(evalNumber('enemy, life <= 0', context, -1)).toBe(1);
+    expect(evalNumber('enemy, life > 0', context, -1)).toBe(0);
+    expect(evalNumber('player(1), life > 100', context, -1)).toBe(1);
+    // Everything after the pointer uses the redirected entity consistently.
+    expect(evalNumber('enemy, life > 0 && life <= 0', context, -1)).toBe(0);
+    // A target that does not exist is false, never a handle.
+    expect(evalNumber('partner, life > 0', context, -1)).toBe(0);
+  });
+});
+
+describe('MUGEN SysVar / SysFVar', () => {
+  it('parses the four sysvar controllers', () => {
+    const cns = parseCns([`[Statedef 200]
+type = S
+[State 200, a]
+type = SysVarSet
+sysvar(2) = 7
+[State 200, b]
+type = SysVarAdd
+sysvar(2) = 1
+[State 200, c]
+type = SysFVarSet
+sysfvar(0) = 2.5
+[State 200, d]
+type = SysFVarAdd
+sysfvar(0) = 0.5
+`]);
+    expect(cns.states[0].controllers.map((c) => c.type)).toEqual([
+      'SysVarSet', 'SysVarAdd', 'SysFVarSet', 'SysFVarAdd',
+    ]);
+    // The parser keeps `sysvar(2) = 7` as a key/value pair; the runtime reads
+    // the index out of the key, the same way VarSet does.
+    const first = cns.states[0].controllers[0].params[0];
+    expect(first.key.trim().toLowerCase()).toBe('sysvar(2)');
+    expect(first.value).toBe('7');
   });
 });
 

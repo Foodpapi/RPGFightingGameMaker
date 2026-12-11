@@ -14,6 +14,15 @@ export interface TriggerContext {
   constants: Record<string, number>;
   /** Key used to cache compiled expressions. */
   cacheKey?: string;
+  /**
+   * Resolve a redirection (`enemy`, `player(2)`, `target`, `root`, ...) to an
+   * evaluator for the remaining expression. Returning null/undefined means the
+   * target does not exist, and the whole expression is false.
+   */
+  redirect?: (
+    target: string,
+    index: number | null,
+  ) => ((source: string) => TriggerValue) | null;
 }
 
 type Token = {
@@ -41,12 +50,32 @@ const WORD_ARG_FUNCS = new Set(['gethitvar', 'hitdefvar', 'projvar']);
 const KEYWORD_STRINGS = new Set(['S', 'C', 'A', 'L', 'N', 'I', 'H', 'U', 'SP', 'SU']);
 
 /** Replace `command = "Name"` with `command("Name")` and their != variants. */
+/* Trigger redirection: `enemy, life`, `player(2), statetype = S`,
+   `target, stateno = 820`, and `root, var(1)`. MUGEN evaluates everything after
+   the comma against another entity. Without this the evaluator parsed the
+   pointer name as a trigger, got a non-zero "handle", and *discarded* the rest
+   of the expression - so `enemy, life > 0` meant "an enemy exists" and
+   `enemy, life <= 0` meant the same thing, which silently inverts whatever the
+   character's author wrote. */
+const REDIRECTION = /^\s*(enemy|enemynear|player|target|partner|root|parent|helper|p2|p3|p4)\s*(\(\s*(-?\d+)\s*\))?\s*,\s*(.+)$/is;
+
 function preprocess(source: string): string {
   let result = source;
   result = result.replace(/\bcommand\s*=\s*"([^"]*)"/gi, (_m, name) => `command("${name.replace(/"/g, '\\"')}")`);
   result = result.replace(/\bcommand\s*!=\s*"([^"]*)"/gi, (_m, name) => `not command("${name.replace(/"/g, '\\"')}")`);
   // MUGEN allows a bare B in comparisons: statetype = A handled by tokenizer.
   return result;
+}
+
+/** Split `player(2), life > 0` into its redirection target and the rest. */
+export function splitRedirection(source: string): { target: string; index: number | null; rest: string } | null {
+  const match = REDIRECTION.exec(source);
+  if (!match) return null;
+  return {
+    target: match[1].toLowerCase(),
+    index: match[3] === undefined ? null : Number(match[3]),
+    rest: match[4],
+  };
 }
 
 function tokenize(source: string): Token[] {
@@ -118,13 +147,30 @@ class Parser {
   private context: TriggerContext;
 
   constructor(source: string, context: TriggerContext) {
-    this.tokens = tokenize(preprocess(source));
+    /* A redirection applies to the whole expression, so it is resolved here
+       rather than in the grammar: the remaining text is evaluated against
+       `context.redirect`, which the runtime points at the right fighter. A
+       target that does not exist must read as 0/false, never as a handle. */
+    const redirection = splitRedirection(source);
+    const body = redirection ? redirection.rest : source;
+    this.tokens = tokenize(preprocess(body));
     this.context = context;
+    this.redirectTarget = redirection;
   }
+
+  private redirectTarget: { target: string; index: number | null; rest: string } | null = null;
 
   parse(): TriggerValue {
     const value = this.parseTernary();
-    return value;
+    if (!this.redirectTarget) return value;
+    /* The context supplies a separate evaluator for the redirected entity. A
+       missing target (no enemy yet, no helper with that id) is false, which is
+       what MUGEN reports - returning the handle would be a different bug. */
+    const redirect = this.context.redirect;
+    if (!redirect) return 0;
+    const resolved = redirect(this.redirectTarget.target, this.redirectTarget.index);
+    if (!resolved) return 0;
+    return resolved(this.redirectTarget.rest);
   }
 
   private peek(): Token {

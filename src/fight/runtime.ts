@@ -61,6 +61,12 @@ export interface FightWorld {
   modifyExplodFrom(owner: FighterRuntime, params: Map<string, string>, context: TriggerContext): void;
   /** The `AllPalFX` in force this frame, if any character asked for one. */
   allPalette?(): PaletteEffect | null;
+  /** `FirstAttack`: which side landed the first hit of the round (null = none). */
+  firstAttacker: number | null;
+  /** Round wins per side, 0 = P1 (`RoundsWon`). */
+  winsRecord: number[];
+  /** -1 while the round is live, otherwise the winning side. */
+  roundWinner: number;
 }
 
 export type SparkKind = 'hit' | 'block' | 'ko' | 'special' | 'dust' | 'charge';
@@ -580,6 +586,8 @@ const GUARD_MUL_SUPER = -0.33;
 
 const MUGEN_VAR_PARENTS = ['var', 'v'];
 const MUGEN_FVAR_PARENTS = ['fvar', 'fv'];
+const MUGEN_SYSVAR_PARENTS = ['sysvar', 'sysv'];
+const MUGEN_SYSFVAR_PARENTS = ['sysfvar', 'sysfv'];
 
 /**
  * The variable a Var/FVar controller writes to, and the value it writes.
@@ -685,6 +693,14 @@ export class FighterRuntime {
   hitOverridden = false;
   /** `moveguarded` — set when this fighter's move was blocked. */
   moveGuarded = false;
+  /** `MoveReversed`: our attack was parried/countered by a ReversalDef. */
+  moveReversed = false;
+  /** `MoveCountered`: our attack hit someone who was mid-counter. */
+  moveCountered = false;
+  /** How many times we have turned this round (`Turns`). */
+  turnCount = 0;
+  /** `fall.recover` from the hit that launched us; false disables recovery. */
+  canRecover = false;
 
   hitStun = 0;
   /**
@@ -787,6 +803,11 @@ export class FighterRuntime {
 
   vars: Record<number, number> = {};
   fvars: Record<number, number> = {};
+  /* SysVar/SysFVar persist for the whole match and are what a character uses to
+     remember things across states and rounds (`var(0)` is reset per fight, and
+     common scripts deliberately use sysvar for "have I shown my intro"). */
+  sysvars: Record<number, number> = {};
+  sysfvars: Record<number, number> = {};
   lastHitVars: Record<string, number> = {};
   private lastHitBy: FighterRuntime | null = null;
 
@@ -889,6 +910,8 @@ export class FighterRuntime {
     this.comboTimer = 0;
     this.lastHitBy = null;
     this.vars = {};
+    this.sysvars = {};
+    this.sysfvars = {};
     this.moveHit = false;
     this.moveContact = false;
   }
@@ -1107,8 +1130,56 @@ export class FighterRuntime {
     const context: TriggerContext = {
       constants,
       call: (name, args) => this.callTrigger(name.toLowerCase(), args as TriggerValue[]),
+      /* Redirection. `enemy`/`enemynear` is the opponent (this engine is 1v1),
+         `player(n)` is the n-th slot with 1 = us, `target` is whoever we last
+         hit, `root`/`parent` walk the helper chain, and `helper(n)` is our own
+         helper with that id. The returned evaluator re-parses the remainder
+         against that runtime, which is how MUGEN evaluates the sub-expression -
+         it is not a copy of our own state. */
+      redirect: (target, index) => {
+        const other = this.resolveRedirect(target, index);
+        if (!other) return null;
+        return (source: string) => evalTrigger(source, other.createTriggerContext());
+      },
     };
     return context;
+  }
+
+  /** Resolve a redirection prefix to the fighter it refers to, if any. */
+  private resolveRedirect(target: string, index: number | null): FighterRuntime | null {
+    switch (target) {
+      case 'enemy':
+      case 'enemynear':
+      case 'p2':
+        return this.world.opponentOf(this) ?? null;
+      case 'p3':
+      case 'p4':
+        return null;
+      case 'partner':
+        return null;
+      case 'root':
+        return this.parent ? (this.parent.parent ?? this.parent) : this;
+      case 'parent':
+        return this.parent ?? null;
+      case 'helper': {
+        const id = index ?? 0;
+        const helpers = this.helpersOf(id);
+        return helpers[helpers.length - 1] ?? null;
+      }
+      case 'target': {
+        const seen = this.hitTargetsSeen();
+        return seen.length > 0 ? seen[seen.length - 1] : null;
+      }
+      case 'player': {
+        // Slots are 1-based in MUGEN: player(1) is us.
+        const slot = index ?? 1;
+        if (slot === 1) return this;
+        if (slot === 2) return this.world.opponentOf(this) ?? null;
+        return null;
+      }
+      default:
+        return null;
+    }
   }
 
   private callTrigger(name: string, args: TriggerValue[]): TriggerValue | undefined {
@@ -1409,6 +1480,118 @@ export class FighterRuntime {
         return 0;
       case 'numproj':
         return this.world.projectiles.filter((p) => p.owner === this).length;
+      /* ---- hit bookkeeping -------------------------------------------------
+         `movehit` / `movecontact` are how a character decides "I connected, now
+         do the follow-up" and are everywhere in real CNS files. They are reset
+         at the start of every attack (`hitdef`) and set when the HitDef lands,
+         which the runtime already tracks for TargetBind. */
+      case 'movehit':
+        return this.moveHit ? 1 : 0;
+      case 'moveguarded':
+        return this.moveGuarded ? 1 : 0;
+      case 'movecontact':
+        return this.moveContact ? 1 : 0;
+      case 'movereversed':
+        return this.moveReversed ? 1 : 0;
+      case 'movecountered':
+        return this.moveCountered ? 1 : 0;
+      case 'hitcount':
+      case 'uniqhitcount':
+        return this.hitCount;
+      case 'hitshaketime':
+        return this.hitShakeTime;
+      case 'hitpausetime':
+        return this.hitstop;
+      case 'hitover':
+        return this.hitStun <= 0 ? 1 : 0;
+      /* `CanRecover`: common1.cns gates fall recovery on it. MUGEN allows
+         recovery while airborne and past the "recover" height, and never on the
+         ground; a hit with `fall.recover = 0` disables it for that hit. */
+      case 'canrecover':
+        return this.canRecover ? 1 : 0;
+      case 'p2canrecover':
+        return opp.canRecover ? 1 : 0;
+      case 'numtarget':
+        return this.hitTargetsSeen().length;
+      case 'targetcount':
+        return this.hitTargetsSeen().length;
+      /* ---- hit-variable shorthands ----------------------------------------
+         Ikemen exposes the individual GetHitVar fields as bare triggers too. */
+      case 'isbound':
+        return this.lastHitVars.isbound ? 1 : 0;
+      case 'hittime':
+        return this.lastHitVars.hittime ?? 0;
+      case 'guardcount':
+        return this.lastHitVars.guardcount ?? 0;
+      case 'guarded':
+        return this.lastHitVars.guarded ? 1 : 0;
+      case 'hitcountvar':
+        return this.lastHitVars.hitcount ?? 0;
+      /* ---- misc identity / state ------------------------------------------ */
+      case 'p2stateno':
+        return opp.stateNo;
+      case 'p1stateno':
+        return this.world.fighters[0]?.stateNo ?? 0;
+      case 'p2name':
+        return opp.fighter.name ?? '';
+      case 'p1name':
+        return this.world.fighters[0]?.fighter.name ?? '';
+      case 'helpername':
+        return this.fighter.name ?? '';
+      case 'helpertype':
+        return this.parent ? 1 : 0;
+      case 'parentexist':
+        return this.parent ? 1 : 0;
+      case 'teamside':
+        return this.side + 1;
+      case 'teamsize':
+        return 1;
+      case 'turns':
+        return this.turnCount;
+      case 'firstattack':
+        return this.world.firstAttacker == null ? -1 : (this.world.firstAttacker === this.side ? 1 : 0);
+      case 'timemod':
+      case 'gameframe':
+        return this.world.gameTime % (Number(args[0]) || 1);
+      case 'tickspersecond':
+        return 60;
+      case 'roundtime':
+        return this.world.timeRemaining;
+      case 'roundstate':
+        return this.world.roundState;
+      case 'roundno':
+        return this.world.roundNo;
+      case 'roundsexisted':
+        return this.world.roundNo;
+      case 'matchno':
+        return 1;
+      case 'roundswon':
+        return this.world.winsRecord?.[this.side] ?? 0;
+      case 'lose':
+      case 'winko':
+        return this.life <= 0 ? 1 : 0;
+      case 'wintime':
+        return this.world.roundState <= 2 ? 0 : 1;
+      case 'winperfect':
+        return this.life >= this.maxLife ? 1 : 0;
+      case 'drawgame':
+        return this.world.roundState === 4 && !this.world.roundWinner ? 1 : 0;
+      case 'roundnotover':
+        return this.world.roundState < 3 ? 1 : 0;
+      case 'ishometeam':
+        return 0;
+      case 'numplayer':
+        return this.world.fighters.length;
+      case 'numenemy':
+        return 1;
+      case 'numpartner':
+        return 0;
+      case 'clsn1':
+      case 'numclsn1':
+        return this.attackBoxes().length;
+      case 'clsn2':
+      case 'numclsn2':
+        return this.hurtBoxes().length;
       case 'numexplod':
         return this.world.explods.filter((p) => p.owner === this).length;
       case 'gethitvar':
@@ -1451,6 +1634,12 @@ export class FighterRuntime {
         return this.vars[num(0)] ?? 0;
       case 'fvar':
         return this.fvars[num(0)] ?? 0;
+      case 'sysvar':
+      case 'sysv':
+        return this.sysvars[Math.round(num(0))] ?? 0;
+      case 'sysfvar':
+      case 'sysfv':
+        return this.sysfvars[Math.round(num(0))] ?? 0;
       case 'fvaradd':
         return (this.fvars[num(0)] ?? 0) + (num(1) ?? 0);
       case 'hitpausetime':
@@ -2008,6 +2197,17 @@ export class FighterRuntime {
         const target = varControllerTarget(params, MUGEN_VAR_PARENTS);
         const amount = target.value === undefined ? 0 : evalNumber(target.value, context, 0);
         this.vars[target.index] = (this.vars[target.index] ?? 0) + amount;
+        return false;
+      }
+      case 'sysvarset':
+      case 'sysvaradd':
+      case 'sysfvarset':
+      case 'sysfvaradd': {
+        const float = type.startsWith('sysfvar');
+        const bank = float ? this.sysfvars : this.sysvars;
+        const target = varControllerTarget(params, float ? MUGEN_SYSFVAR_PARENTS : MUGEN_SYSVAR_PARENTS);
+        const value = target.value === undefined ? 0 : evalNumber(target.value, context, 0);
+        bank[target.index] = type.endsWith('add') ? (bank[target.index] ?? 0) + value : value;
         return false;
       }
       /* Parent/root variable mirrors. A helper writes to its parent with
@@ -2901,6 +3101,7 @@ export class FighterRuntime {
           this.physics = 'N';
           this.downTimer = Math.max(1, this.fighter.stats.lieDownTime);
         }
+        this.canRecover = false;
         this.vx = 0;
         this.vy = 0;
         return;
@@ -3319,6 +3520,7 @@ export class FighterRuntime {
       const chip = Math.max(0, hit.guardDamage) + Math.max(0, hit.damage * 0.02);
       this.life = Math.max(1, this.life - chip * damageScale);
       this.gainHitPower(attacker, hit, true);
+      if (this.world.firstAttacker == null) this.world.firstAttacker = attacker.side;
       this.hitstop = Math.max(3, hit.pauseDefender);
       attacker.hitstop = Math.max(3, hit.pauseAttacker);
       this.hitStun = Math.max(8, Math.round(hit.groundHittime * 0.6));
@@ -3368,6 +3570,7 @@ export class FighterRuntime {
       this.dizzyPointsTimer = 60;
     }
     this.gainHitPower(attacker, hit, false);
+    if (this.world.firstAttacker == null) this.world.firstAttacker = attacker.side;
     this.hitstop = Math.max(3, hit.pauseDefender);
     attacker.hitstop = Math.max(3, hit.pauseAttacker);
     this.moveHit = false;
@@ -3442,6 +3645,10 @@ export class FighterRuntime {
     const wasAirborne = this.statetype === 'A' || !this.grounded;
     const wasCrouching = this.statetype === 'C';
     this.falling = hit.fall;
+    /* `CanRecover` is true while the victim is airborne after a fall-type hit
+       and the hit did not set `fall.recover = 0`. common1.cns uses it to decide
+       whether a knocked-down fighter may tech out with its recovery command. */
+    this.canRecover = hit.fall && hit.fallRecover;
     if (wasAirborne) {
       this.hitStun = Math.max(1, Math.round(hit.airHittime));
       this.setState(5020);

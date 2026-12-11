@@ -94,6 +94,8 @@ export class FightEngine implements FightWorld {
   cameraCenter = 160;
   zoom = 1;
   gameTime = 0;
+  /** `FirstAttack`: which side landed the round's first contact (null = none). */
+  firstAttacker: number | null = null;
   roundNo = 1;
   timeRemaining = 99;
   shake = 0;
@@ -752,6 +754,7 @@ export class FightEngine implements FightWorld {
   private startRound(first = false): void {
     const center = this.centerX();
     const gap = 70;
+    this.firstAttacker = null;
     this.roundState = 1;
     this.introTimer = first ? 120 : 95;
     this.timerFrames = this.timerMaxFrames;
