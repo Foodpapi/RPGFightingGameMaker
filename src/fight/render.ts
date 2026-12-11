@@ -527,11 +527,18 @@ export class FightRenderer {
     facing: 1 | -1,
     alpha = 1,
     blend: 'normal' | 'add' | 'sub' = 'normal',
+    paletteSlot: string | null = null,
   ): void {
     const anim = owner.animationFor(animNo);
     if (!anim || anim.frames.length === 0) return;
     const frame = anim.frames[Math.max(0, Math.min(anim.frames.length - 1, frameIndex))];
-    const sprite = owner.fighter.sprites[frame.sprite];
+    /* Explods and projectiles live in the owner's sprite table but may need a
+       palette other than the owner's *current* one: `ownpal = 0` means inherit
+       the spawner's slot as it was at spawn time, which the caller passes in.
+       Reading `owner.fighter.sprites` directly ignored palettes entirely, so a
+       recoloured character's hit sparks stayed in the default colour. */
+    const paletteSet = paletteSlot ? owner.fighter.palettes?.[paletteSlot] : undefined;
+    const sprite = paletteSet?.[frame.sprite] ?? owner.fighter.sprites[frame.sprite];
     if (!sprite) return;
     const image = getImage(sprite.src);
     if (!image) return;
@@ -558,6 +565,7 @@ export class FightRenderer {
     this.drawLoadedAnimation(
       explod.owner, explod.animNo, explod.frameIndex,
       explod.x, explod.y, engine, explod.scale, explod.facing, explod.opacity, explod.blend,
+      explod.paletteSlot,
     );
   }
 

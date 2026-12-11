@@ -358,6 +358,57 @@ describe('explod identity', () => {
     expect(engine.explods[0]!.id).toBe(8);
   });
 
+  it('inherits the spawner palette unless ownpal is set', async () => {
+    /* `ownpal = 0` (the default) means the explod is drawn in the *spawner's*
+       palette, which is why a shared hit spark matches the character that made
+       it. Inheriting the slot live would recolour a spark mid-life if the owner
+       was later RemapPal'd, so it is frozen at spawn. */
+    const engine = makeEngine(kfm());
+    const owner = engine.fighters[0]!;
+    const context = (owner as unknown as { createTriggerContext: () => never }).createTriggerContext();
+    engine.fighters[0]!.fighter.palettes = {
+      ...(engine.fighters[0]!.fighter.palettes ?? {}),
+      pal2: {},
+    };
+    owner.setPaletteSlot('pal2');
+
+    engine.addExplodFrom(owner, new Map([['anim', '5000']]), context, false);
+    engine.addExplodFrom(owner, new Map([['anim', '5000'], ['ownpal', '1']]), context, false);
+
+    expect(engine.explods[0]!.ownPal).toBe(false);
+    expect(engine.explods[0]!.paletteSlot).toBe('pal2');
+    expect(engine.explods[1]!.ownPal).toBe(true);
+    expect(engine.explods[1]!.paletteSlot).toBeNull();
+  });
+
+  it('freezes with its owner unless pausemovetime says otherwise', async () => {
+    /* MUGEN's default is 0: an explod holds still while its owner is in hit
+       pause, which is what keeps a hit spark on the frozen frame. A beam or a
+       travelling trail asks for a few ticks of motion through the pause. */
+    const engine = makeEngine(kfm());
+    const owner = engine.fighters[0]!;
+    const context = (owner as unknown as { createTriggerContext: () => never }).createTriggerContext();
+
+    engine.addExplodFrom(owner,
+      // bindtime 0: released from the owner immediately, so it drifts on vel.
+      new Map([['anim', '5000'], ['removetime', '60'], ['bindtime', '0'], ['vel.x', '4']]),
+      context, false);
+    engine.addExplodFrom(owner,
+      new Map([['anim', '5000'], ['removetime', '60'], ['bindtime', '0'], ['vel.x', '4'],
+        ['pausemovetime', '5']]), context, false);
+    expect(engine.explods.map((e) => e.pauseMoveTime)).toEqual([0, 5]);
+
+    owner.hitstop = 10;
+    const before = engine.explods.map((e) => e.x);
+    engine.update(neutral(), neutral());
+    const after = engine.explods.map((e) => e.x);
+
+    // The first explod did not move; the second did, and spent a tick of budget.
+    expect(after[0]).toBe(before[0]);
+    expect(after[1]).not.toBe(before[1]);
+    expect(engine.explods[1]!.pauseMoveTime).toBe(4);
+  });
+
   it('records sprpriority so an explod can draw behind its fighter', async () => {
     const { FightEngine } = await import('../src/fight/engine');
     const engine = makeEngine(kfm());

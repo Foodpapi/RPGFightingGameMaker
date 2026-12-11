@@ -464,6 +464,13 @@ export class FightEngine implements FightWorld {
     for (let i = 0; i < this.helpers.length; i++) {
       const helper = this.helpers[i];
       if (helper.dead) continue;
+      /* `pausemovetime`/`supermovetime` on a Helper: skip its tick while the
+         parent is frozen, spending the budget first. The default 0 means a
+         helper stops with its owner, which is what MUGEN does. */
+      if (helper.parent && helper.parent.hitstop > 0) {
+        if (helper.pauseMovetime > 0) helper.pauseMovetime--;
+        else continue;
+      }
       // `keyctrl = 0` (the default) means the helper never sees the pad.
       helper.tick(this.snapshotFor(helper, 2 + i, neutralFightInput()));
       /* A bound helper rides its anchor. Applied after the tick so the state
@@ -635,6 +642,15 @@ export class FightEngine implements FightWorld {
       /* `sprpriority` decides the side of the fighters an explod draws on. The
          `ontop`/`under` flags are honoured too, since characters still use
          them, but priority is the general mechanism and it wins. */
+      /* `ownpal` on an explod: 1 means "draw with my own palette", 0 (the
+         default) means "inherit the spawner's". A shared hit spark is authored
+         in the character's first palette, so inheriting is what makes it match
+         the fighter that spawned it - and a character that deliberately recolours
+         a helper needs the opposite. 958 uses in the reference corpus. */
+      ownPal: evalNumber(get('ownpal') ?? '0', context, 0) !== 0,
+      paletteSlot: evalNumber(get('ownpal') ?? '0', context, 0) !== 0 ? null : owner.paletteSlot,
+      pauseMoveTime: Math.max(0, Math.round(evalNumber(get('pausemovetime') ?? '0', context, 0))),
+      superMoveTime: Math.max(0, Math.round(evalNumber(get('supermovetime') ?? '0', context, 0))),
       sprPriority: get('sprpriority') !== undefined
         ? Math.round(evalNumber(get('sprpriority') ?? '0', context, 0))
         : (evalNumber(get('ontop') ?? get('under') ?? '0', context, 0) !== 0 ? 1 : 0),
@@ -1200,6 +1216,16 @@ export class FightEngine implements FightWorld {
   private updateExplods(): void {
     for (const explod of this.explods) {
       if (explod.dead) continue;
+      /* `pausemovetime`/`supermovetime`: hold the explod when its owner is
+         frozen, unless the character asked for a few ticks of motion through the
+         pause. These budgets are spent while the owner is paused, so an explod
+         with 0 (the default) simply does not advance - which is what makes a
+         hit spark sit still on the frozen frame. */
+      const ownerPaused = explod.owner.hitstop > 0;
+      if (ownerPaused) {
+        if (explod.pauseMoveTime > 0) explod.pauseMoveTime--;
+        else continue;
+      }
       /* `bindtime` pins the explod to its anchor character: it re-resolves the
          postype every frame instead of drifting. That is what keeps a dust cloud
          or a held effect under a moving fighter. When it expires the explod is

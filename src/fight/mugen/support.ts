@@ -145,7 +145,7 @@ export const PARAMETER_KEYS: ReadonlyMap<string, ReadonlySet<string>> = new Map(
   ['dizzyset', new Set(['value'])],
   ['envcolor', new Set(['color', 'time', 'under'])],
   ['envshake', new Set(['ampl', 'amplitude', 'freq', 'phase', 'time'])],
-  ['explod', new Set(['anim', 'behind', 'bindtime', 'blend', 'gravity', 'id', 'ontop', 'opacity', 'pos', 'pos.x', 'pos.y', 'postype', 'postype.x', 'postype.y', 'projanim', 'removetime', 'scale', 'sprpriority', 'time', 'trans', 'under', 'vel.x', 'vel.y', 'velocity.x', 'velocity.y'])],
+  ['explod', new Set(['anim', 'behind', 'bindtime', 'blend', 'gravity', 'id', 'ontop', 'opacity', 'ownpal', 'pausemovetime', 'pos', 'pos.x', 'pos.y', 'postype', 'postype.x', 'postype.y', 'projanim', 'removetime', 'scale', 'sprpriority', 'supermovetime', 'time', 'trans', 'under', 'vel.x', 'vel.y', 'velocity.x', 'velocity.y'])],
   ['explodbindtime', new Set(['id', 'value'])],
   ['gravity', new Set(['value'])],
   ['guardbreakset', new Set(['value'])],
@@ -170,7 +170,7 @@ export const PARAMETER_KEYS: ReadonlyMap<string, ReadonlySet<string>> = new Map(
   ['posset', new Set(['x', 'y'])],
   ['poweradd', new Set(['value'])],
   ['powerset', new Set(['value'])],
-  ['projectile', new Set(['anim', 'behind', 'bindtime', 'blend', 'gravity', 'id', 'ontop', 'opacity', 'pos', 'pos.x', 'pos.y', 'postype', 'postype.x', 'postype.y', 'projanim', 'projgravity', 'projremovetime', 'projscale', 'removetime', 'scale', 'sprpriority', 'startx', 'starty', 'time', 'trans', 'under', 'vel.x', 'vel.y', 'velocity', 'velocity.x', 'velocity.y'])],
+  ['projectile', new Set(['anim', 'behind', 'bindtime', 'blend', 'gravity', 'id', 'ontop', 'opacity', 'ownpal', 'pausemovetime', 'pos', 'pos.x', 'pos.y', 'postype', 'postype.x', 'postype.y', 'projanim', 'projgravity', 'projremovetime', 'projscale', 'removetime', 'scale', 'sprpriority', 'startx', 'starty', 'supermovetime', 'time', 'trans', 'under', 'vel.x', 'vel.y', 'velocity', 'velocity.x', 'velocity.y'])],
   ['redlifeadd', new Set(['value'])],
   ['redlifeset', new Set(['value'])],
   ['remappal', new Set(['dest', 'source'])],
@@ -186,6 +186,7 @@ export const PARAMETER_KEYS: ReadonlyMap<string, ReadonlySet<string>> = new Map(
   ['width', new Set(['value'])],
   ['zoom', new Set(['bound', 'scale', 'time', 'value'])],
 ]);
+
 
 
 

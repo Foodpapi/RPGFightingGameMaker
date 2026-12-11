@@ -231,6 +231,27 @@ export interface ExplodInstance {
    * one of those drew on the wrong side of the fighter it belonged to.
    */
   sprPriority: number;
+  /**
+   * `ownpal`: draw with the explod's own palette rather than the spawner's.
+   *
+   * Paired with `paletteSlot`, which freezes the spawner's slot at spawn time -
+   * an explod that inherited the slot *live* would change colour mid-life when
+   * its owner was recoloured by `RemapPal`.
+   */
+  ownPal: boolean;
+  paletteSlot: string | null;
+  /**
+   * `pausemovetime` / `supermovetime`: ticks the explod keeps animating while
+   * its owner is frozen by a hit pause or a super pause.
+   *
+   * MUGEN's default is 0 - an explod stops dead with its owner - which is why a
+   * hit spark sits on the frozen frame during hitstop. Characters raise it when
+   * they want the effect to keep playing through the pause (a beam that keeps
+   * travelling, a fireball trail). Both are in constant use: 521 and 470
+   * references in the reference corpus.
+   */
+  pauseMoveTime: number;
+  superMoveTime: number;
   animNo: number;
   x: number;
   y: number;
