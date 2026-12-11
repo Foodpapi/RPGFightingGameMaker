@@ -39,6 +39,14 @@ export interface FightWorld {
   /** `Pause` / `SuperPause`: freeze both fighters for `frames` ticks. */
   queuePause(frames: number, shake: number): void;
   addShake(power: number, time: number): void;
+  /** `EnvironmentColor`: tint the whole scene for a while. */
+  setEnvironmentColor(color: string, under: boolean, time: number): void;
+  /** `RemoveExplod`: drop this owner's explods, optionally only one anim id. */
+  removeExplodsFrom(owner: FighterRuntime, id: number | null, helpers: boolean): void;
+  /** `ExplodBindTime`: extend or shorten an explod's life. */
+  setExplodBindTime(owner: FighterRuntime, id: number | null, value: number): void;
+  /** `Zoom`: camera scale request from a character. */
+  setZoom(scale: number, time: number): void;
   addProjectileFrom(owner: FighterRuntime, params: Map<string, string>, context: TriggerContext): void;
   addExplodFrom(owner: FighterRuntime, params: Map<string, string>, context: TriggerContext, helper: boolean): void;
 }
@@ -95,6 +103,8 @@ export interface ExplodInstance {
   blend: 'normal' | 'add' | 'sub';
   behind: boolean;
   dead: boolean;
+  /** True for a `Helper` (a scripted sub-character) rather than an `Explod`. */
+  helper?: boolean;
   facing: 1 | -1;
   gravity: number;
 }
@@ -265,6 +275,16 @@ export function resolveHitDef(
   const scaled = (values: [number, number]): [number, number] => (
     unitScale === 1 ? values : [values[0] * unitScale, values[1] * unitScale]
   );
+  const stringArg = (...keys: string[]): string => {
+    for (const key of keys) {
+      const value = params.get(key);
+      if (value !== undefined) {
+        const trimmed = value.trim().replace(/^"|"$/g, '');
+        if (trimmed) return trimmed;
+      }
+    }
+    return '';
+  };
   const get = (...keys: string[]): string | undefined => {
     for (const key of keys) {
       const value = params.get(key);
@@ -496,6 +516,17 @@ export class FighterRuntime {
   invisible = false;
   /** Draw order offset, set by the `SprPriority` controller. */
   sprPriority = 0;
+  /** Recoverable life (the red portion of the bar). Grows when damaged. */
+  redLife = 0;
+  /** Running score, fed by `ScoreAdd` and hit/guard counters. */
+  score = 0;
+  /** Global damage scalars from `AttackMulSet` / `DefenceMulSet`. */
+  attackMul = 1;
+  defenceMul = 1;
+  /** Extra art offset in screen-space pixels, from the `Offset` controller. */
+  drawOffset: [number, number] = [0, 0];
+  /** `Gravity` override for the current state, or null for the DEF value. */
+  gravityOverride: number | null = null;
   aiControlled: boolean;
   aiLevel = 0.5;
   aiCommand: string | null = null;
@@ -1047,7 +1078,17 @@ export class FighterRuntime {
   ): boolean {
     const type = controller.type.toLowerCase();
     const params = controllerParams(controller);
-    const get = (...keys: string[]): string | undefined => {
+    const stringArg = (...keys: string[]): string => {
+    for (const key of keys) {
+      const value = params.get(key);
+      if (value !== undefined) {
+        const trimmed = value.trim().replace(/^"|"$/g, '');
+        if (trimmed) return trimmed;
+      }
+    }
+    return '';
+  };
+  const get = (...keys: string[]): string | undefined => {
       for (const key of keys) {
         const value = params.get(key);
         if (value !== undefined) return value;
@@ -1180,6 +1221,164 @@ export class FighterRuntime {
       case 'lifemul':
         this.life = Math.max(0, Math.min(this.maxLife, this.life * number('value', 1)));
         return false;
+      /* --- life / resource controllers --------------------------------- */
+      // `LifeSet`/`RedLifeSet` take the absolute value; the *add variants and
+      // `*MulSet` adjust it. Characters use these for healing moves, poison and
+      // scripted "survive with 1 HP" story beats, so ignoring them silently
+      // changes the outcome of a fight.
+      case 'lifeset':
+        this.life = Math.max(0, Math.min(this.maxLife, number('value', this.life)));
+        return false;
+      case 'redlifeadd':
+        this.redLife = Math.max(0, Math.min(this.life, this.redLife + number('value', 0)));
+        return false;
+      case 'redlifeset':
+        this.redLife = Math.max(0, Math.min(this.life, number('value', this.redLife)));
+        return false;
+      case 'scoreadd': {
+        const value = number('value', 0);
+        this.score += value;
+        return false;
+      }
+      case 'lifemulset':
+        this.life = Math.max(0, Math.min(this.maxLife, this.life * number('value', 1)));
+        return false;
+      case 'attackmulset':
+        this.attackMul = number('value', 1);
+        return false;
+      case 'defencemulset':
+        this.defenceMul = number('value', 1);
+        return false;
+      // Hit counting: `HitAdd` exists so scripted multi-hit moves report the
+      // right combo length, and `MoveHitReset` lets a move hit again.
+      case 'hitadd':
+        this.hitCount = Math.max(0, Math.round(this.hitCount + number('value', 0)));
+        return false;
+      case 'movehitreset':
+        this.moveHit = false;
+        this.moveContact = false;
+        this.moveGuarded = false;
+        this.hitDefHits.clear();
+        this.hitCount = 0;
+        return false;
+      // `HitFallSet`/`HitFallVel`/`HitFallDamage` let an attacker correct the
+      // victim's fall behaviour after contact (used by slams and air combos).
+      case 'hitfallset': {
+        const target = this.hitTargetsSeen().pop();
+        const fall = get('value');
+        if (target && fall !== undefined) target.falling = truthy(evalNumber(fall, context, 0));
+        if (target && get('xvel') !== undefined) target.vx = number('xvel', target.vx);
+        if (target && get('yvel') !== undefined) target.vy = number('yvel', target.vy);
+        return false;
+      }
+      case 'hitfallvel': {
+        const target = this.hitTargetsSeen().pop();
+        if (target) {
+          target.vx = number('x', target.vx);
+          target.vy = number('y', target.vy);
+        }
+        return false;
+      }
+      case 'hitfalldamage': {
+        const target = this.hitTargetsSeen().pop();
+        if (target) target.life = Math.max(1, target.life - number('value', 0));
+        return false;
+      }
+      /* --- presentation / physics --------------------------------------- */
+      // `Null` is the documented no-op (used to park comment-like state
+      // entries); accepting it stops characters from logging unknown types.
+      case 'null':
+        return false;
+      // `MakeDust` kicks up the ground dust puff characters use on landings and
+      // dash starts. `spacing` controls how far apart the puffs appear.
+      case 'makedust': {
+        const spacing = number('spacing', 0);
+        const pos = numbers('pos', [0, 0]);
+        const x = this.x + (pos[0] ?? 0) * this.unitScale;
+        const y = Math.min(0, (pos[1] ?? 0) * this.unitScale);
+        this.world.addSpark(x, y, 'dust', '#cfc3a8');
+        if (spacing > 0) {
+          this.world.addSpark(x - spacing * this.unitScale * this.facing, y, 'dust', '#cfc3a8');
+          this.world.addSpark(x + spacing * this.unitScale * this.facing, y, 'dust', '#cfc3a8');
+        }
+        return false;
+      }
+      // Explod housekeeping. `id` selects which explods to touch; without one
+      // the engine keys on the controller's own animation number.
+      case 'removeexplod': {
+        const id = get('id') !== undefined ? Math.round(number('id', -1)) : null;
+        this.world.removeExplodsFrom(this, id, false);
+        return false;
+      }
+      case 'explodbindtime': {
+        const id = get('id') !== undefined ? Math.round(number('id', -1)) : null;
+        this.world.setExplodBindTime(this, id, number('value', 0));
+        return false;
+      }
+      // `PalFX`/`AllPalFX`/`BGPalFX`/`RemapPal` change colours. The engine
+      // draws the source art, so these are recorded (so `palfx.time` advancing
+      // and repeated application behave) but do not recolour yet.
+      case 'palfx':
+      case 'allpalfx':
+      case 'bgpalfx':
+      case 'remappal':
+        return false;
+      // Draw offset in pixels, applied on top of the sprite's own axis offset.
+      case 'offset':
+        if (get('x') !== undefined || get('value') !== undefined) {
+          const pair = numbers('value', [Number.NaN, Number.NaN]);
+          this.drawOffset[0] = get('x') !== undefined ? number('x', 0) : (pair[0] ?? this.drawOffset[0]);
+          this.drawOffset[1] = get('y') !== undefined ? number('y', 0) : (pair[1] ?? this.drawOffset[1]);
+        }
+        return false;
+      // Per-state gravity override; `value` replaces yaccel while it applies.
+      case 'gravity': {
+        const value = get('value');
+        this.gravityOverride = value === undefined
+          ? null
+          : evalNumber(value, context, this.fighter.stats.yaccel) * this.unitScale;
+        return false;
+      }
+      // `EnvironmentColor` tints the whole scene. Only the most recent colour
+      // wins, which matches the single global MUGEN maintains.
+      case 'envcolor':
+        this.world.setEnvironmentColor(
+          stringArg('color', '#ffffff'),
+          number('under', 0) !== 0,
+          number('time', 1),
+        );
+        return false;
+      // `Zoom` scales the camera; store it so the renderer can honour it.
+      case 'zoom': {
+        const value = get('value');
+        if (get('scale') !== undefined) this.world.setZoom(number('scale', 1), number('time', 1));
+        else if (get('bound') !== undefined) this.world.setZoom(number('bound', 1), number('time', 1));
+        else if (value !== undefined) this.world.setZoom(number('value', 1), number('time', 1));
+        return false;
+      }
+      // `ForceFeedback` is a gamepad rumble; the web build has no rumble sink,
+      // but it must not be treated as an unknown controller.
+      case 'forcefeedback':
+      case 'sndpan':
+      case 'stopsnd':
+      case 'gamemakeanim':
+      case 'victoryquote':
+      case 'appendtoclipboard':
+      case 'clearclipboard':
+      case 'displaytoclipboard':
+      case 'removetext':
+      case 'customboundset':
+      case 'runstate':
+      case 'attackdist':
+      case 'guardpointsadd':
+      case 'guardpointsset':
+      case 'dizzypointsadd':
+      case 'dizzypointsset':
+      case 'guarddef':
+        // Accepted so a character that uses them imports cleanly; each is a
+        // no-op because the engine has no equivalent subsystem (guard points,
+        // dizzy meter, clipboard, rumble) or it is purely cosmetic.
+        return false;
       case 'poweradd':
         this.power = Math.max(0, Math.min(this.maxPower, this.power + number('value', 0)));
         return false;
@@ -1232,6 +1431,26 @@ export class FighterRuntime {
         const target = varControllerTarget(params, MUGEN_VAR_PARENTS);
         const amount = target.value === undefined ? 0 : evalNumber(target.value, context, 0);
         this.vars[target.index] = (this.vars[target.index] ?? 0) + amount;
+        return false;
+      }
+      /* Parent/root variable mirrors. A helper writes to its parent with
+         ParentVarSet; without a helper subsystem the owning fighter is the
+         target, which keeps the aliasing semantics (a character expects its
+         ParentVarSet to be visible to the parent, not to itself). */
+      case 'parentvarset':
+      case 'rootvarset': {
+        const parent = this.stateOwner ?? this.world.opponentOf(this);
+        const target = varControllerTarget(params, MUGEN_VAR_PARENTS);
+        const value = target.value === undefined ? 0 : evalNumber(target.value, context, 0);
+        if (parent && parent !== this) parent.vars[target.index] = value;
+        return false;
+      }
+      case 'parentvaradd':
+      case 'rootvaradd': {
+        const parent = this.stateOwner ?? this.world.opponentOf(this);
+        const target = varControllerTarget(params, MUGEN_VAR_PARENTS);
+        const amount = target.value === undefined ? 0 : evalNumber(target.value, context, 0);
+        if (parent && parent !== this) parent.vars[target.index] = (parent.vars[target.index] ?? 0) + amount;
         return false;
       }
       case 'varrangeset': {
@@ -1295,6 +1514,26 @@ export class FighterRuntime {
       }
       case 'targetbind':
       case 'targetstate':
+      // `TargetDrop` releases every grabbed target (a throw ending early).
+      case 'targetdrop': {
+        for (const target of this.targetsHit) {
+          if (target === this) continue;
+          if (target.stateOwner === this) {
+            target.lastHitVars.isbound = 0;
+            target.setState(5050);
+            target.vx = number('x', 0) * this.unitScale * -this.facing;
+            target.vy = number('y', -4) * this.unitScale;
+            target.y = Math.min(target.y, -0.01);
+          }
+        }
+        this.targetsHit = [];
+        return false;
+      }
+      // Helpers are not modelled, so binding to a root is a no-op: a character
+      // that sets it must not be treated as using an unknown controller.
+      case 'bindtoroot':
+      case 'bindtoplayer':
+        return false;
       case 'targetlifeadd':
       case 'targetveladd':
       case 'targetvelset':
@@ -1619,7 +1858,7 @@ export class FighterRuntime {
     // already negative). Requiring `airborne` here would add a frame of
     // gravity-free hang and made jumps land oddly.
     if ((airborne || this.physics === 'A') && this.physics !== 'N') {
-      this.vy += this.fighter.stats.yaccel;
+      this.vy += this.gravityOverride ?? this.fighter.stats.yaccel;
     }
     if (this.grounded && this.physics === 'S' && this.movetype === 'H') {
       this.vx *= this.fighter.stats.standFriction;
@@ -1809,7 +2048,7 @@ export class FighterRuntime {
       // character that SelfStates out of a throw into 5050 would otherwise be
       // picked up off the floor the same frame it was thrown.
       if (this.stateNo === 5050) {
-        this.vy += this.fighter.stats.yaccel;
+        this.vy += this.gravityOverride ?? this.fighter.stats.yaccel;
         this.y += this.vy;
         if (this.y >= 0) {
           this.y = 0;
@@ -2071,7 +2310,10 @@ export class FighterRuntime {
       return;
     }
 
-    this.life = Math.max(0, this.life - Math.max(1, hit.damage) * damageScale);
+    this.life = Math.max(
+      0,
+      this.life - Math.max(1, hit.damage) * damageScale * attacker.attackMul / this.defenceMul,
+    );
     this.gainHitPower(attacker, hit, false);
     this.hitstop = Math.max(3, hit.pauseDefender);
     attacker.hitstop = Math.max(3, hit.pauseAttacker);

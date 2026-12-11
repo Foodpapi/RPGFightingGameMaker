@@ -94,3 +94,50 @@ trigger2 = command = "y"
     expect(controller.triggers).toHaveLength(3);
   });
 });
+
+describe('MUGEN [Statedef] and [Size] headers', () => {
+  it('reads header poweradd and sprpriority, not just controllers', () => {
+    const cns = parseCns([
+      '[Statedef 200]\ntype = S\nmovetype = A\nphysics = S\nanim = 200\npoweradd = 10\nsprpriority = 2\n',
+    ]);
+    const state = cns.states[0];
+    // Kung Fu Man writes `poweradd = 10` in state 200's header. Reading only
+    // PowerAdd controllers meant the move granted no meter at all.
+    expect(state.powerAdd).toBe(10);
+    expect(state.sprPriority).toBe(2);
+  });
+});
+
+describe('MUGEN Clsn3 size boxes', () => {
+  it('parses Clsn3 as well as Clsn1 and Clsn2', () => {
+    // Box declarations apply to the *next* frame line, so they precede it.
+    const air = parseAir(`
+[Begin Action 0]
+Clsn1: 1
+Clsn1[0] = 10,-80,40,-40
+Clsn2Default: 1
+Clsn2[0] = -18,-100,18,-2
+Clsn3: 1
+Clsn3[0] = -30,-90,30,0
+0,0, 0,0, 8
+`);
+    const frame = air.animations.get(0)!.frames[0];
+    expect(frame.clsn1).toHaveLength(1);
+    expect(frame.clsn2).toHaveLength(1);
+    // Clsn3 is the size box: the push box and the true source of body distance.
+    expect(frame.clsn3).toEqual([{ x1: -30, y1: -90, x2: 30, y2: 0 }]);
+  });
+
+  it('carries Clsn3Default across frames', () => {
+    const air = parseAir(`
+[Begin Action 0]
+Clsn3Default: 1
+Clsn3[0] = -25,-90,25,0
+0,0, 0,0, 5
+0,0, 0,0, 5
+`);
+    const frames = air.animations.get(0)!.frames;
+    expect(frames).toHaveLength(2);
+    expect(frames[1].clsn3).toEqual([{ x1: -25, y1: -90, x2: 25, y2: 0 }]);
+  });
+});

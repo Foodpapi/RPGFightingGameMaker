@@ -133,6 +133,17 @@ export class FightRenderer {
 
     ctx.restore();
 
+    // `EnvironmentColor` tints the whole scene while it is active.
+    const tint = engine.environmentColor;
+    if (tint && tint.time > 0) {
+      ctx.save();
+      ctx.globalCompositeOperation = tint.under ? 'multiply' : 'lighter';
+      ctx.globalAlpha = Math.min(1, tint.time / 20) * 0.25;
+      ctx.fillStyle = tint.color;
+      ctx.fillRect(0, 0, this.canvas.width, this.canvas.height);
+      ctx.restore();
+    }
+
     this.updateTrails(engine);
     this.drawHud(engine, options);
     if (options.debug) this.drawDebug(engine);
@@ -239,7 +250,13 @@ export class FightRenderer {
     ctx.globalAlpha = alpha;
     if (frame.blend === 'add') ctx.globalCompositeOperation = 'lighter';
     else if (frame.blend === 'sub') ctx.globalCompositeOperation = 'source-over';
-    ctx.drawImage(image, -sprite.ax + frame.offsetX, -sprite.ay + frame.offsetY, sprite.w, sprite.h);
+    ctx.drawImage(
+      image,
+      -sprite.ax + frame.offsetX + fighter.drawOffset[0],
+      -sprite.ay + frame.offsetY + fighter.drawOffset[1],
+      sprite.w,
+      sprite.h,
+    );
     ctx.restore();
 
     if (debug) this.drawFighterBoxes(fighter, engine, frame);

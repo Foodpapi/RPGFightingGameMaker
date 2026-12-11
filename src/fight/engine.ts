@@ -222,6 +222,37 @@ export class FightEngine implements FightWorld {
     return out;
   }
 
+  removeExplodsFrom(owner: FighterRuntime, id: number | null, helpers: boolean): void {
+    this.explods = this.explods.filter((explod) => {
+      if (explod.owner !== owner) return true;
+      if (helpers && !explod.helper) return true;
+      return id !== null && explod.animNo !== id;
+    });
+  }
+
+  setExplodBindTime(owner: FighterRuntime, id: number | null, value: number): void {
+    for (const explod of this.explods) {
+      if (explod.owner !== owner) continue;
+      if (id !== null && explod.animNo !== id) continue;
+      explod.life = Math.max(0, explod.life + value);
+    }
+  }
+
+  /** `EnvironmentColor`: a scene tint the renderer blends over the stage. */
+  environmentColor: { color: string; under: boolean; time: number } | null = null;
+
+  setEnvironmentColor(color: string, under: boolean, time: number): void {
+    this.environmentColor = { color, under, time: Math.max(1, time) };
+  }
+
+  /** `Zoom`: characters may request a camera scale (super moves, win poses). */
+  zoomRequest: { scale: number; time: number } | null = null;
+
+  setZoom(scale: number, time: number): void {
+    const clamped = Math.max(0.5, Math.min(2, scale));
+    this.zoomRequest = { scale: clamped, time: Math.max(1, time) };
+  }
+
   addShake(power: number, time: number): void {
     this.shake = Math.max(this.shake, power * 0.05);
     this.shakeTime = Math.max(this.shakeTime, time);
@@ -302,6 +333,7 @@ export class FightEngine implements FightWorld {
       blend: (get('blend') as 'normal' | 'add' | 'sub') ?? 'add',
       behind: evalNumber(get('behind') ?? '0', context, 0) !== 0,
       dead: false,
+      helper,
       facing: owner.facing,
       gravity: evalNumber(get('gravity') ?? '0', context, 0) * units,
     });
@@ -508,6 +540,14 @@ export class FightEngine implements FightWorld {
     if (this.fighters[0].aiControlled) inputs[0] = this.aiInput(0);
 
     if (this.shakeTime > 0) this.shakeTime--;
+    if (this.environmentColor) {
+      this.environmentColor.time--;
+      if (this.environmentColor.time <= 0) this.environmentColor = null;
+    }
+    if (this.zoomRequest) {
+      this.zoomRequest.time--;
+      if (this.zoomRequest.time <= 0) this.zoomRequest = null;
+    }
     else this.shake = 0;
 
     this.updateSparks();
