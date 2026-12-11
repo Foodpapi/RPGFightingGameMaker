@@ -285,8 +285,34 @@ export class FightEngine implements FightWorld {
       if (get('removetime') !== undefined) explod.life = evalNumber(get('removetime') ?? '0', context, explod.life);
       if (get('bindtime') !== undefined) explod.bindTime = Math.round(evalNumber(get('bindtime') ?? '0', context, 0));
       if (get('facing') !== undefined) explod.facing = evalNumber(get('facing') ?? '1', context, 1) >= 0 ? 1 : -1;
-      if (get('vel.x') !== undefined) explod.vx = evalNumber(get('vel.x') ?? '0', context, 0) * units * owner.facing;
-      if (get('vel.y') !== undefined) explod.vy = evalNumber(get('vel.y') ?? '0', context, 0) * units;
+      /* `vel` is accepted bare as a comma list as well as the dotted form - the
+         same split that `Explod` needed, and the reason a bare `vel` was leaving
+         up to 120 modify calls with no effect. */
+      const velList = splitMugenList(get('vel') ?? '');
+      const hasVx = get('vel.x') !== undefined || velList[0] !== undefined;
+      const hasVy = get('vel.y') !== undefined || velList[1] !== undefined;
+      if (hasVx) explod.vx = evalNumber(get('vel.x') ?? velList[0] ?? '0', context, 0) * units * owner.facing;
+      if (hasVy) explod.vy = evalNumber(get('vel.y') ?? velList[1] ?? '0', context, 0) * units;
+      if (get('sprpriority') !== undefined) {
+        explod.sprPriority = Math.round(evalNumber(get('sprpriority') ?? '0', context, 0));
+      }
+      /* `anim` swaps the animation, resetting the frame so the new one starts at
+         its first frame rather than inheriting a frame index that may not exist. */
+      if (get('anim') !== undefined) {
+        explod.animNo = Math.round(evalNumber(get('anim') ?? '0', context, explod.animNo));
+        explod.frameIndex = 0;
+        explod.frameTime = 0;
+      }
+      /* `trans` is the blend mode; `alpha` is the opacity. Both are authoring
+         knobs on an effect that is already on screen. */
+      const trans = get('trans');
+      if (trans !== undefined) {
+        const word = trans.trim().toLowerCase();
+        explod.blend = word.startsWith('add') ? 'add' : word.startsWith('sub') ? 'sub' : 'normal';
+      }
+      if (get('alpha') !== undefined) {
+        explod.opacity = Math.max(0, Math.min(1, evalNumber(get('alpha') ?? '1', context, 1)));
+      }
     }
   }
 
@@ -371,6 +397,24 @@ export class FightEngine implements FightWorld {
     });
     helper.x = baseX + px * parent.facing;
     helper.y = baseY + py;
+    /* `Helper` takes `bindtime` the same way `Explod` does: pin the helper to
+       whichever character its `postype` selected, re-resolving the offset every
+       frame so it rides its anchor instead of drifting. 157 references in the
+       reference corpus, and without it a clone stayed behind when the owner
+       moved. `0` means no binding; `-1` lasts for the helper's whole life. */
+    const bindTimeRaw = get('bindtime');
+    if (bindTimeRaw !== undefined) {
+      const bindTime = Math.round(evalNumber(bindTimeRaw, context, 0));
+      if (bindTime !== 0) {
+        const anchor = postype === 'p2' ? this.opponentOf(parent) : parent;
+        helper.bind = {
+          anchor,
+          offsetX: px * parent.facing,
+          offsetY: py,
+          time: bindTime < 0 ? -1 : bindTime,
+        };
+      }
+    }
     /* `pos` takes a third value in Ikemen: the depth (z) offset, used by helpers
        that stand in front of or behind the spawner. It is a draw-order offset
        here, not a physics axis. Applied after the base depth copy below so the

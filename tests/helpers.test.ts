@@ -368,3 +368,42 @@ describe('Helper controller', () => {
     expect(call(helper, 'parentdist', ['x'])).toBeCloseTo(-120, 0);
   });
 });
+
+describe('Helper bindtime', () => {
+  /** Spawn a helper with the given extra parameters and hand back the runtime. */
+  const spawn = (params: Record<string, string>) => {
+    const kfm = withHelperStates(importMugenFighter(loadFolder(KFM_DIR), 'kfm720.def').value, {
+      pos: '0, 0',
+      params,
+    });
+    const engine = engineWith(kfm);
+    settle(engine);
+    engine.fighters[0].x = 300;
+    engine.update(neutral(), neutral());
+    engine.fighters[0].setState(7000, true);
+    engine.update(neutral(), neutral());
+    return { engine, helper: engine.helpers[0]! };
+  };
+
+  it('rides its anchor when spawned with bindtime', () => {
+    /* Without this a clone stayed behind when its owner walked away, which is
+       the most visible failure a helper can have. `bindtime` is the spawn-time
+       form of `BindToParent`. */
+    const { engine, helper } = spawn({ bindtime: '30', postype: 'p1' });
+    expect(helper.bind).not.toBeNull();
+    // One tick has elapsed since the spawn, so one tick of the budget is spent.
+    expect(helper.bind?.time).toBe(29);
+    expect(helper.bind?.anchor).toBe(engine.fighters[0]);
+  });
+
+  it('treats a negative bindtime as lasting the helper out', () => {
+    const { helper } = spawn({ bindtime: '-1' });
+    // -1 is MUGEN's "for the helper's whole life", stored as unbounded.
+    expect(helper.bind?.time).toBe(-1);
+  });
+
+  it('does not bind when bindtime is absent or zero', () => {
+    expect(spawn({}).helper.bind).toBeNull();
+    expect(spawn({ bindtime: '0' }).helper.bind).toBeNull();
+  });
+});

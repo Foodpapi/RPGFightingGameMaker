@@ -158,7 +158,7 @@ export const PARAMETER_KEYS: ReadonlyMap<string, ReadonlySet<string>> = new Map(
   ['guardbreakset', new Set(['value'])],
   ['guardpointsadd', new Set(['absolute', 'value'])],
   ['guardpointsset', new Set(['value'])],
-  ['helper', new Set(['anim', 'facing', 'gravity', 'helper.limit', 'helpertype', 'id', 'immortal', 'inheritjuggle', 'keyctrl', 'name', 'ownpal', 'pausemovetime', 'pos', 'pos.x', 'pos.y', 'pos.z', 'postype', 'postype.x', 'postype.y', 'projanim', 'projgravity', 'projremovetime', 'projscale', 'remappal', 'removetime', 'scale', 'size', 'size.xscale', 'size.yscale', 'startx', 'starty', 'stateno', 'supermovetime', 'time', 'value', 'velocity', 'xscale', 'yscale'])],
+  ['helper', new Set(['anim', 'bindtime', 'facing', 'gravity', 'helper.limit', 'helpertype', 'id', 'immortal', 'inheritjuggle', 'keyctrl', 'name', 'ownpal', 'pausemovetime', 'pos', 'pos.x', 'pos.y', 'pos.z', 'postype', 'postype.x', 'postype.y', 'projanim', 'projgravity', 'projremovetime', 'projscale', 'remappal', 'removetime', 'scale', 'size', 'size.xscale', 'size.yscale', 'startx', 'starty', 'stateno', 'supermovetime', 'time', 'value', 'velocity', 'xscale', 'yscale'])],
   ['hitadd', new Set(['value'])],
   ['hitby', new Set(['pos', 'time'])],
   ['hitdef', new Set(['air.animtype', 'air.hittime', 'air.slidetime', 'air.velocity', 'airguard.velocity', 'animtype', 'attr', 'damage', 'dizzypoints', 'envshake.ampl', 'envshake.amplitude', 'envshake.freq', 'envshake.time', 'fall', 'fall.animtype', 'fall.recover', 'fall.recovertime', 'getpower', 'givepower', 'ground.hittime', 'ground.slidetime', 'ground.type', 'ground.velocity', 'guard.hittime', 'guard.sparkno', 'guard.velocity', 'guardflag', 'guardpoints', 'guardsound', 'hitdamage', 'hitflag', 'hitsound', 'p1stateno', 'p2getp1state', 'p2stateno', 'pausetime', 'priority', 'sparkno', 'sparkxy', 'yaccel'])],
@@ -172,7 +172,7 @@ export const PARAMETER_KEYS: ReadonlyMap<string, ReadonlySet<string>> = new Map(
   ['lifemulset', new Set(['value'])],
   ['lifeset', new Set(['value'])],
   ['makedust', new Set(['pos', 'spacing'])],
-  ['modifyexplod', new Set(['bindtime', 'facing', 'id', 'index', 'pos', 'pos.x', 'pos.y', 'postype', 'removetime', 'scale', 'vel.x', 'vel.y'])],
+  ['modifyexplod', new Set(['alpha', 'anim', 'bindtime', 'facing', 'id', 'index', 'pos', 'pos.x', 'pos.y', 'postype', 'removetime', 'scale', 'sprpriority', 'trans', 'vel', 'vel.x', 'vel.y'])],
   ['nothitby', new Set(['pos', 'time'])],
   ['offset', new Set(['value', 'x', 'y'])],
   ['palfx', new Set(['add', 'add2', 'mul', 'mul2', 'pos', 'sinadd', 'statetype', 'time'])],
@@ -202,6 +202,8 @@ export const PARAMETER_KEYS: ReadonlyMap<string, ReadonlySet<string>> = new Map(
   ['width', new Set(['pos', 'time', 'value'])],
   ['zoom', new Set(['bound', 'scale', 'time', 'value'])],
 ]);
+
+
 
 
 
