@@ -557,6 +557,15 @@ export interface FighterState {
    * states, so it must not be mistaken for a PowerAdd controller.
    */
   powerAdd?: number;
+  /**
+   * True when the importer supplied this state from MUGEN's common1.cns rather
+   * than the character's own files. The runtime needs the distinction: the
+   * get-hit timeline belongs to the engine only for the common states, while a
+   * state a character authored (even one that overrides common1.cns) runs its
+   * own controllers. Inferring it from "has controllers" is wrong now that the
+   * common states carry transcribed controller bodies.
+   */
+  common?: boolean;
   controllers: StateController[];
 }
 

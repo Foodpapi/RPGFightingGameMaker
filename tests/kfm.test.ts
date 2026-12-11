@@ -332,29 +332,71 @@ describe.skipIf(!existsSync(KFM_DIR))('Kung Fu Man 720 sample', () => {
   });
 
   it('does not let a knocked-down fighter be juggled on the floor', () => {
-    const kfm = importFile().value;
-    const dummy = createNativeFighter({ name: 'Dummy', palette: 'crimson' });
-    const engine = new FightEngine({
-      stage: stage(),
-      sides: [{ fighter: dummy, ai: false }, { fighter: kfm, ai: false }],
-      rounds: 1,
-      timerSeconds: 90,
-    });
-    for (let i = 0; i < 130; i++) engine.update(neutral(), neutral());
-    engine.fighters[0].x = 400;
-    engine.fighters[1].x = 452;
+    const build = () => {
+      const engine = new FightEngine({
+        stage: stage(),
+        sides: [
+          { fighter: createNativeFighter({ name: 'Dummy', palette: 'crimson' }), ai: false },
+          { fighter: importFile().value, ai: false },
+        ],
+        rounds: 1,
+        timerSeconds: 90,
+      });
+      for (let i = 0; i < 130; i++) engine.update(neutral(), neutral());
+      engine.fighters[0].x = 400;
+      engine.fighters[1].x = 452;
+      return engine;
+    };
+
+    // A *surviving* victim still has knockback and gets up under its own power:
+    // a knockdown is a knockdown, not a stun lock.
+    const engine = build();
     const downed = engine.fighters[1];
-    downed.life = 60;
+    const states: number[] = [];
     for (let i = 0; i < 400; i++) {
       const buttons = i % 14 === 0 ? ['y'] : i % 20 === 0 ? ['x'] : [];
       engine.update({ ...neutral(), buttons }, neutral());
       engine.drainSounds();
+      if (states[states.length - 1] !== downed.stateNo) states.push(downed.stateNo);
+      // The common knockdown states carry `NotHitBy = SCA,AA,AP`, so a downed
+      // fighter cannot be re-hit while it is lying there.
       if (downed.stateNo === 5100 || downed.stateNo === 5110) {
         expect(downed.isInvulnerable()).toBe(true);
       }
     }
-    // He has to be able to stand up again rather than loop in knockdown.
+    // A hit that does not knock the victim over ends in the stand state, which
+    // is what common1.cns' 5001 does once `hitOver`.
+    expect(states).toContain(5000);
+    expect(states).toContain(5001);
     expect(downed.stateNo).toBe(0);
+    expect(downed.life).toBeGreaterThan(0);
+
+    // The knockdown states themselves are the invulnerable ones: that is what
+    // `NotHitBy = SCA,AA,AP` in 5100/5110 means.
+    const floored = build().fighters[1];
+    floored.setState(5110, true);
+    expect(floored.isInvulnerable()).toBe(true);
+    floored.setState(5100, true);
+    expect(floored.isInvulnerable()).toBe(true);
+
+    // A victim whose life ran out stays down instead. `system.zss` drops the
+    // loser's hit boxes, so the winner cannot keep comboing the body - and the
+    // loser does not stand back up and fight on.
+    const losing = build();
+    const loser = losing.fighters[1];
+    loser.life = 40;
+    for (let i = 0; i < 400; i++) {
+      const buttons = i % 14 === 0 ? ['y'] : i % 20 === 0 ? ['x'] : [];
+      losing.update({ ...neutral(), buttons }, neutral());
+      losing.drainSounds();
+    }
+    // `endRound` -> 3 (the KO close-up) and then `finishMatch` -> 4 (over).
+    expect(losing.roundState).toBeGreaterThanOrEqual(3);
+    expect(loser.life).toBe(0);
+    expect(loser.stateNo).toBe(5040);
+    expect(loser.isInvulnerable()).toBe(true);
+    // ...and the winner takes the round with its own win pose (180 -> 181).
+    expect(losing.fighters[0].stateNo).toBe(180);
   });
 
   it('fires every special the CMD advertises, exactly as MUGEN would', () => {

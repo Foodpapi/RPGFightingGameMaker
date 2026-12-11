@@ -784,7 +784,14 @@ export class FightEngine implements FightWorld {
     this.addShake(8, 24);
     if (winner >= 0) {
       const victor = this.fighters[winner];
-      if (victor.life > 0) victor.setState(150);
+      // 150 is common1.cns' *guard hit*; the winning sequence starts at 180 and
+      // the character's own win pose (KFM: 181, a bow) is 181.
+      if (victor.life > 0) victor.setState(180);
+      // The loser goes down. common1.cns' `if !alive { changeState 5050 }`
+      // covers the standing case, but the round ending must not leave a body in
+      // a momentary get-hit pose with the winner standing over it.
+      const loser = this.fighters[winner === 0 ? 1 : 0];
+      if (loser.life <= 0) loser.setState(5040, true);
     }
     this.queueSound(winner >= 0 ? 'ko' : 'select');
   }
@@ -794,7 +801,7 @@ export class FightEngine implements FightWorld {
     this.result = { winner, reason: this.roundReason, rounds: [this.wins[0], this.wins[1]] };
     if (winner >= 0) {
       const victor = this.fighters[winner];
-      victor.setState(150);
+      victor.setState(180);
       victor.vx = 0;
     }
     this.queueSound(winner === 0 ? 'super' : 'ko');

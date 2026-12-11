@@ -292,17 +292,31 @@ export function emptyInput(): InputSnapshot {
 
 /* --------------------------- default fallback states --------------------- */
 
+/**
+ * The common1.cns guard states. A fighter committed to any of them keeps
+ * blocking and cannot cancel out of the animation.
+ */
+const GUARD_STATES = new Set([120, 130, 131, 132, 140, 150, 151, 152, 153, 154, 155]);
+
 const ENGINE_STATES: Record<number, Omit<FighterState, 'id'>> = {
   0: { name: 'Stand', type: 'S', moveType: 'I', physics: 'S', anim: 0, ctrl: true, controllers: [] },
   10: { name: 'Crouch', type: 'C', moveType: 'I', physics: 'S', anim: 10, ctrl: true, controllers: [] },
   20: { name: 'Walk', type: 'S', moveType: 'I', physics: 'S', anim: 20, ctrl: true, controllers: [] },
   21: { name: 'Walk Back', type: 'S', moveType: 'I', physics: 'S', anim: 21, ctrl: true, controllers: [] },
-  40: { name: 'Jump Start', type: 'A', moveType: 'I', physics: 'A', anim: 40, ctrl: false, controllers: [] },
-  41: { name: 'Air', type: 'A', moveType: 'I', physics: 'A', anim: 41, ctrl: false, controllers: [] },
-  50: { name: 'Land', type: 'S', moveType: 'I', physics: 'S', anim: 50, ctrl: false, controllers: [] },
-  120: { name: 'Guard', type: 'S', moveType: 'I', physics: 'S', anim: 120, ctrl: false, controllers: [] },
-  130: { name: 'Low Guard', type: 'C', moveType: 'I', physics: 'S', anim: 130, ctrl: false, controllers: [] },
-  140: { name: 'Air Guard', type: 'A', moveType: 'I', physics: 'A', anim: 140, ctrl: false, controllers: [] },
+  // common1.cns numbering: 40 starts the jump, 50 is the airborne state, and
+  // 52 is the landing (animation 47). The engine used to call 41 "air" and 50
+  // "land", so it landed in a state with no animation and never played the
+  // character's jump-down pose.
+  40: { name: 'Jump Start', type: 'S', moveType: 'I', physics: 'S', anim: 40, ctrl: false, controllers: [] },
+  50: { name: 'Jump Up', type: 'A', moveType: 'I', physics: 'A', anim: 41, ctrl: false, controllers: [] },
+  51: { name: 'Jump Down', type: 'A', moveType: 'I', physics: 'A', anim: 41, ctrl: false, controllers: [] },
+  52: { name: 'Jump Land', type: 'S', moveType: 'I', physics: 'S', anim: 47, ctrl: false, controllers: [] },
+  // 120 = guard start, 130/131/132 = stand/crouch/air guard, 140 = guard end.
+  120: { name: 'Guard Start', type: 'S', moveType: 'I', physics: 'S', anim: 120, ctrl: false, controllers: [] },
+  130: { name: 'Stand Guard', type: 'S', moveType: 'I', physics: 'S', anim: 130, ctrl: false, controllers: [] },
+  131: { name: 'Crouch Guard', type: 'C', moveType: 'I', physics: 'C', anim: 131, ctrl: false, controllers: [] },
+  132: { name: 'Air Guard', type: 'A', moveType: 'I', physics: 'N', anim: 132, ctrl: false, controllers: [] },
+  140: { name: 'Guard End', type: 'S', moveType: 'I', physics: 'S', anim: 140, ctrl: true, controllers: [] },
   5000: { name: 'Hit', type: 'S', moveType: 'H', physics: 'S', anim: 5000, ctrl: false, controllers: [] },
   5001: { name: 'Hit Crouch', type: 'C', moveType: 'H', physics: 'S', anim: 5000, ctrl: false, controllers: [] },
   5010: { name: 'Air Hit', type: 'A', moveType: 'H', physics: 'A', anim: 5010, ctrl: false, controllers: [] },
@@ -318,21 +332,31 @@ const ENGINE_STATES: Record<number, Omit<FighterState, 'id'>> = {
   5301: { name: 'Dizzy End', type: 'S', moveType: 'I', physics: 'S', anim: 5301, ctrl: false, controllers: [] },
   5400: { name: 'Guard Break', type: 'S', moveType: 'I', physics: 'N', anim: 5000, ctrl: false, controllers: [] },
   5401: { name: 'Guard Break Recover', type: 'S', moveType: 'I', physics: 'S', anim: 5120, ctrl: false, controllers: [] },
-  150: { name: 'Victory', type: 'S', moveType: 'I', physics: 'S', anim: 150, ctrl: false, controllers: [] },
+  // 150 is the *guard hit* shake in common1.cns; the victory poses are 180+.
+  150: { name: 'Stand Guard Hit', type: 'S', moveType: 'H', physics: 'N', anim: 150, ctrl: false, controllers: [] },
+  151: { name: 'Stand Guard Knockback', type: 'S', moveType: 'H', physics: 'S', anim: 150, ctrl: false, controllers: [] },
+  152: { name: 'Crouch Guard Hit', type: 'C', moveType: 'H', physics: 'N', anim: 151, ctrl: false, controllers: [] },
+  153: { name: 'Crouch Guard Knockback', type: 'C', moveType: 'H', physics: 'C', anim: 151, ctrl: false, controllers: [] },
+  154: { name: 'Air Guard Hit', type: 'A', moveType: 'H', physics: 'N', anim: 152, ctrl: false, controllers: [] },
+  155: { name: 'Air Guard Knockback', type: 'A', moveType: 'H', physics: 'N', anim: 152, ctrl: false, controllers: [] },
   // Common-state locomotion authored in MUGEN's data/common1.cns. Characters
   // ship their animations (100 = run forward, 105 = run back) but the states
   // themselves live in the engine, so they are reproduced here.
   100: { name: 'Run Forward', type: 'S', moveType: 'I', physics: 'N', anim: 100, ctrl: false, controllers: [] },
   101: { name: 'Run Back', type: 'S', moveType: 'I', physics: 'N', anim: 105, ctrl: false, controllers: [] },
-  105: { name: 'Run Back', type: 'S', moveType: 'I', physics: 'N', anim: 105, ctrl: false, controllers: [] },
-  106: { name: 'Hop Back', type: 'A', moveType: 'I', physics: 'A', anim: 105, ctrl: false, controllers: [] },
-  // Common guard states (130/140 are declared above with their fallback anims).
-  131: { name: 'Low Guard Hit', type: 'C', moveType: 'I', physics: 'S', anim: 131, ctrl: false, controllers: [] },
-  132: { name: 'Low Guard End', type: 'C', moveType: 'I', physics: 'S', anim: 131, ctrl: false, controllers: [] },
-  141: { name: 'Air Guard Hit', type: 'A', moveType: 'I', physics: 'A', anim: 141, ctrl: false, controllers: [] },
-  142: { name: 'Air Guard End', type: 'A', moveType: 'I', physics: 'A', anim: 142, ctrl: false, controllers: [] },
-  151: { name: 'Victory', type: 'S', moveType: 'I', physics: 'S', anim: 151, ctrl: false, controllers: [] },
-  152: { name: 'Victory', type: 'S', moveType: 'I', physics: 'S', anim: 152, ctrl: false, controllers: [] },
+  105: { name: 'Hop Backwards', type: 'A', moveType: 'I', physics: 'A', anim: 105, ctrl: false, controllers: [] },
+  106: { name: 'Hop Backwards Land', type: 'S', moveType: 'I', physics: 'S', anim: 47, ctrl: false, controllers: [] },
+  // Winning poses. common1.cns does not supply these (the engine's own
+  // `system.zss` picks them), but a character is allowed to override them.
+  180: { name: 'Win', type: 'S', moveType: 'I', physics: 'S', anim: 180, ctrl: false, controllers: [] },
+  181: { name: 'Win Pose', type: 'S', moveType: 'I', physics: 'S', anim: 181, ctrl: false, controllers: [] },
+  182: { name: 'Win Pose 2', type: 'S', moveType: 'I', physics: 'S', anim: 182, ctrl: false, controllers: [] },
+  183: { name: 'Win Pose 3', type: 'S', moveType: 'I', physics: 'S', anim: 183, ctrl: false, controllers: [] },
+  184: { name: 'Win Pose 4', type: 'S', moveType: 'I', physics: 'S', anim: 184, ctrl: false, controllers: [] },
+  170: { name: 'Lose', type: 'S', moveType: 'I', physics: 'S', anim: 170, ctrl: false, controllers: [] },
+  175: { name: 'Draw Game', type: 'S', moveType: 'I', physics: 'S', anim: 175, ctrl: false, controllers: [] },
+  190: { name: 'Pre-intro', type: 'S', moveType: 'I', physics: 'S', anim: 190, ctrl: false, controllers: [] },
+  191: { name: 'Intro', type: 'S', moveType: 'I', physics: 'S', anim: 191, ctrl: false, controllers: [] },
   '-1': { name: 'Commands', type: 'S', moveType: 'I', physics: 'N', anim: 0, ctrl: false, controllers: [] },
   '-2': { name: 'Commands', type: 'S', moveType: 'I', physics: 'N', anim: 0, ctrl: false, controllers: [] },
   '-3': { name: 'Commands', type: 'S', moveType: 'I', physics: 'N', anim: 0, ctrl: false, controllers: [] },
@@ -606,6 +630,8 @@ export class FighterRuntime {
   private stateMap = new Map<number, FighterState>();
   /** Ids of states that the character (or an engine fallback) really defines. */
   private authoredStates = new Set<number>();
+  /** States that came from the character's own files (they have controllers). */
+  private characterStates = new Set<number>();
   private animMap = new Map<number, FighterAnimation>();
   readonly commands: ParsedCommand[];
   matcher = new CommandMatcher();
@@ -808,6 +834,10 @@ export class FighterRuntime {
     for (const state of options.fighter.states) {
       if (!this.stateMap.has(state.id)) this.stateMap.set(state.id, state);
       this.authoredStates.add(state.id);
+      // Which states the *character* wrote, as opposed to the engine's
+      // common1.cns fallbacks that arrive in the same array (tagged `common`).
+      // The get-hit timeline is only the engine's business for the fallbacks.
+      if (!state.common) this.characterStates.add(state.id);
     }
     // Engine-owned locomotion states are always available, even when the
     // character relies on MUGEN's data/common1.cns for them.
@@ -896,6 +926,11 @@ export class FighterRuntime {
     return this.authoredStates.has(id);
   }
 
+  /** True when the character itself defined this state. */
+  private stateFromCharacter(id: number): boolean {
+    return this.characterStates.has(id);
+  }
+
   currentAnimation(): FighterAnimation | undefined {
     return this.animMap.get(this.animNo);
   }
@@ -914,9 +949,20 @@ export class FighterRuntime {
 
   setState(id: number, byEngine = false, keepVelocity = false): void {
     // Entering any state of our own releases a borrowed (throw) state table.
+    // The release has to be complete: `GetHitVar(isbound)` drives the victim's
+    // own escape controller (`[State 820, 2]` is `SelfState 5050` when it is not
+    // bound), so leaving it set made a thrown character leave the throw on the
+    // very first frame instead of being thrown.
     const borrowed = this.stateOwner && this.stateOwner !== this ? this.stateOwner : null;
-    this.stateOwner = null;
+    this.releaseBorrowedState();
     this.applyStateDefinition(id, borrowed ? borrowed.resolveState(id) : this.resolveState(id), byEngine, keepVelocity);
+  }
+
+  /** Drop a borrowed state table and the binding it implied. */
+  private releaseBorrowedState(): void {
+    if (!this.stateOwner) return;
+    this.stateOwner = null;
+    this.lastHitVars.isbound = 0;
   }
 
   private applyStateDefinition(
@@ -936,7 +982,9 @@ export class FighterRuntime {
     this.hitDef = null;
     this.hitDefHits.clear();
     this.lastHitDefTime = -999;
-    this.automoveState = byEngine && (id === 40 || id === 41 || id === 50);
+    // Engine-driven fall states: jump start (40), the airborne state (50) and
+    // the landing (52), which lasts exactly as long as animation 47.
+    this.automoveState = byEngine && (id === 40 || id === 50 || id === 52);
     if (!keepVelocity) {
       this.vx = 0;
       this.vy = 0;
@@ -962,6 +1010,9 @@ export class FighterRuntime {
       this.vx = 0;
       this.vy = 0;
     }
+    // Entering any state clears a knockback that was never spent. Leaving it set
+    // let a stale velocity be applied later, on an unrelated hit.
+    if (id < 5000 || id >= 5100) this.pendingHitVelocity = null;
     this.startAnim(state.anim);
   }
 
@@ -2020,6 +2071,9 @@ export class FighterRuntime {
         return false;
       }
       case 'selfstate':
+        // A SelfState is how KFM's thrown state releases its victim, so the
+        // binding goes with it.
+        this.releaseBorrowedState();
         this.setState(Math.round(evalNumber(get('value', 'stateno') ?? '0', context, 0)), true, true);
         return false;
       case 'hitoverride':
@@ -2331,6 +2385,18 @@ export class FighterRuntime {
     if (!this.ctrl || this.movetype !== 'I' || this.statetype === 'A' || !this.grounded) return;
     if (this.stateNo !== 0 && this.stateNo !== 10 && this.stateNo !== 20 && this.stateNo !== 21) return;
 
+    /* Guarding is a state, not a flag. MUGEN's system logic enters the guard
+       start (120) when the player holds back with an attack coming in
+       (`command = "holdback" && inguarddist`), and 120 picks the stance. The
+       engine only used to treat blocking as a property of the hit, so the whole
+       guard chain in common1.cns - the stance, the stance switch, the guard-hit
+       shake - was dead code and a guarding character kept his walk animation. */
+    if (this.input.dir.includes('B') && this.opponentIsAttacking()) {
+      this.setState(120, true);
+      this.vx = 0;
+      return;
+    }
+
     const down = input.dir.includes('D');
     const forward = input.dir.includes('F');
     const back = input.dir.includes('B');
@@ -2468,10 +2534,12 @@ export class FighterRuntime {
         return;
       }
     }
-    // 40 (jump start) and 41 (air) only land once they are back on the floor;
-    // physics already guarantees this branch is reached when y >= 0.
-    if (this.automoveState || this.stateNo === 40 || this.stateNo === 41) {
-      this.setState(50, true);
+    // Jumping states only land once they are back on the floor; physics already
+    // guarantees this branch is reached when y >= 0. 50 is the airborne state
+    // and 52 is common1.cns' landing, which plays animation 47 and then hands
+    // control back (see `handleAutomaticTransitions`).
+    if (this.automoveState || this.stateNo === 40 || this.stateNo === 50 || this.stateNo === 51) {
+      this.setState(52, true);
       return;
     }
     if (this.stateNo === 5000 || this.stateNo === 5001) {
@@ -2507,8 +2575,8 @@ export class FighterRuntime {
       // Guard hit / guard shake states are where a block actually lands, and
       // the character is still in the guard animation there. 130 is included for
       // the first frame of a block, before applyHit moves to the shake state.
-      const guarding = this.stateNo === 120 || this.stateNo === 130 || this.stateNo === 140 ||
-        this.stateNo === 150 || this.stateNo === 151 || this.stateNo === 152 || this.stateNo === 153;
+      const guarding = this.stateNo === 120 || this.stateNo === 130 || this.stateNo === 131 ||
+        this.stateNo === 140 || (this.stateNo >= 150 && this.stateNo <= 155);
       if (guarding) {
         this.guardBreak = true;
         this.setState(5400, true, true);
@@ -2593,6 +2661,18 @@ export class FighterRuntime {
   }
 
   private handleAutomaticTransitions(): void {
+    /* A dead fighter does not stand there. common1.cns puts `if !alive {
+       changeState 5050 }` in every locomotion state; doing it in one place
+       covers all of them, including states a character supplies itself. */
+    if (
+      this.life <= 0 &&
+      this.movetype !== 'H' &&
+      this.stateNo < 5000 &&
+      !(this.stateNo >= 5100 && this.stateNo <= 5150)
+    ) {
+      this.setState(5040, true);
+      return;
+    }
     // A thrown victim is running the attacker's state table, so the engine must
     // not apply its own get-hit / get-up timeline on top of it. The borrow ends
     // when the attacker's controllers call SelfState, which clears `stateOwner`.
@@ -2616,21 +2696,20 @@ export class FighterRuntime {
       // (not the animation) decides when the fighter becomes airborne -
       // otherwise the jump was cancelled in the very frame it began.
       if (this.stateNo === 40 && this.stateTime >= 4) {
-        this.setState(41, true, true);
+        // common1.cns: the jump start hands off to 50 once its animation ends.
+        this.setState(50, true, true);
       } else if (this.stateNo === 40) {
         // Still rising: stay in the jump start and keep the launch velocity.
         this.y = Math.min(this.y, -0.01);
-      } else if (this.stateNo === 41 && this.grounded) {
-        this.setState(50, true);
-      } else if (this.stateNo === 50 && (this.animEnded || this.stateTime >= 12)) {
+      } else if (this.stateNo === 50 && this.grounded) {
+        this.setState(52, true);
+      } else if (this.stateNo === 52 && (this.animEnded || this.stateTime >= 12)) {
+        // The landing restores control on its own and then returns to neutral.
         this.setState(0, true);
       }
     }
     this.advanceGetHit();
-    if (this.stateNo === 120 || this.stateNo === 130 || this.stateNo === 140) {
-      this.hitStun--;
-      if (this.hitStun <= 0) this.setState(0);
-    }
+    this.advanceGuard();
     if (this.stateNo === 5100) {
       this.downTimer--;
       if (this.downTimer <= 0) {
@@ -2639,6 +2718,77 @@ export class FighterRuntime {
     }
     if (this.stateNo === 5120 && (this.animEnded || this.stateTime >= 40)) {
       this.setState(0);
+    }
+  }
+
+  /**
+   * Walk common1.cns' guard chain.
+   *
+   *   120 guard start -> 130 / 131 / 132 (stand / crouch / air guard)
+   *   130 <-> 131           the stance follows the down direction
+   *   140 guard end         control already restored; returns to neutral
+   *   150 / 152 / 154       guard-hit shake, held for the hit-stun frames
+   *   151 / 153 / 155       knocked back, then back into the guard stance
+   *
+   * The chain matters to a character, not just to the engine: a HitDef or a
+   * `Command` override commonly tests `StateNo = 150`, and a script that pushes
+   * the fighter into 130 expects a stand guard rather than the old "low guard".
+   */
+  private advanceGuard(): void {
+    if (!GUARD_STATES.has(this.stateNo)) return;
+
+    /* Guard start: pick the stance from the state type the way
+       `changeState{value: 130 + (stateType = C) + (stateType = A) * 2}` does,
+       then walk straight into it. */
+    if (this.stateNo === 120) {
+      this.setState(this.statetype === 'C' ? 131 : this.statetype === 'A' ? 132 : 130, true);
+      return;
+    }
+
+    /* Guard end restores control itself, so it only needs to time out. */
+    if (this.stateNo === 140) {
+      this.setState(0, true);
+      return;
+    }
+
+    /* Holding a stance: the down direction switches between stand and crouch,
+       and letting go of back drops the guard. */
+    if (this.stateNo === 130 || this.stateNo === 131) {
+      const down = this.input.dir.includes('D');
+      const back = this.input.dir.includes('B');
+      if (!back) {
+        this.setState(140, true);
+        return;
+      }
+      if (down && this.stateNo === 130) {
+        this.setState(131, true);
+        return;
+      }
+      if (!down && this.stateNo === 131) {
+        this.setState(130, true);
+        return;
+      }
+      return;
+    }
+
+    /* Guard hit: shake for the hit stun, then the knock-back state. The
+       knock-back state itself returns to the guard stance once it expires. */
+    if (this.stateNo === 150 || this.stateNo === 152 || this.stateNo === 154) {
+      this.vx = 0;
+      this.vy = 0;
+      this.hitStun--;
+      if (this.hitStun <= 0) {
+        this.setState(this.stateNo + 1, true);
+      }
+      return;
+    }
+    if (this.stateNo === 151 || this.stateNo === 153 || this.stateNo === 155) {
+      if (this.hitStun > 0) this.hitStun--;
+      if (this.hitStun <= 0) {
+        // `IkSys_GuardKnockedBack(130)` / `(131)`: back into the stance, and the
+        // stance itself decides when to drop the guard.
+        this.setState(this.stateNo === 153 ? 131 : 130, true);
+      }
     }
   }
 
@@ -2664,6 +2814,11 @@ export class FighterRuntime {
     // victim is actually moving, so it can run below.
     const launched = this.falling || this.statetype === 'A';
 
+    // A common1.cns get-hit state the character authored itself (KFM defines
+    // none of these) runs its own controllers; the engine only supplies the
+    // default timeline for the states it generated.
+    const generated = !this.stateFromCharacter(this.stateNo);
+
     if (this.stateNo === 5000 || this.stateNo === 5010 || this.stateNo === 5020) {
       // Shaking: the victim is held still until its pause expires.
       if (this.hitShakeTime > 0) {
@@ -2671,23 +2826,40 @@ export class FighterRuntime {
         return;
       }
       if (launched || this.pendingHitVelocity?.y) {
+        // Apply the launch before switching states: the state's own entry logic
+        // zeroes velocity for the hit states, so doing it afterwards discarded
+        // the whole attack (the victim then shook in place for 14 frames and
+        // stood there with zero knockback).
+        const launch = this.pendingHitVelocity;
         this.setState(5030);
         this.statetype = 'A';
         this.physics = 'N';
-        this.applyPendingHitVelocity();
+        if (launch) {
+          this.vx = launch.x;
+          this.vy = launch.y;
+        }
+        this.pendingHitVelocity = null;
         this.y = Math.min(this.y, -0.01);
       } else {
+        const knock = this.pendingHitVelocity;
         this.setState(this.stateNo === 5010 ? 5011 : 5001);
-        this.applyPendingHitVelocity();
+        if (knock) {
+          this.vx = knock.x;
+          this.vy = knock.y;
+        }
+        this.pendingHitVelocity = null;
       }
       return;
     }
 
+    if ((this.stateNo === 5001 || this.stateNo === 5011) && !generated) return;
+
     if (this.stateNo === 5001 || this.stateNo === 5011) {
       // Knocked back along the floor. MUGEN's common state holds this for the
-      // hit time and then returns to neutral so control comes back.
+      // hit time and then returns to neutral so control comes back - or lies
+      // the character down when the hit was fatal.
       if (this.hitStun > 0) this.hitStun--;
-      if (this.hitStun <= 0) this.setState(0);
+      if (this.hitStun <= 0) this.setState(this.life <= 0 ? 5040 : 0);
       return;
     }
 
@@ -2716,6 +2888,8 @@ export class FighterRuntime {
       }
       return;
     }
+
+    if ((this.stateNo === 5040 || this.stateNo === 5050) && !generated) return;
 
     if (this.stateNo === 5040 || this.stateNo === 5050) {
       // 5040 is "already down": it counts down the lie-down time set on entry.
@@ -2992,7 +3166,14 @@ export class FighterRuntime {
    * never gets to stand.
    */
   isInvulnerable(): boolean {
-    return this.stateNo === 5100 || this.stateNo === 5110;
+    if (this.stateNo === 5100 || this.stateNo === 5110) return true;
+    /* A defeated fighter is lying on the floor in 5040/5050 until the round
+       ends, and MUGEN's `system.zss` (`KO`) drops its hit boxes while it does -
+       a character standing over the body should not keep hitting it. This only
+       applies once life has run out: a living fighter in the air-get-hit states
+       is still juggleable, which is what a combo is. */
+    if (this.life <= 0 && (this.stateNo === 5040 || this.stateNo === 5050 || this.stateNo === 5150)) return true;
+    return false;
   }
 
   /** Current hit targets, most recent last (used by Target* controllers). */
@@ -3067,9 +3248,21 @@ export class FighterRuntime {
 
   /* ----------------------------- taking hits ---------------------------- */
 
+  /**
+   * `inguarddist`: the opponent is close and has an active attack. MUGEN uses it
+   * to decide that holding back means "block" rather than "walk away", and the
+   * same test is what a character's guard-start state reads.
+   */
+  opponentIsAttacking(): boolean {
+    const opp = this.world.opponentOf(this);
+    if (!opp) return false;
+    if (Math.abs(opp.x - this.x) > 100) return false;
+    return opp.hitDef !== null || opp.movetype === 'A';
+  }
+
   wantsToGuard(): boolean {
     if (!this.input.dir.includes('B')) return false;
-    if (this.statetype === 'A') return this.currentState.id === 140 || this.statetype === 'A';
+    if (this.statetype === 'A') return true;
     if (this.movetype === 'H') return false;
     if (this.movetype === 'A') return false;
     return this.grounded;
@@ -3079,7 +3272,9 @@ export class FighterRuntime {
     const attackingInAir = this.statetype === 'A';
     let blocked = this.wantsToGuard() && (attackingInAir ? hit.airGuard : true);
     if (this.stateNo >= 5000) blocked = false;
-    if (this.stateNo === 120 || this.stateNo === 130 || this.stateNo === 140) blocked = true;
+    // Already committed to a guard (start, a guard stance, or a guard hit):
+    // the block cannot be taken back mid-animation.
+    if (GUARD_STATES.has(this.stateNo)) blocked = true;
     const damageScale = (attacker.attackScale ?? 1) / Math.max(0.25, this.defenceScale ?? 1);
     const snd: FightSound = blocked ? 'block' : 'hit';
     this.lastHitBy = attacker;
@@ -3093,9 +3288,13 @@ export class FighterRuntime {
       this.hitstop = Math.max(3, hit.pauseDefender);
       attacker.hitstop = Math.max(3, hit.pauseAttacker);
       this.hitStun = Math.max(8, Math.round(hit.groundHittime * 0.6));
-      if (this.statetype === 'C') this.setState(130);
-      else if (this.statetype === 'A') this.setState(140);
-      else this.setState(120);
+      // common1.cns' `IkSys_GuardShaking`: a blocked hit enters 150 (stand),
+      // 152 (crouch) or 154 (air) and plays that stance's guard-hit animation.
+      // The engine used to send every block to 120/130/140, i.e. the *guard*
+      // states, so a character with no guard-start definition flickered.
+      if (this.statetype === 'C') this.setState(152);
+      else if (this.statetype === 'A') this.setState(154);
+      else this.setState(150);
       this.ctrl = false;
       // `guard.velocity` is authored like every other HitDef velocity: negative
       // means "away from the attacker", which Ikemen resolves as `v * -byf`.

@@ -1,5 +1,6 @@
 import { FighterState, StateController } from '../../data/types';
 import { parseIni, readInt } from './ini';
+import { commonStates } from './commonStates';
 
 /* MUGEN CNS reader. Converts Statedefs and State controllers into the
    engine's fighter state model while preserving trigger expressions. */
@@ -207,56 +208,34 @@ export function parseCns(texts: string[]): CnsParseResult {
   return { states: Array.from(stateMap.values()), warnings, constants };
 }
 
-/** Adds engine-required common states without overwriting authored ones. */
+/**
+ * Adds the common1.cns states the character did not author.
+ *
+ * A character's own `[Statedef]` always wins: MUGEN lets a character override
+ * any common state, and KFM overrides 170/180/181/190/191 exactly that way. The
+ * whole table lives in `commonStates.ts` so the runtime and the fallback cannot
+ * disagree about what state 130 means.
+ */
 export function withFallbackStates(states: FighterState[], animations: { id: number }[]): FighterState[] {
   const result = [...states];
   const byId = new Map(result.map((s) => [s.id, s]));
-  // Animation ids, *not* sprite keys. Mixing the two made every fallback state
+  const animIds = new Set(animations.map((a) => a.id));
+  // Animation ids, *not* sprite keys: mixing the two made every fallback state
   // fall through to animation 0, so a hit fell back to the idle pose instead of
   // the character's own hit, air-hit and knockdown artwork.
-  const animIds = new Set(animations.map((a) => a.id));
-  for (const anim of animations) {
-    // MUGEN aliases: a common state may ask for 5100 while the character only
-    // authored 5110, or the other way round.
-    if (anim.id === 5100) animIds.add(5110);
-    if (anim.id === 5110) animIds.add(5100);
-  }
-  const pickAnim = (...ids: number[]) => ids.find((id) => animIds.has(id)) ?? 0;
-  const add = (state: FighterState) => {
-    if (!byId.has(state.id)) {
-      result.push(state);
-      byId.set(state.id, state);
+  for (const id of commonStates({ hasAnim: (anim) => animIds.has(anim) })) {
+    if (!byId.has(id.id)) {
+      // Tag it: the runtime leaves the get-hit timeline to a character that
+      // wrote its own state, and only drives the fallbacks itself.
+      result.push({ ...id, common: true });
+      byId.set(id.id, { ...id, common: true });
     }
-  };
-  add({ id: 0, name: 'Engine Stand', type: 'S', moveType: 'I', physics: 'S', anim: pickAnim(0), ctrl: true, controllers: [] });
-  add({ id: 10, name: 'Engine Crouch', type: 'C', moveType: 'I', physics: 'S', anim: pickAnim(11, 10), ctrl: true, controllers: [] });
-  add({ id: 20, name: 'Engine Walk', type: 'S', moveType: 'I', physics: 'S', anim: pickAnim(20), ctrl: true, controllers: [] });
-  add({ id: 21, name: 'Engine Walk Back', type: 'S', moveType: 'I', physics: 'S', anim: pickAnim(21, 20), ctrl: true, controllers: [] });
-  add({ id: 40, name: 'Engine Jump', type: 'A', moveType: 'I', physics: 'A', anim: pickAnim(40), ctrl: false, controllers: [] });
-  add({ id: 41, name: 'Engine Air', type: 'A', moveType: 'I', physics: 'A', anim: pickAnim(41, 40), ctrl: false, controllers: [] });
-  add({ id: 50, name: 'Engine Land', type: 'S', moveType: 'I', physics: 'S', anim: pickAnim(50), ctrl: false, controllers: [] });
-  add({ id: 120, name: 'Engine Guard', type: 'S', moveType: 'I', physics: 'S', anim: pickAnim(120, 130, 0), ctrl: false, controllers: [] });
-  add({ id: 130, name: 'Engine Low Guard', type: 'C', moveType: 'I', physics: 'S', anim: pickAnim(130, 120, 0), ctrl: false, controllers: [] });
-  add({ id: 140, name: 'Engine Air Guard', type: 'A', moveType: 'I', physics: 'A', anim: pickAnim(140, 120, 0), ctrl: false, controllers: [] });
-  // Get-hit states, matching data/common1.cns. Ikemen selects them from the
-  // victim's stance (5000 stand / 5010 crouch / 5020 air) and moves to the
-  // knock-back or launch state once the shake expires, so the engines' own
-  // state numbers have to agree or imported characters land in a different
-  // chain than the one their animations were authored for.
-  add({ id: 5000, name: 'Engine Hit (stand)', type: 'S', moveType: 'H', physics: 'N', anim: pickAnim(5000, 5001, 5002, 0), ctrl: false, controllers: [] });
-  add({ id: 5001, name: 'Engine Hit Knockback (stand)', type: 'S', moveType: 'H', physics: 'S', anim: pickAnim(5005, 5000, 5001, 0), ctrl: false, controllers: [] });
-  add({ id: 5010, name: 'Engine Hit (crouch)', type: 'C', moveType: 'H', physics: 'N', anim: pickAnim(5020, 5010, 5011, 5000, 0), ctrl: false, controllers: [] });
-  add({ id: 5011, name: 'Engine Hit Knockback (crouch)', type: 'C', moveType: 'H', physics: 'C', anim: pickAnim(5025, 5010, 5011, 0), ctrl: false, controllers: [] });
-  add({ id: 5020, name: 'Engine Hit (air)', type: 'A', moveType: 'H', physics: 'N', anim: pickAnim(5010, 5000, 5011, 0), ctrl: false, controllers: [] });
-  add({ id: 5030, name: 'Engine Air Hit', type: 'A', moveType: 'H', physics: 'N', anim: pickAnim(5030, 5035, 5040, 5010, 0), ctrl: false, controllers: [] });
-  add({ id: 5035, name: 'Engine Air Hit Transition', type: 'A', moveType: 'H', physics: 'N', anim: pickAnim(5035, 5030, 5040, 0), ctrl: false, controllers: [] });
-  add({ id: 5040, name: 'Engine Downed', type: 'L', moveType: 'H', physics: 'N', anim: pickAnim(5040, 5050, 5100, 5030, 0), ctrl: false, controllers: [] });
-  add({ id: 5050, name: 'Engine Fall', type: 'L', moveType: 'H', physics: 'N', anim: pickAnim(5050, 5040, 5100, 0), ctrl: false, controllers: [] });
-  add({ id: 5100, name: 'Engine Knockdown', type: 'L', moveType: 'H', physics: 'N', anim: pickAnim(5100, 5110, 5040, 5030, 5000, 0), ctrl: false, controllers: [] });
-  add({ id: 5110, name: 'Engine Knockdown Slide', type: 'L', moveType: 'H', physics: 'N', anim: pickAnim(5110, 5100, 5040, 5000, 0), ctrl: false, controllers: [] });
-  add({ id: 5120, name: 'Engine Get Up', type: 'L', moveType: 'I', physics: 'N', anim: pickAnim(5120, 5110, 5100, 5040, 0), ctrl: false, controllers: [] });
-  add({ id: 150, name: 'Engine Victory', type: 'S', moveType: 'I', physics: 'S', anim: pickAnim(150, 0), ctrl: false, controllers: [] });
+  }
   // Ensure there is a state -1 so command routing has a place to live.
-  add({ id: -1, name: 'Engine Commands', type: 'S', moveType: 'I', physics: 'N', anim: pickAnim(0), ctrl: false, controllers: [] });
+  if (!byId.has(-1)) {
+    result.push({
+      id: -1, name: 'Commands', type: 'S', moveType: 'I', physics: 'N', anim: 0, ctrl: false, controllers: [], common: true,
+    });
+  }
   return result;
 }

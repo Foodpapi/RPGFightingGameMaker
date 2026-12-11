@@ -35,7 +35,7 @@ app via Electron (`electron/main.cjs`, `electron/preload.cjs`). Tests use Vitest
 
 ## 2. Current status (one screen)
 
-* **125/125 tests pass** across 16 files, `tsc --noEmit` is clean, `vite build`
+* **134/134 tests pass** across 17 files, `tsc --noEmit` is clean, `vite build`
   succeeds and fingerprints the bundled MUGEN sample (`.sff` and `.snd`).
 * The real MUGEN character **Kung Fu Man (720p)** now imports and genuinely
   fights: he walks, runs (double-tap), jumps with a correct arc, punches,
@@ -61,7 +61,12 @@ app via Electron (`electron/main.cjs`, `electron/preload.cjs`). Tests use Vitest
 * **The AI fights with real inputs.** Imported characters' AI plays the
   authored movelist - quarter circles, charges, double-taps - through the same
   input matcher a human uses, instead of faking `Command`. See §7 item 5.
-* Remaining fidelity gaps are common1.cns parity and standalone export (see §7).
+* **Common states now match `data/common1.cns`.** Jumping lands on the
+  character's own jump-down animation, guarding is a real state chain
+  (guard start -> stance -> guard hit -> knockback -> stance), and the loser of
+  a round stays on the floor. The engine used to use the wrong state numbers
+  for all of it.
+* Remaining fidelity gaps are standalone export and the editor niceties (see §7).
 
 Branch state:
 
@@ -86,7 +91,8 @@ src/fight/            engine.ts (rounds/AI/flow), runtime.ts (the fighter state
                       aiMotion.ts (turns a `[Command]` into per-frame AI input),
                       nativeArt.ts (generated fighters/stats)
 src/fight/mugen/      sff.ts, air.ts, cns.ts, cmd.ts, def/ini.ts, import.ts
-                      (fighter/stage importers), samples.ts (bundled content)
+                      (fighter/stage importers), samples.ts (bundled content),
+                      commonStates.ts + commonControllers.ts (data/common1.cns)
 src/editor/           editor shell + one file per tab: mapEditor, eventEditor,
                       commonEventsEditor, databaseEditor, assetsEditor,
                       systemEditor, fightLab, fightTest, commandForms, welcome
@@ -284,6 +290,7 @@ the sandbox; `node_modules/.bin/vitest` also works). Typecheck with
 | `tests/kfmBattle.test.ts` | import → register as enemy → real RPG battle duel in the playtest runtime, zero console errors |
 | `tests/game.test.ts` | maps, events, inn, shop, dungeon battle, saves, menu |
 | `tests/editor.test.ts` | mounts every editor tab against the demo project |
+| `tests/commonStates.test.ts` | the common1.cns table: state numbers, guard chain 120/130/150/151, jump arc 40/50/52 landing on anim 47, loser stays down |
 | `tests/aiMotion.test.ts` | charge parsing (`~30$D`), motion planning, late-created command machines, and a seeded AI-vs-AI match that performs real motions |
 | `tests/dom.ts` | jsdom harness (canvas/audio stubs). DOM tests must install it themselves. `stubFetch` serves data URLs, `stubSamplePlayback` records started buffers |
 
@@ -291,8 +298,8 @@ Notes and traps:
 
 * `tests/kfm.test.ts` / `tests/kfmBattle.test.ts` are `describe.skipIf`-guarded
   on the sample folder existing, so the suite still runs without `samples/`.
-* The KFM suite takes ~23s (importing a real 937 KB SFF each test); the whole
-  suite takes ~75s. Import in a `let` if you add many more cases.
+* The KFM suite takes ~25s and the whole suite ~4.5min (every test that imports
+  the real 937 KB SFF pays for it). Import in a `let` if you add many more cases.
 * Virtual time does not exist for the game runtime: battle tests use real
   timers (`wait`/`waitFor`) and key holds of ~120 ms.
 
@@ -340,9 +347,38 @@ Notes and traps:
    created on the frame the motion *finished* had never watched the motion, so
    it could not match a state that only became reachable at the end. See
    `tests/aiMotion.test.ts`.
-6. **`common1.cns` parity.** The engine supplies its own common states with the
-   right numbers and transitions, but it is not an interpreter for the file.
-   A character that overrides a common state with unusual logic still diverges.
+6. ~~`common1.cns` parity.~~ **Done for the state table and its bodies.**
+   `src/fight/mugen/commonStates.ts` transcribes every state header in
+   Ikemen's `data/common1.cns.zss` (998 lines) and `commonControllers.ts` the
+   controller bodies of the states that are pure state logic, so one table now
+   serves both the importer's fallbacks and the runtime. The engine's numbering
+   was wrong and had been for a while: it called 130 "Low Guard", 140 "Air
+   Guard" and 150 the victory pose, and used 50 for the landing (KFM ships no
+   animation 50 at all - the landing is 52 with animation 47). Fixing it made
+   three visible things work that never had:
+
+   * the jump plays `40 -> 50 -> 52` and lands on the character's own
+     jump-down animation instead of snapping to idle;
+   * the guard chain runs `120 -> 130 -> 150 -> 151 -> 130` (crouch: `131 ->
+     152`), so a blocking fighter shows its guard stance and its guard-hit
+     shake rather than walking and flickering;
+   * the loser of a round stays down in 5040/5050 instead of standing back up,
+     and the winner takes its own win pose (KFM: 180 -> 181).
+
+   Two more bugs fell out of the work. A thrown victim left its throw on the
+   first frame because `GetHitVar(isbound)` was never cleared when the borrowed
+   state table was released - KFM's own `[State 820, 2]` escape fired
+   immediately. And the get-hit knockback was being discarded: the engine
+   applied the pending velocity *after* switching into a state that zeroes it,
+   so a jab shook the victim for 14 frames and then left them standing still.
+   A 20k-frame AI-vs-AI soak now runs the whole chain (5000/5001/5010/5011/
+   5020/5030/5100/5120), 9 round transitions, no NaN. See
+   `tests/commonStates.test.ts`.
+
+   Still not an *interpreter*: a character that overrides a common state with
+   its own logic keeps its own controllers (that path is unchanged and now
+   explicit via `FighterState.common`), but the engine does not parse
+   `common1.cns` at runtime - it transcribes it.
 7. **Standalone export.** Projects export/import as JSON, but there is no
    packaged playable build (README "Not yet built").
 8. **Editor niceties.** Region painting, map copy/paste, ACT palette authoring.
