@@ -537,6 +537,63 @@ describe('EnvShake', () => {
   });
 });
 
+describe('HitDef hitflag', () => {
+  /* `hitflag` decides *whether* an attack can connect at all. Ignoring it meant
+     an anti-air could hit a standing opponent and a ground combo could juggle
+     someone out of the air. */
+
+  it('reads the letters, and the exclusion form', async () => {
+    const { resolveHitDef } = await import('../src/fight/runtime');
+    const engine = makeEngine(kfm());
+    const owner = engine.fighters[0]!;
+    const context = (owner as unknown as { createTriggerContext: () => never }).createTriggerContext();
+    const fighter = kfm();
+    const flagOf = (value: string): string => resolveHitDef(
+      new Map([['attr', 'S, NA'], ['hitflag', value]]), fighter, context,
+    ).hitFlag;
+
+    expect(flagOf('MAF')).toBe('MAF');
+    expect(flagOf('hla')).toBe('HLA');
+    // The exclusion form characters actually write for "ground only".
+    expect(flagOf('-A')).toBe('-A');
+    // Default is MAF when the key is absent.
+    expect(resolveHitDef(new Map(), fighter, context).hitFlag).toBe('MAF');
+  });
+
+  it('refuses a ground-only attack against an airborne opponent', async () => {
+    const { FighterRuntime } = await import('../src/fight/runtime');
+    const engine = makeEngine(kfm());
+    const target = engine.fighters[1]!;
+    engine.update(neutral(), neutral());
+    expect(target.grounded).toBe(true);
+    expect(FighterRuntime.hitFlagAllows('-A', target)).toBe(true);
+
+    // Lift the opponent off the floor.
+    target.y = -120;
+    target.statetype = 'A';
+    expect(target.grounded).toBe(false);
+    expect(FighterRuntime.hitFlagAllows('-A', target)).toBe(false);
+    // An air-only attack is now the one that applies.
+    expect(FighterRuntime.hitFlagAllows('A', target)).toBe(true);
+    expect(FighterRuntime.hitFlagAllows('MAF', target)).toBe(true);
+  });
+
+  it('distinguishes a crouching target from a standing one', async () => {
+    const { FighterRuntime } = await import('../src/fight/runtime');
+    const engine = makeEngine(kfm());
+    const target = engine.fighters[1]!;
+    engine.update(neutral(), neutral());
+
+    expect(target.statetype).toBe('S');
+    expect(FighterRuntime.hitFlagAllows('L', target)).toBe(false);
+    expect(FighterRuntime.hitFlagAllows('H', target)).toBe(true);
+
+    target.statetype = 'C';
+    expect(FighterRuntime.hitFlagAllows('L', target)).toBe(true);
+    expect(FighterRuntime.hitFlagAllows('H', target)).toBe(false);
+  });
+});
+
 describe('HitDef priority in a trade', () => {
   it('lets only the higher-priority blow land when both connect', async () => {
     /* This is the case `priority` exists for: both fighters' attacks overlap on
@@ -552,6 +609,7 @@ describe('HitDef priority in a trade', () => {
       attr: 'S, NA', guardFlags: 'MA', damage: 40, guardDamage: 0,
       dizzyPoints: 0, guardPoints: 0, pauseAttacker: 0, pauseDefender: 0,
       groundType: 'High', groundHittime: 12, airHittime: 12,
+      hitFlag: 'MAF',
       priorityType: priority === 'hit' ? 'hit' : 'miss',
       priorityValue: 2,
       animType: 'light', airAnimType: 'light', fallAnimType: 'light',

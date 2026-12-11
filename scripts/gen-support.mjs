@@ -202,12 +202,32 @@ const hitdefKeys = new Set(
   [...readFileSync(RUNTIME, 'utf8').matchAll(/get\(\s*'([a-z0-9_.]+)'/g)].map((match) => match[1]),
 );
 // Only the keys that appear inside `resolveHitDef`, not the whole file.
-const hitdefStart = readFileSync(RUNTIME, 'utf8').indexOf('export function resolveHitDef(');
+const runtimeSource = readFileSync(RUNTIME, 'utf8');
+const hitdefStart = runtimeSource.indexOf('export function resolveHitDef(');
 if (hitdefStart >= 0) {
-  const hitdefBody = readFileSync(RUNTIME, 'utf8').slice(hitdefStart, hitdefStart + 8000);
+  /* Slice to the *end of the function*, not a fixed 8000 characters. The cap cut
+     `resolveHitDef` off partway, so every key defined after it - `sparkxy`
+     (609 references), `guard.hittime`, `air.type`, `envshake.*` - was reported
+     as ignored even though the function reads it. Braces are counted from the
+     opening `{` of the body so a nested object literal cannot end it early. */
+  const open = runtimeSource.indexOf('{', hitdefStart);
+  let depth = 0;
+  let hitdefEnd = runtimeSource.length;
+  for (let i = open; i < runtimeSource.length; i++) {
+    const ch = runtimeSource[i];
+    if (ch === '{') depth++;
+    else if (ch === '}') {
+      depth--;
+      if (depth === 0) { hitdefEnd = i + 1; break; }
+    }
+  }
+  const hitdefBody = runtimeSource.slice(hitdefStart, hitdefEnd);
   hitdefKeys.clear();
-  for (const match of hitdefBody.matchAll(/get\(\s*'([a-z0-9_.]+)'/g)) hitdefKeys.add(match[1]);
-  for (const match of hitdefBody.matchAll(/(?:numbers?|number)\(\s*'([a-z0-9_.]+)'/g)) hitdefKeys.add(match[1]);
+  /* `pair(...)` reads a two-value parameter, which is how `sparkxy` and the
+     cornerpush offsets are written, so it belongs in the accessor list. */
+  for (const match of hitdefBody.matchAll(/(?:get|numbers?|number|pair)\(\s*'([a-z0-9_.]+)'/g)) {
+    hitdefKeys.add(match[1]);
+  }
 }
 if (hitdefKeys.size > 0) parameters.set('hitdef', hitdefKeys);
 

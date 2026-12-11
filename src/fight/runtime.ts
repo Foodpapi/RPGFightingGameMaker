@@ -320,6 +320,16 @@ export interface ResolvedHitDef {
   airAnimType: 'light' | 'medium' | 'hard' | 'back' | 'up' | 'diagup';
   fallAnimType: 'light' | 'medium' | 'hard' | 'back' | 'up' | 'diagup';
   /**
+   * `hitflag`: which target states this attack is allowed to connect with.
+   *
+   * MUGEN's letters are H(standing/high), L(low), A(airborne), F(falling) and
+   * M/+/-(the modifiers characters use to *exclude* a state, e.g. `-A` for a
+   * ground-only attack). Default `MAF`. Ignoring it meant an anti-air could hit
+   * a standing opponent and a ground combo could juggle someone out of the air -
+   * 249 uses, and the difference is immediately visible in play.
+   */
+  hitFlag: string;
+  /**
    * `priority = hit, 3` / `priority = miss, 2` / `priority = dodge`.
    *
    * When two attacks connect on the same tick, MUGEN compares priority and only
@@ -641,6 +651,7 @@ export function resolveHitDef(
     return (names as readonly string[]).includes(value) ? (value as typeof names[number]) : 'light';
   };
   const attr = (get('attr') ?? 'S, NA').toUpperCase();
+  const hitFlag = (get('hitflag') ?? 'MAF').toUpperCase().replace(/\s+/g, '');
   const guardFlags = (get('guardflag') ?? 'MA').toUpperCase();
   const fall = evalNumber(get('fall') ?? '0', context, 0) !== 0;
   const p2StateRaw = get('p2stateno');
@@ -663,6 +674,7 @@ export function resolveHitDef(
     pauseAttacker: pauseValues[0] ?? 2,
     pauseDefender: pauseValues[1] ?? 2,
     groundType,
+    hitFlag,
     priorityType,
     priorityValue,
     animType: animTypeOf(get('animtype'), 'light'),
@@ -3919,7 +3931,44 @@ export class FighterRuntime {
     if (this.hitDefHits.has(target)) return false;
     if (target.invisible) return false;
     if (target.isInvulnerable()) return false;
+    if (!FighterRuntime.hitFlagAllows(this.hitDef.hitFlag, target)) return false;
     return true;
+  }
+
+  /**
+   * `hitflag` against a target's current state.
+   *
+   * The letters name the states an attack *can* hit; a leading `-` switches to
+   * "everything except these", which is how characters write "ground only"
+   * (`-A`) or "air only" (`-HL`). Both forms are in wide use because the
+   * exclusion form survives a target state the author did not think about.
+   */
+  static hitFlagAllows(hitFlag: string, target: FighterRuntime): boolean {
+    if (!hitFlag) return true;
+    /* `M` is not a state letter: it means "any state", and it is in the default
+       of `MAF`. Stripping it as if it were a no-op modifier left `AF` - which
+       read as "airborne or falling only" and made the *default* hitflag refuse
+       every grounded opponent. `+` forces a hit regardless. */
+    const negated = hitFlag.startsWith('-');
+    const stripped = hitFlag.replace(/-/g, '');
+    const flags = stripped.replace(/[+]/g, '');
+    if (flags.includes('M')) return true;
+    if (flags.length === 0) return true;
+
+    const inAir = !target.grounded;
+    /* Falling is airborne with downward velocity; MUGEN tags state 5040 and the
+       `fall` hit-type that way. Approximating through the state number is exact
+       for the common states and avoids threading a second flag everywhere. */
+    const falling = inAir && target.vy > 0;
+    const low = target.statetype === 'C';
+
+    const matches = (
+      (flags.includes('A') && inAir && !falling)
+      || (flags.includes('F') && falling)
+      || (flags.includes('H') && !inAir && !low)
+      || (flags.includes('L') && !inAir && low)
+    );
+    return negated ? !matches : matches;
   }
 
   /**

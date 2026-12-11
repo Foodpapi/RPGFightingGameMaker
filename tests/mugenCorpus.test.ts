@@ -121,7 +121,7 @@ describe('real-character corpus', () => {
        distinct features are missing. */
     const report = auditCorpus(entries, support);
     expect(report.totals.parameterReferences).toBeGreaterThan(0);
-    expect(report.parameterCoverage).toBeGreaterThanOrEqual(0.42);
+    expect(report.parameterCoverage).toBeGreaterThanOrEqual(0.50);
   });
 
   it('parses comparison right-hand sides out of trigger expressions', () => {
