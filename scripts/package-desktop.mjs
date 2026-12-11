@@ -33,8 +33,10 @@
  *
  * The reliable answer for "every platform, every arch" is therefore not a bigger
  * local script - it is a CI matrix, where each target is built on its own runner.
- * `.github/workflows/build-desktop.yml` in this repository does exactly that, and
- * it is the recommended path. This script exists so a single platform can be
+ * `ci/build-desktop.yml` in this repository does exactly that, and it is the
+ * recommended path. (It sits in `ci/` rather than `.github/workflows/` so it can
+ * be committed without the `workflows` token scope; its header has the one-line
+ * `git mv` that activates it.) This script exists so a single platform can be
  * packaged locally without waiting for CI.
  */
 
@@ -99,7 +101,7 @@ function hostCanBuild(target) {
       reason: `Cross-building ${target.platform} from Linux needs Wine for the packaging step, `
         + 'and the result would still be unsigned. Build it on a '
         + `${target.platform === 'darwin' ? 'macOS' : 'Windows'} runner instead - see `
-        + '.github/workflows/build-desktop.yml.',
+        + 'ci/build-desktop.yml.',
     };
   }
   if (host === 'darwin') {
@@ -146,7 +148,9 @@ function main() {
       refusals.push({ label, reason });
       continue;
     }
-    if (!existsSync(join('node_modules', 'electron', 'dist'))) {
+    /* A dry run is a plan, not an attempt - it should work on a fresh clone
+       before the Electron binary has ever been downloaded. */
+    if (!dryRun && !existsSync(join('node_modules', 'electron', 'dist'))) {
       console.error(
         '\nThe Electron binary is not installed, so nothing can be packaged yet.\n'
         + 'It is downloaded by Electron\'s own postinstall step, which needs network\n'
