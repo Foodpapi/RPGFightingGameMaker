@@ -8,6 +8,7 @@ import { Fighter, FightStage } from '../data/types';
 import { evalNumber, splitMugenList } from './expression';
 import { TriggerContext } from './expression';
 import { relativeDirection } from './mugen/cmd';
+import { availableButtons, MotionFrame, MotionPlan, planMotion } from './aiMotion';
 import {
   ExplodInstance, FighterRuntime, FightSound, FightWorld, InputSnapshot,
   ExplodPostype, PaletteEffect, ProjectileInstance, ResolvedHitDef, SparkInstance, SparkKind,
@@ -63,6 +64,9 @@ interface AiState {
   upTimer: number;
   backTimer: number;
   plan: FightInput;
+  /** Frame-by-frame input for the motion currently being performed. */
+  motionFrames: MotionFrame[];
+  motionStep: number;
 }
 
 interface SoundEvent {
@@ -142,6 +146,9 @@ export class FightEngine implements FightWorld {
         aiLevel: Math.min(1, Math.max(0, (side.aiLevel ?? 1) * baseAiLevel)),
         startPower: side.startPower,
       });
+      // The motion planner needs to know which buttons this character binds, so
+      // it never tries to press one that does not exist.
+      runtime.aiMotionButtons = availableButtons(runtime.commands);
       this.fighters.push(runtime);
     }
     this.aiStates = [
@@ -564,6 +571,8 @@ export class FightEngine implements FightWorld {
       upTimer: 0,
       backTimer: 0,
       plan: neutralFightInput(),
+      motionFrames: [],
+      motionStep: 0,
     };
   }
 
@@ -574,20 +583,23 @@ export class FightEngine implements FightWorld {
     const personality = f.fighter.ai;
     const level = f.aiLevel;
 
-    if (ai.commandTimer > 0) {
-      ai.commandTimer--;
-      f.setAiCommand(ai.command);
-      if (ai.commandTimer === 0) {
-        ai.command = null;
-        f.setAiCommand(null);
-      }
-    } else {
-      f.setAiCommand(null);
+    /* Motion input. The AI plays the movelist for real: a special is performed
+       as its authored input sequence (a quarter circle is down, down-forward,
+       forward, button) rather than by asserting `Command` directly. That keeps
+       the input matcher - and everything a character builds on it - honest. */
+    if (ai.motionFrames.length > 0) {
+      if (ai.commandTimer > 0) ai.commandTimer--;
+      const frame = ai.motionFrames[ai.motionStep] ?? { dir: 'N', buttons: [] };
+      ai.motionStep++;
+      const motionInput = this.motionToInput(frame, f.facing);
+      // A motion always plays to its last frame. Cutting it short would leave
+      // the character mid-quarter-circle with no button pressed, which is how a
+      // special silently fails to come out.
+      if (ai.motionStep >= ai.motionFrames.length) this.clearAiMotion(f, ai);
+      return motionInput;
     }
     if (!f.ctrl) {
-      f.setAiCommand(null);
-      ai.commandTimer = 0;
-      ai.command = null;
+      this.clearAiMotion(f, ai);
       return neutralFightInput();
     }
 
@@ -619,9 +631,21 @@ export class FightEngine implements FightWorld {
       } else {
         const attack = this.chooseAiAttack(f, distance);
         if (attack) {
-          ai.command = attack;
-          ai.commandTimer = 2 + Math.floor(Math.random() * 2);
-          ai.decisionTimer = 8 + Math.floor(Math.random() * 8);
+          /* Plan the authored motion and play it back one frame per tick. A
+             normal (`x`) is a one-frame press; a quarter circle is five. */
+          const planned = this.planAiCommand(f, attack);
+          if (planned) {
+            ai.command = attack;
+            ai.motionFrames = planned.frames;
+            ai.motionStep = 0;
+            // The motion must be allowed its own length, or a charge would be
+            // cut off before it finishes.
+            ai.commandTimer = Math.max(planned.frames.length, 2);
+            ai.decisionTimer = ai.commandTimer + 8 + Math.floor(Math.random() * 8);
+            f.aiMotionName = attack;
+          } else {
+            ai.commandTimer = 0;
+          }
           plan[moveToward as 'left' | 'right'] = Math.random() < personality.aggression * 0.5;
         } else {
           plan[moveToward as 'left' | 'right'] = true;
@@ -652,6 +676,41 @@ export class FightEngine implements FightWorld {
     if (distance > personality.preferredRange + 60 && !input.left && !input.right) {
       input[towardRight ? 'right' : 'left'] = true;
     }
+    return input;
+  }
+
+  /** Drop whatever the AI was performing. */
+  private clearAiMotion(f: FighterRuntime, ai: AiState): void {
+    ai.command = null;
+    ai.commandTimer = 0;
+    ai.motionFrames = [];
+    ai.motionStep = 0;
+    f.aiMotionName = null;
+  }
+
+  /** Look up and plan a command the AI has decided to use. */
+  private planAiCommand(f: FighterRuntime, name: string): MotionPlan | null {
+    const command = f.commands.find((candidate) => candidate.name.toLowerCase() === name.toLowerCase());
+    if (!command) return null;
+    const plan = planMotion(command, f.aiMotionButtons);
+    if (plan.frames.length === 0) return null;
+    return plan;
+  }
+
+  /**
+   * Convert one face-relative motion frame into a `FightInput`. The planner
+   * works in the fighter's own frame (forward is always "forward"), which is
+   * what a MUGEN command means, so the mapping depends on facing.
+   */
+  private motionToInput(frame: MotionFrame, facing: 1 | -1): FightInput {
+    const input: FightInput = { up: false, down: false, left: false, right: false, buttons: [...frame.buttons] };
+    const dir = frame.dir.toUpperCase();
+    const forward = facing === 1 ? 'right' : 'left';
+    const back = facing === 1 ? 'left' : 'right';
+    if (dir.includes('U')) input.up = true;
+    if (dir.includes('D')) input.down = true;
+    if (dir.includes('F')) input[forward] = true;
+    if (dir.includes('B')) input[back] = true;
     return input;
   }
 

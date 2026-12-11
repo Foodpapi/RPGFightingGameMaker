@@ -35,7 +35,7 @@ app via Electron (`electron/main.cjs`, `electron/preload.cjs`). Tests use Vitest
 
 ## 2. Current status (one screen)
 
-* **115/115 tests pass** across 15 files, `tsc --noEmit` is clean, `vite build`
+* **125/125 tests pass** across 16 files, `tsc --noEmit` is clean, `vite build`
   succeeds and fingerprints the bundled MUGEN sample (`.sff` and `.snd`).
 * The real MUGEN character **Kung Fu Man (720p)** now imports and genuinely
   fights: he walks, runs (double-tap), jumps with a correct arc, punches,
@@ -58,7 +58,10 @@ app via Electron (`electron/main.cjs`, `electron/preload.cjs`). Tests use Vitest
   floor. `[Size]`, Clsn3 and real body distances made the throw trigger at all.
 * **Imports use the full MUGEN vocabulary**: 55/55 documented controllers and
   120/120 documented triggers, with `tests/controllers.test.ts` pinning both.
-* Remaining fidelity gaps are imported-character AI motion inputs, then common1.cns parity (see §7).
+* **The AI fights with real inputs.** Imported characters' AI plays the
+  authored movelist - quarter circles, charges, double-taps - through the same
+  input matcher a human uses, instead of faking `Command`. See §7 item 5.
+* Remaining fidelity gaps are common1.cns parity and standalone export (see §7).
 
 Branch state:
 
@@ -80,6 +83,7 @@ src/data/             project model (types.ts), demo factory, procedural art,
                       dependency-free PNG encoder (png.ts)
 src/fight/            engine.ts (rounds/AI/flow), runtime.ts (the fighter state
                       machine), render.ts (canvas + HUD), input.ts, audio.ts,
+                      aiMotion.ts (turns a `[Command]` into per-frame AI input),
                       nativeArt.ts (generated fighters/stats)
 src/fight/mugen/      sff.ts, air.ts, cns.ts, cmd.ts, def/ini.ts, import.ts
                       (fighter/stage importers), samples.ts (bundled content)
@@ -241,6 +245,16 @@ both invariants with a recording canvas.
   engine's get-up timeline no longer overrides the borrowed state. Also added
   `ChangeAnim2`, `HitVelSet`, `SprPriority` (per-fighter: a state template is
   shared and must not be mutated) and the full GetHitVar set.
+- **Command matching: charge duration, and late-created machines.** Two bugs
+  made motions unobservable. (a) `~30$D` had its tick count parsed and then
+  re-normalised away, leaving `~$D`, so a single-frame tap of down armed every
+  charge move; the count is now kept on the key and `heldForLongEnough` walks
+  the history for a continuous hold (a diagonal counts for its cardinals, which
+  is why 29 frames of down plus the `DF` frame is exactly 30). (b) A command
+  machine is only created when a trigger first reads `Command = "..."`. A state
+  that becomes reachable on the motion's *last* frame therefore got a machine
+  that had never watched the quarter circle, and the move silently never came
+  out; a freshly created machine now replays the retained history.
 - **Full controller and trigger sets.** All 55 documented controllers and all
   120 documented triggers are now handled (194 and ~120 cases respectively).
   Gameplay-relevant ones are real: life/red-life/score, AttackMulSet /
@@ -270,6 +284,7 @@ the sandbox; `node_modules/.bin/vitest` also works). Typecheck with
 | `tests/kfmBattle.test.ts` | import → register as enemy → real RPG battle duel in the playtest runtime, zero console errors |
 | `tests/game.test.ts` | maps, events, inn, shop, dungeon battle, saves, menu |
 | `tests/editor.test.ts` | mounts every editor tab against the demo project |
+| `tests/aiMotion.test.ts` | charge parsing (`~30$D`), motion planning, late-created command machines, and a seeded AI-vs-AI match that performs real motions |
 | `tests/dom.ts` | jsdom harness (canvas/audio stubs). DOM tests must install it themselves. `stubFetch` serves data URLs, `stubSamplePlayback` records started buffers |
 
 Notes and traps:
@@ -311,9 +326,20 @@ Notes and traps:
    `front`/`back` offsets are *not* mirrored by facing. `bindtime` (default 1)
    pins an explod to its anchor, and `ModifyExplod` now re-targets an existing
    explod instead of spawning a duplicate. See `tests/postype.test.ts`.
-5. **AI for imported characters** only uses single-button commands plus its own
-   heuristics; it never performs motion inputs. KFM vs KFM works but looks
-   simple. `chooseAiAttack` in `engine.ts` is the place to extend.
+5. ~~AI motion inputs.~~ **Done.** The AI no longer declares a command: it
+   *performs* it. `aiMotion.ts` turns an authored `[Command]` into a frame
+   sequence - walk the face-relative legs of the motion, press chorded buttons
+   on one frame, press the attack button on the last - and the engine feeds it
+   one frame per tick through the real `CommandMatcher`. Charge moves
+   (`~30$D, DF, F, x`) emit their charge frames first. A soak of 8000 frames
+   shows KFM's AI genuinely executing `QCF_x`, `QCB_xy`, `upper_x`,
+   `SmashKFUpper` (double-charge DP), `FF` runs and `holdfwd` walks, with
+   `aiCommand` never set. Two matcher bugs surfaced and were fixed on the way:
+   the charge duration in `~30$D` was parsed and then discarded by the
+   normaliser (a one-frame tap armed every charge move), and a command machine
+   created on the frame the motion *finished* had never watched the motion, so
+   it could not match a state that only became reachable at the end. See
+   `tests/aiMotion.test.ts`.
 6. **`common1.cns` parity.** The engine supplies its own common states with the
    right numbers and transitions, but it is not an interpreter for the file.
    A character that overrides a common state with unusual logic still diverges.

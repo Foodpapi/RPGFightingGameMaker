@@ -55,6 +55,13 @@ export interface CommandKey {
    * `~D, DF, F, x` command in existence.
    */
   optional: boolean;
+  /**
+   * Charge duration from a prefix such as `~30$D` (hold `D` for at least 30
+   * ticks). MUGEN writes this as a number directly before a `$` prefix, and it
+   * is the whole point of a charge move: without it a one-frame tap of down
+   * satisfies `~30$D` and every charge character fires instantly.
+   */
+  chargeTime?: number;
 }
 
 /** A MUGEN step is a list of keys; `+` means AND (press them together). */
@@ -101,19 +108,30 @@ export function parseCommandKey(raw: string): CommandKey | null {
   if (!text) return null;
   let hold = false;
   let optional = false;
-  // Prefixes may stack and interleave with charge timers (`/<2`, `~$D`).
+  let chargeTime: number | undefined;
+  // Prefixes may stack and interleave with charge timers (`/<2`, `~30$D`).
   for (;;) {
     const match = /^([~\/$*<>^])/.exec(text);
     if (!match) break;
     if (match[1] === '~' || match[1] === '*') optional = true;
     if (match[1] === '$' || match[1] === '/') hold = true;
-    text = text.slice(1).replace(/^\d+/, '').replace(/^<\d+/, '').replace(/^>\d+/, '').replace(/^\^\d*/, '');
+    text = text.slice(1);
+    // `~30$D`: a bare number before a `$`/`/` is the charge duration. The other
+    // prefix forms carry their own numeric arguments (`/<2` means "released
+    // within 2 ticks", `>3` a direction-change window) which are not modelled.
+    const charge = /^(\d+)(?=[\/$])/.exec(text);
+    if (charge) {
+      chargeTime = Math.max(1, Number(charge[1]));
+      text = text.slice(charge[1].length);
+      continue;
+    }
+    text = text.replace(/^\d+/, '').replace(/^<\d+/, '').replace(/^>\d+/, '').replace(/^\^\d*/, '');
   }
   text = text.replace(/^(PRESS|HOLD|RELEASE)/i, '').trim();
   if (!text) return null;
   const key = parseKeyToken(text);
   if (!key) return null;
-  return { kind: 'key', dir: key.dir, buttons: key.buttons, hold, optional };
+  return { kind: 'key', dir: key.dir, buttons: key.buttons, hold, optional, chargeTime };
 }
 
 function parseStepString(step: string): CommandStep | null {
@@ -149,8 +167,9 @@ function normalizeToken(raw: string): string | null {
   const key = parseCommandKey(raw);
   if (!key) return null;
   // Keep the prefixes in the stored token: `$F` and `F` mean different
-  // things, and the matcher needs to tell them apart.
-  const prefix = `${key.optional ? '~' : ''}${key.hold ? '$' : ''}`;
+  // things, and the matcher needs to tell them apart. The charge duration has to
+  // survive too, or `~30$D` is stored as `~$D` and a one-frame tap satisfies it.
+  const prefix = `${key.optional ? '~' : ''}${key.chargeTime ? key.chargeTime : ''}${key.hold ? '$' : ''}`;
   const body = [key.dir, ...key.buttons].filter(Boolean).join('+');
   return `${prefix}${body}`;
 }
@@ -354,7 +373,10 @@ export class CommandMatcher {
     // `push` only advances machines that already exist. Feed it the current
     // frame immediately, or the press that created it is silently dropped and
     // the second tap of a double-tap never registers.
-    if (justCreated) this.advance(state, this.getCurrent());
+    if (justCreated) {
+      this.replayHistory(state);
+      this.advance(state, this.getCurrent());
+    }
     return state;
   }
 
@@ -426,6 +448,31 @@ export class CommandMatcher {
   private currentIndex = 0;
 
   /**
+   * Replay the retained history through a machine that was just created.
+   *
+   * A command machine only exists once a trigger asks about it. If a move's
+   * order permits it, the trigger may ask for the first time on the very frame
+   * the motion finishes - after the charge frames and the quarter circle have
+   * already gone by. Feeding such a machine only the current frame makes every
+   * motion built from history unmatchable, which is how a `~30$D, DF, F, x`
+   * special could demand a charge it could never observe. Replaying gives the
+   * new machine the same past every long-lived machine has seen.
+   */
+  private replayHistory(state: StepState): void {
+    const last = this.history.length - 1;
+    for (let i = 0; i < last; i++) {
+      const snapshot = this.history[i];
+      if (!snapshot) continue;
+      // Everything that looks backwards (freshness, charge lengths) reads up to
+      // `currentIndex`, so step it forward with the replay rather than leaving
+      // it on the live frame - otherwise a charge would see the future.
+      this.currentIndex = i;
+      this.advance(state, snapshot);
+    }
+    this.currentIndex = last;
+  }
+
+  /**
    * The frame before `snapshot`, or undefined at the start of the buffer.
    *
    * The index is tracked rather than searched: identical consecutive frames
@@ -460,9 +507,33 @@ export class CommandMatcher {
   private stepMatches(step: CommandStep, snapshot: InputSnapshot | undefined): boolean {
     if (!snapshot) return false;
     for (const key of step.keys) {
+      // A charge (`~30$D`) is only satisfied once the direction has actually
+      // been held that long. Without this a single tap of down armed it.
+      if (key.chargeTime && !this.heldForLongEnough(key.dir, key.chargeTime)) return false;
       if (!this.keyMatches(key, snapshot, step.keys.length > 1)) return false;
     }
     return true;
+  }
+
+  /** Whether `dir` has been held continuously for at least `ticks` frames. */
+  private heldForLongEnough(dir: string | null, ticks: number): boolean {
+    if (!dir) return false;
+    const want = dir.toUpperCase();
+    let held = 0;
+    // Count back from the frame being evaluated, not from the end of the
+    // buffer: during a history replay the frames after `currentIndex` are the
+    // future and must not satisfy a charge.
+    const end = Math.min(this.currentIndex, this.history.length - 1);
+    for (let i = end; i >= 0 && held < ticks; i--) {
+      const frame = this.history[i];
+      if (!frame) break;
+      const frameDir = frame.dir.toUpperCase();
+      // A diagonal satisfies its two cardinal directions, matching how the rest
+      // of the matcher treats `DF` as both `D` and `F`.
+      if (frameDir === want || (want.length === 1 && frameDir.length === 2 && frameDir.includes(want))) held++;
+      else break;
+    }
+    return held >= ticks;
   }
 
   /**

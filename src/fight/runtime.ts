@@ -3252,9 +3252,27 @@ export class FighterRuntime {
 
   /* ------------------------------- AI support --------------------------- */
 
+  /**
+   * Override `Command = "name"` for the current frame.
+   *
+   * This exists so a scripted opponent (or a test) can assert a command without
+   * performing its motion. The AI does NOT use it: an AI that fakes its motions
+   * can trigger moves whose `Command` gate is the only thing that fires, so the
+   * match looks right while the character's real movelist never runs. The AI
+   * performs the motion instead - see `CommandMatcher` and the engine's
+   * `aiMotion`.
+   */
   setAiCommand(name: string | null): void {
     this.aiCommand = name;
   }
+
+  /** The command the AI is currently driving a motion for, if any. */
+  aiMotionName: string | null = null;
+  /** Ticks remaining in the current AI motion, and the step it has reached. */
+  aiMotionStep = 0;
+  aiMotionHold = 0;
+  /** Buttons this fighter can press, for the AI motion planner. */
+  aiMotionButtons: Set<string> = new Set(['x', 'y', 'z', 'a', 'b', 'c']);
 
   /* ------------------------------- utilities ---------------------------- */
 
