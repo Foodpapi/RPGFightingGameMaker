@@ -238,9 +238,20 @@ export function withFallbackStates(states: FighterState[], animations: { id: num
   add({ id: 120, name: 'Engine Guard', type: 'S', moveType: 'I', physics: 'S', anim: pickAnim(120, 130, 0), ctrl: false, controllers: [] });
   add({ id: 130, name: 'Engine Low Guard', type: 'C', moveType: 'I', physics: 'S', anim: pickAnim(130, 120, 0), ctrl: false, controllers: [] });
   add({ id: 140, name: 'Engine Air Guard', type: 'A', moveType: 'I', physics: 'A', anim: pickAnim(140, 120, 0), ctrl: false, controllers: [] });
-  add({ id: 5000, name: 'Engine Hit', type: 'S', moveType: 'H', physics: 'S', anim: pickAnim(5000, 5001, 5002, 5010, 0), ctrl: false, controllers: [] });
-  add({ id: 5010, name: 'Engine Air Hit', type: 'A', moveType: 'H', physics: 'A', anim: pickAnim(5010, 5011, 5012, 5000, 0), ctrl: false, controllers: [] });
-  add({ id: 5030, name: 'Engine Trip', type: 'L', moveType: 'H', physics: 'N', anim: pickAnim(5030, 5040, 5100, 5000, 0), ctrl: false, controllers: [] });
+  // Get-hit states, matching data/common1.cns. Ikemen selects them from the
+  // victim's stance (5000 stand / 5010 crouch / 5020 air) and moves to the
+  // knock-back or launch state once the shake expires, so the engines' own
+  // state numbers have to agree or imported characters land in a different
+  // chain than the one their animations were authored for.
+  add({ id: 5000, name: 'Engine Hit (stand)', type: 'S', moveType: 'H', physics: 'N', anim: pickAnim(5000, 5001, 5002, 0), ctrl: false, controllers: [] });
+  add({ id: 5001, name: 'Engine Hit Knockback (stand)', type: 'S', moveType: 'H', physics: 'S', anim: pickAnim(5005, 5000, 5001, 0), ctrl: false, controllers: [] });
+  add({ id: 5010, name: 'Engine Hit (crouch)', type: 'C', moveType: 'H', physics: 'N', anim: pickAnim(5020, 5010, 5011, 5000, 0), ctrl: false, controllers: [] });
+  add({ id: 5011, name: 'Engine Hit Knockback (crouch)', type: 'C', moveType: 'H', physics: 'C', anim: pickAnim(5025, 5010, 5011, 0), ctrl: false, controllers: [] });
+  add({ id: 5020, name: 'Engine Hit (air)', type: 'A', moveType: 'H', physics: 'N', anim: pickAnim(5010, 5000, 5011, 0), ctrl: false, controllers: [] });
+  add({ id: 5030, name: 'Engine Air Hit', type: 'A', moveType: 'H', physics: 'N', anim: pickAnim(5030, 5035, 5040, 5010, 0), ctrl: false, controllers: [] });
+  add({ id: 5035, name: 'Engine Air Hit Transition', type: 'A', moveType: 'H', physics: 'N', anim: pickAnim(5035, 5030, 5040, 0), ctrl: false, controllers: [] });
+  add({ id: 5040, name: 'Engine Downed', type: 'L', moveType: 'H', physics: 'N', anim: pickAnim(5040, 5050, 5100, 5030, 0), ctrl: false, controllers: [] });
+  add({ id: 5050, name: 'Engine Fall', type: 'L', moveType: 'H', physics: 'N', anim: pickAnim(5050, 5040, 5100, 0), ctrl: false, controllers: [] });
   add({ id: 5100, name: 'Engine Knockdown', type: 'L', moveType: 'H', physics: 'N', anim: pickAnim(5100, 5110, 5040, 5030, 5000, 0), ctrl: false, controllers: [] });
   add({ id: 5110, name: 'Engine Knockdown Slide', type: 'L', moveType: 'H', physics: 'N', anim: pickAnim(5110, 5100, 5040, 5000, 0), ctrl: false, controllers: [] });
   add({ id: 5120, name: 'Engine Get Up', type: 'L', moveType: 'I', physics: 'N', anim: pickAnim(5120, 5110, 5100, 5040, 0), ctrl: false, controllers: [] });

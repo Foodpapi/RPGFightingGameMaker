@@ -450,6 +450,18 @@ export class FighterRuntime {
   moveGuarded = false;
 
   hitStun = 0;
+  /**
+   * Get-hit state bookkeeping, mirroring Ikemen GO's GetHitVar.
+   *
+   * `hitshaketime` is the victim's pause time (`HitDef pausetime[1]`); while it
+   * is positive the victim sits in the "shaking" get-hit state (5000 stand,
+   * 5010 crouch, 5020 air) with no knockback. When it runs out the victim moves
+   * to the matching "knocked back" state (5001/5011) or, if the blow launched
+   * them, into the air-hit states (5030 → 5035 → 5040/5050).
+   */
+  hitShakeTime = 0;
+  /** Knockback held back until the victim's hit shake ends. */
+  pendingHitVelocity: { x: number; y: number } | null = null;
   falling = false;
   downTimer = 0;
   hitstop = 0;
@@ -1576,12 +1588,7 @@ export class FighterRuntime {
         this.setState(0, true);
       }
     }
-    if (this.stateNo >= 5000 && this.stateNo < 5100 && this.hitStun > 0) {
-      if (this.statetype !== 'A') {
-        this.hitStun--;
-        if (this.hitStun <= 0) this.setState(0);
-      }
-    }
+    this.advanceGetHit();
     if (this.stateNo === 120 || this.stateNo === 130 || this.stateNo === 140) {
       this.hitStun--;
       if (this.hitStun <= 0) this.setState(0);
@@ -1595,6 +1602,103 @@ export class FighterRuntime {
     if (this.stateNo === 5120 && (this.animEnded || this.stateTime >= 40)) {
       this.setState(0);
     }
+  }
+
+  /**
+   * Walk the get-hit states the way `data/common1.cns` does.
+   *
+   *  5000 / 5010 / 5020  hit shake. Frozen; when `hitShakeOver`:
+   *                        launched  -> 5030
+   *                        grounded  -> 5001 (stand) / 5011 (crouch)
+   *  5001 / 5011         knocked back on the ground, then stand (5010 down)
+   *  5030                air get-hit, knocked away; `hitOver` or crossing the
+   *                        ground level -> 5040 (down on ground)
+   *  5040                downed. Gets up when the hit time expires.
+   *
+   * A character that ships its own definitions for these states keeps them: the
+   * importer only substitutes states the character left to common1.cns, and the
+   * runtime honours the same rule here.
+   */
+  private advanceGetHit(): void {
+    if (this.stateNo < 5000 || this.stateNo >= 5100) return;
+
+    // The air get-hit chain is driven by velocity, which only changes while the
+    // victim is actually moving, so it can run below.
+    const launched = this.falling || this.statetype === 'A';
+
+    if (this.stateNo === 5000 || this.stateNo === 5010 || this.stateNo === 5020) {
+      // Shaking: the victim is held still until its pause expires.
+      if (this.hitShakeTime > 0) {
+        this.hitShakeTime--;
+        return;
+      }
+      if (launched || this.pendingHitVelocity?.y) {
+        this.setState(5030);
+        this.statetype = 'A';
+        this.physics = 'N';
+        this.applyPendingHitVelocity();
+        this.y = Math.min(this.y, -0.01);
+      } else {
+        this.setState(this.stateNo === 5010 ? 5011 : 5001);
+        this.applyPendingHitVelocity();
+      }
+      return;
+    }
+
+    if (this.stateNo === 5001 || this.stateNo === 5011) {
+      // Knocked back along the floor. MUGEN's common state holds this for the
+      // hit time and then returns to neutral so control comes back.
+      if (this.hitStun > 0) this.hitStun--;
+      if (this.hitStun <= 0) this.setState(0);
+      return;
+    }
+
+    if (this.stateNo === 5030) {
+      // Airborne: velocity keeps carrying the victim, but momentum is only
+      // applied once at the start, so re-entering never double-applies it.
+      if (this.grounded || this.y >= 0) {
+        this.y = 0;
+        if (this.falling) {
+          this.setState(5050);
+          this.physics = 'N';
+        } else {
+          this.setState(5040);
+          this.statetype = 'L';
+          this.physics = 'N';
+          this.downTimer = Math.max(1, this.fighter.stats.lieDownTime);
+        }
+        this.vx = 0;
+        this.vy = 0;
+        return;
+      }
+      if (this.hitStun > 0) this.hitStun--;
+      if (this.hitStun <= 0) {
+        // The launch arc is over but the victim has not landed: fall.
+        this.vy = Math.max(this.vy, 0.5);
+      }
+      return;
+    }
+
+    if (this.stateNo === 5040 || this.stateNo === 5050) {
+      if (this.grounded || this.y >= 0) {
+        this.y = 0;
+        this.vx = 0;
+        this.vy = 0;
+      }
+      if (this.downTimer > 0) this.downTimer--;
+      if (this.downTimer <= 0) {
+        this.setState(5120);
+        this.statetype = 'L';
+      }
+    }
+  }
+
+  private applyPendingHitVelocity(): void {
+    if (!this.pendingHitVelocity) return;
+    this.vx = this.pendingHitVelocity.x;
+    this.vy = this.pendingHitVelocity.y;
+    if (this.vy > -1 && this.statetype === 'A') this.vy = -3;
+    this.pendingHitVelocity = null;
   }
 
   private faceOpponent(): void {
@@ -1772,7 +1876,9 @@ export class FighterRuntime {
       else if (this.statetype === 'A') this.setState(140);
       else this.setState(120);
       this.ctrl = false;
-      this.vx = -hit.guardVelocity[0] * this.facing;
+      // `guard.velocity` is authored like every other HitDef velocity: negative
+      // means "away from the attacker", which Ikemen resolves as `v * -byf`.
+      this.vx = hit.guardVelocity[0] * -attacker.facing;
       this.vy = 0;
       this.world.addSpark(this.x + this.facing * 22, this.y - 68, 'block', '#9fd7ff');
       // `guardsound = 6,0` is read from the *attacker's* sound file, the same
@@ -1789,30 +1895,63 @@ export class FighterRuntime {
     this.gainHitPower(attacker, hit, false);
     this.hitstop = Math.max(3, hit.pauseDefender);
     attacker.hitstop = Math.max(3, hit.pauseAttacker);
-    this.hitStun = Math.max(8, Math.round(hit.groundHittime));
     this.moveHit = false;
     this.ctrl = false;
     this.hitDef = null;
     this.hitDefHits.clear();
     this.matcher.clear();
 
-    const launchUp = hit.fall || this.statetype === 'A' || hit.airVelocity[1] !== 0;
-    if (launchUp) {
-      this.falling = hit.fall;
-      this.setState(5010);
+    /* Ikemen GO picks the get-hit state from the *victim's* stance at the moment
+       of contact, not from the attack's `fall` flag (char.go ~13690):
+         standing -> 5000, crouching -> 5010, airborne -> 5020.
+       Those are the "shaking" states: the victim is frozen for its pause time
+       and the knockback velocity is applied when that expires, which is why a
+       MUGEN character visibly reacts before it moves. */
+
+    // The hit shake lasts exactly as long as the victim's own pause. Note the
+    // pause already freezes the victim, so the shake timer must not tick down
+    // while `hitstop` is running.
+    this.hitShakeTime = Math.max(0, Math.round(hit.pauseDefender));
+    const wasAirborne = this.statetype === 'A' || !this.grounded;
+    const wasCrouching = this.statetype === 'C';
+    this.falling = hit.fall;
+    if (wasAirborne) {
+      this.hitStun = Math.max(1, Math.round(hit.airHittime));
+      this.setState(5020);
       this.statetype = 'A';
       this.movetype = 'H';
       this.physics = 'A';
-      this.vx = hit.airVelocity[0] * attacker.facing;
-      this.vy = hit.airVelocity[1];
-      if (this.vy > -1) this.vy = -3;
       this.y = Math.min(this.y, -0.01);
+    } else if (wasCrouching) {
+      this.hitStun = Math.max(1, Math.round(hit.groundHittime));
+      this.setState(5010);
+      this.statetype = 'C';
+      this.movetype = 'H';
+      this.physics = 'N';
     } else {
+      this.hitStun = Math.max(1, Math.round(hit.groundHittime));
       this.setState(5000);
-      this.vx = hit.groundVelocity[0] * attacker.facing;
-      this.vy = 0;
-      this.y = 0;
+      this.statetype = 'S';
+      this.movetype = 'H';
+      this.physics = 'N';
     }
+    // The shake states hold the victim still: knockback velocity is stashed and
+    // applied by the knocked-back state once the shake is over.
+    // HitDef velocities are authored relative to the attacker: `ground.velocity
+    // = -16` means "away from the attacker", because Ikemen resolves them as
+    // `v * -byf` (char.go resolveHitDefVelocity, called with `-byf`). Copying
+    // the sign straight through would push the victim *into* the attacker.
+    this.pendingHitVelocity = {
+      // HitDef velocities are authored relative to the attacker, where a
+      // negative X means "pushed away from me". Ikemen resolves them as
+      // `v * -byf` (resolveHitDefVelocity, char.go ~12269/12293) - the
+      // attacker's own facing, *not* the victim's, so cross-ups stay correct.
+      x: (wasAirborne ? hit.airVelocity[0] : hit.groundVelocity[0]) * -attacker.facing,
+      y: wasAirborne ? hit.airVelocity[1] : 0,
+    };
+    this.vx = 0;
+    this.vy = 0;
+    if (!wasAirborne) this.y = 0;
     // Characters author their spark position per move (`sparkxy = -40,-304`);
     // fall back to a sensible point on the defender when they do not.
     const [sparkX, sparkY] = hit.sparkOffset;

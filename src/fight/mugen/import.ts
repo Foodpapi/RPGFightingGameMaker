@@ -67,20 +67,48 @@ class FileIndex {
     return this.files;
   }
 
+  /**
+   * Resolve a path the way Ikemen GO's `SearchFile` does (common.go): strip a
+   * trailing `;` comment, normalise backslashes, ignore surrounding quotes and
+   * match case-insensitively. Community characters routinely ship
+   * `sprite = Sprite\KFM.SFF` on a case-insensitive Windows filesystem, so a
+   * case-sensitive lookup would silently fail to import their artwork.
+   */
   find(reference: string | undefined, nearPath = ''): MugenFile | undefined {
     if (!reference) return undefined;
-    const ref = normalizePath(reference).replace(/^\.\//, '');
+    let ref = reference;
+    const comment = ref.indexOf(';');
+    if (comment >= 0) ref = ref.slice(0, comment);
+    ref = ref.trim();
+    if (ref.length >= 2) {
+      const quote = ref[0];
+      if ((quote === '"' || quote === "'") && ref[ref.length - 1] === quote) ref = ref.slice(1, -1);
+    }
+    ref = normalizePath(ref).replace(/^\.\//, '').replace(/^\/+/, '');
+    if (!ref) return undefined;
     const refBase = basename(ref);
+    /* Ikemen searches the referring file's own directory first, then the
+       character root, then `data/`. Ranking the same matches the same way keeps
+       a character that ships two files with the same name consistent. */
+    const nearDir = normalizePath(dirname(nearPath));
     const candidates = this.files.filter((file) => {
       const path = normalizePath(file.path);
       return path === ref || path.endsWith('/' + ref) || basename(path) === refBase;
     });
     if (candidates.length === 0) return undefined;
     if (candidates.length === 1) return candidates[0];
-    const dir = normalizePath(dirname(nearPath));
-    const sameDir = candidates.find((file) => normalizePath(dirname(file.path)) === dir);
-    if (sameDir) return sameDir;
-    return candidates.sort((a, b) => a.path.length - b.path.length)[0];
+    const score = (file: MugenFile): number => {
+      const path = normalizePath(file.path);
+      if (path === ref) return 0;
+      if (nearDir && path.startsWith(nearDir + '/')) return 1;
+      if (path.endsWith('/' + ref)) return 2;
+      // Prefer the shallowest path, then the lexically first, for stability.
+      return 3 + path.split('/').length;
+    };
+    return candidates.slice().sort((a, b) => {
+      const diff = score(a) - score(b);
+      return diff !== 0 ? diff : a.path.localeCompare(b.path);
+    })[0];
   }
 
   findDef(): MugenFile | undefined {
@@ -214,7 +242,9 @@ export function importMugenFighter(files: MugenFile[], preferredDef?: string): M
     if (section.key !== 'files') continue;
     for (const entry of section.entries) {
       if (!/^(cns|st|stcommon|st[0-9])$/i.test(entry.key)) continue;
-      if (!/\.cns$/i.test(entry.value)) continue;
+      // Ikemen resolves whatever the DEF names (LoadFile), so `.st` state files
+      // are as valid as `.cns`; only reject obvious non-state assets.
+      if (/\.(sff|snd|air|def|png|pal|act|fnt|spr)$/i.test(entry.value)) continue;
       const file = index.find(entry.value, defFile.path);
       if (file) {
         if (!cnsFiles.includes(file.path)) {

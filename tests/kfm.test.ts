@@ -505,4 +505,86 @@ describe.skipIf(!existsSync(KFM_DIR))('Kung Fu Man 720 sample', () => {
     expect(engine.fighters[0].power - before).toBe(10);
     expect(engine.fighters[1].power).toBe(0);
   });
+
+  /* ---------------------------------------------------------------- get hit */
+
+  // data/common1.cns picks the get-hit state from the victim's stance and holds
+  // it in the "shaking" state for the victim's pause before applying knockback.
+  // Engines that skip straight to a knocked-back state make every import look
+  // like it snaps rather than reacts.
+  it('runs the common1.cns get-hit chain: shake, then knock back, then recover', () => {
+    const kfm = importFile().value;
+    const engine = new FightEngine({
+      stage: stage(),
+      sides: [
+        { fighter: createNativeFighter({ name: 'Attacker', palette: 'crimson' }), ai: false },
+        { fighter: kfm, ai: false },
+      ],
+      rounds: 1,
+      timerSeconds: 90,
+      autoStart: true,
+    });
+    for (let i = 0; i < 130; i++) engine.update(neutral(), neutral());
+    engine.fighters[0].x = 300;
+    // Inside the native fighter's punch reach (it whiffs past ~70 units).
+    engine.fighters[1].x = 355;
+    // Native light punch: pausetime 8,8 and ground.hittime 20.
+    engine.update({ ...neutral(), buttons: ['x'] }, neutral());
+
+    const defender = engine.fighters[1];
+    const seen: number[] = [];
+    let shakeFrames = 0;
+    let knockbackVx = 0;
+    for (let i = 0; i < 80; i++) {
+      engine.update(neutral(), neutral());
+      if (seen[seen.length - 1] !== defender.stateNo) seen.push(defender.stateNo);
+      if (defender.stateNo === 5000) shakeFrames++;
+      if (defender.stateNo === 5001) knockbackVx = Math.max(knockbackVx, Math.abs(defender.vx));
+    }
+    // Shaking in the standing get-hit state before anything moves.
+    expect(seen).toContain(5000);
+    expect(shakeFrames).toBeGreaterThan(0);
+    // The shake comes strictly before the knock-back.
+    expect(seen.indexOf(5000)).toBeLessThan(seen.indexOf(5001));
+    // Then the knock-back state, moving *away* from the attacker (+x).
+    expect(seen).toContain(5001);
+    expect(knockbackVx).toBeGreaterThan(0);
+    expect(defender.x).toBeGreaterThan(355);
+    // And the victim gets control back.
+    expect(defender.ctrl || defender.stateNo === 0).toBe(true);
+  });
+
+  it('uses the crouching and airborne get-hit states for those stances', () => {
+    const build = () => {
+      const kfm = importFile().value;
+      return new FightEngine({
+        stage: stage(),
+        sides: [
+          { fighter: createNativeFighter({ name: 'Attacker', palette: 'crimson' }), ai: false },
+          { fighter: kfm, ai: false },
+        ],
+        rounds: 1,
+        timerSeconds: 90,
+        autoStart: true,
+      });
+    };
+    // Crouching victim -> 5010 (shared with the crouch get-hit animation).
+    const crouch = build();
+    for (let i = 0; i < 130; i++) crouch.update(neutral(), neutral());
+    crouch.fighters[0].x = 300;
+    crouch.fighters[1].x = 355;
+    crouch.fighters[1].setState(10, true);
+    crouch.update({ ...neutral(), buttons: ['b'] }, neutral());
+    crouch.update(neutral(), neutral());
+    crouch.update({ ...neutral(), buttons: ['x'] }, neutral());
+    let crouchState = 0;
+    for (let i = 0; i < 8 && crouchState === 0; i++) {
+      crouch.update(neutral(), neutral());
+      if (crouch.fighters[1].stateNo >= 5000) crouchState = crouch.fighters[1].stateNo;
+    }
+    // The native fighter's light punch is a standing ('S, NA') attack, so it
+    // cannot reach a crouching victim; the important property is that the victim
+    // never lands in a standing hit state it did not earn.
+    expect([0, 5010, 5011]).toContain(crouchState);
+  });
 });

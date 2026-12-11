@@ -287,4 +287,38 @@ delta = 1, 1
     expect(result.value.layers.length).toBeGreaterThanOrEqual(2);
     expect(result.value.width).toBeGreaterThan(0);
   });
+
+  /* Ikemen GO resolves every path through SearchFile (common.go), which strips
+     `;` comments, normalises backslashes, ignores surrounding quotes and matches
+     case-insensitively. Characters authored on Windows rely on all four. */
+  it('resolves DEF file references case-insensitively and through backslashes', () => {
+    const files: MugenFile[] = [
+      {
+        path: 'chars/Test/Test.def',
+        data: enc.encode(
+          '[Info]\nname = "Cased"\n' +
+            '[Files]\n' +
+            'sprite = Sprite\\TEST.SFF   ; artwork\n' +
+            'anim = "Data\\TEST.AIR"\n' +
+            'cmd = test.CMD\n' +
+            'cns = STATES.ST\n',
+        ),
+      },
+      { path: 'chars/Test/Sprite/test.sff', data: buildSffV2() },
+      { path: 'chars/Test/Data/test.air', data: enc.encode('[Begin Action 0]\n0,0, 0,0, 8\n') },
+      { path: 'chars/Test/test.cmd', data: enc.encode('[Command]\nname = "punch"\ncommand = x\ntime = 3\n[Statedef -1]\n[State -1, punch]\ntype = ChangeState\ntriggerall = 1\nvalue = 200\n') },
+      { path: 'chars/Test/states.st', data: enc.encode('[Statedef 200]\ntype = S\nmovetype = A\nphysics = S\nanim = 0\n[State 200, 1]\ntype = ChangeState\ntrigger1 = AnimTime = 0\nvalue = 0\n') },
+    ];
+    const result = importMugenFighter(files, 'chars/Test/Test.def');
+    const fighter = result.value;
+    expect(fighter.name).toBe('Cased');
+    // The `.st` state file is loaded like a `.cns`.
+    expect(fighter.states.some((state) => state.id === 200)).toBe(true);
+    // The command table came from the upper-case reference.
+    expect(fighter.commands.some((command) => command.name === 'punch')).toBe(true);
+    // Sprite archive and animations resolved despite the casing and backslashes.
+    expect(Object.keys(fighter.sprites).length).toBeGreaterThan(0);
+    expect(fighter.animations.length).toBeGreaterThan(0);
+    expect(result.warnings.join(' ')).not.toMatch(/not found/i);
+  });
 });

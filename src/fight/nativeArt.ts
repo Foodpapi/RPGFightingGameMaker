@@ -663,19 +663,19 @@ export function buildNativeStates(archetype: NativeFighterOptions['archetype'] =
   states.push(attackState(100, 100, 20, [
     hitDefAt({
       attr: 'S, NA', guardflag: 'MA', damage: `${dmg(24)}, ${dmg2(24)}`, pausetime: '4, 4',
-      'ground.type': 'High', 'ground.hittime': '14', 'ground.velocity': `${2.2 * speedScale}, 0`,
-      'air.velocity': '2.5, -3.4', 'guard.velocity': '-3, 0', yaccel: '0.44',
+      'ground.type': 'High', 'ground.hittime': '14', 'ground.velocity': `${-2.2 * speedScale}, 0`,
+      'air.velocity': '-2.5, -3.4', 'guard.velocity': '-3, 0', yaccel: '0.44',
       getpower: '14, 7', givepower: '7, 4', sparkno: '0', hitsound: '0',
     }, 5),
   ]));
   states.push(attackState(200, 200, 26, [
-    hitDefAt({ attr: 'S, NA', guardflag: 'MA', damage: `${dmg(44)}, ${dmg2(44)}`, pausetime: '8, 8', 'ground.type': 'High', 'ground.hittime': '20', 'ground.velocity': `${3.4 * speedScale}, 0`, 'air.velocity': '4.2, -4.2', 'guard.velocity': '-4, 0', yaccel: '0.44', getpower: '24, 12', givepower: '11, 6', sparkno: '0', hitsound: '0' }, 8),
+    hitDefAt({ attr: 'S, NA', guardflag: 'MA', damage: `${dmg(44)}, ${dmg2(44)}`, pausetime: '8, 8', 'ground.type': 'High', 'ground.hittime': '20', 'ground.velocity': `${-3.4 * speedScale}, 0`, 'air.velocity': '-4.2, -4.2', 'guard.velocity': '-4, 0', yaccel: '0.44', getpower: '24, 12', givepower: '11, 6', sparkno: '0', hitsound: '0' }, 8),
   ]));
   states.push(attackState(300, 300, 20, [
-    hitDefAt({ attr: 'C, NA', guardflag: 'MA', damage: `${dmg(26)}, ${dmg2(26)}`, pausetime: '4, 4', 'ground.type': 'Low', 'ground.hittime': '16', 'ground.velocity': `${2.6 * speedScale}, 0`, 'air.velocity': '2.4, -3.6', 'guard.velocity': '-3, 0', yaccel: '0.44', getpower: '14, 7', givepower: '7, 4', sparkno: '0', hitsound: '0' }, 6),
+    hitDefAt({ attr: 'C, NA', guardflag: 'MA', damage: `${dmg(26)}, ${dmg2(26)}`, pausetime: '4, 4', 'ground.type': 'Low', 'ground.hittime': '16', 'ground.velocity': `${-2.6 * speedScale}, 0`, 'air.velocity': '-2.4, -3.6', 'guard.velocity': '-3, 0', yaccel: '0.44', getpower: '14, 7', givepower: '7, 4', sparkno: '0', hitsound: '0' }, 6),
   ]));
   states.push(attackState(400, 400, 32, [
-    hitDefAt({ attr: 'S, NA', guardflag: 'HA', damage: `${dmg(52)}, ${dmg2(52)}`, pausetime: '9, 9', 'ground.type': 'High', 'ground.hittime': '24', 'ground.velocity': `${4.4 * speedScale}, -1`, 'air.velocity': '5.2, -5', 'guard.velocity': '-4.5, 0', yaccel: '0.44', getpower: '28, 14', givepower: '12, 6', sparkno: '0', hitsound: '0', fall: '1', 'fall.recover': '1', 'fall.recovertime': '40' }, 10),
+    hitDefAt({ attr: 'S, NA', guardflag: 'HA', damage: `${dmg(52)}, ${dmg2(52)}`, pausetime: '9, 9', 'ground.type': 'High', 'ground.hittime': '24', 'ground.velocity': `${-4.4 * speedScale}, -1`, 'air.velocity': '-5.2, -5', 'guard.velocity': '-4.5, 0', yaccel: '0.44', getpower: '28, 14', givepower: '12, 6', sparkno: '0', hitsound: '0', fall: '1', 'fall.recover': '1', 'fall.recovertime': '40' }, 10),
   ]));
   // Fireball
   states.push({
@@ -692,8 +692,8 @@ export function buildNativeStates(archetype: NativeFighterOptions['archetype'] =
           { key: 'guardflag', value: 'MA' },
           { key: 'hittime', value: '18' },
           { key: 'guard_velocity', value: '-3, 0' },
-          { key: 'ground_velocity', value: '3, -2' },
-          { key: 'air_velocity', value: '3.5, -3' },
+          { key: 'ground_velocity', value: '-3, -2' },
+          { key: 'air_velocity', value: '-3.5, -3' },
           { key: 'getpower', value: '18, 9' },
           { key: 'givepower', value: '8, 4' },
           { key: 'attr', value: 'S, SP' },
@@ -711,7 +711,7 @@ export function buildNativeStates(archetype: NativeFighterOptions['archetype'] =
     controllers: [
       { type: 'PowerAdd', params: [{ key: 'value', value: '-500' }], triggerAll: [], triggers: ['time = 0'] },
       { type: 'VelSet', params: [{ key: 'x', value: String(3.2 * speedScale) }, { key: 'y', value: '-7.8' }], triggerAll: [], triggers: ['time = 5'] },
-      hitDefAt({ attr: 'S, NA', guardflag: 'MA', damage: `${dmg(58)}, ${dmg2(58)}`, pausetime: '8, 8', 'ground.type': 'High', 'ground.hittime': '22', 'ground.velocity': `${3.6 * speedScale}, -2`, 'air.velocity': '4.6, -5', 'guard.velocity': '-4, 0', yaccel: '0.44', getpower: '26, 13', givepower: '12, 6', sparkno: '0', hitsound: '0', fall: '1', 'fall.recover': '0' }, 5),
+      hitDefAt({ attr: 'S, NA', guardflag: 'MA', damage: `${dmg(58)}, ${dmg2(58)}`, pausetime: '8, 8', 'ground.type': 'High', 'ground.hittime': '22', 'ground.velocity': `${-3.6 * speedScale}, -2`, 'air.velocity': '-4.6, -5', 'guard.velocity': '-4, 0', yaccel: '0.44', getpower: '26, 13', givepower: '12, 6', sparkno: '0', hitsound: '0', fall: '1', 'fall.recover': '0' }, 5),
       { type: 'ChangeState', params: [{ key: 'value', value: '41' }], triggerAll: [], triggers: ['time >= 34', 'statetype = A'] },
       { type: 'ChangeState', params: [{ key: 'value', value: '0' }], triggerAll: [], triggers: ['time >= 34'] },
     ],
