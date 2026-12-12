@@ -3,8 +3,10 @@
    effects, projectiles and a complete fighting-game HUD.
    ========================================================================= */
 
-import { AnimFrame, FighterAnimation, FighterSprite, StageLayer } from '../data/types';
+import { AnimFrame, Fighter, FighterAnimation, FighterSprite, StageLayer } from '../data/types';
 import { FightEngine } from './engine';
+import { VIEW_HEIGHT, WORLD_PIXEL_SCALE, floorWorldY } from './framing';
+import { paintStage, paintStageFloor, paintStageLayer } from './stageArt';
 import {
   ExplodInstance, FighterRuntime, PaletteEffect, ProjectileInstance,
   paletteIsNeutral, paletteKey, paletteLut,
@@ -27,11 +29,9 @@ import {
  * hangs them off the bottom edge, where the sprite is drawn in full but half of
  * it is below the screen.
  */
-const SCALE = 3;
+const SCALE = WORLD_PIXEL_SCALE;
 const VIEW_TOP = 60;
 const VIEW_WIDTH = 320;
-/** Height of the visible view in world units: 540 / 3. */
-const VIEW_HEIGHT = 180;
 
 const imageCache = new Map<string, HTMLImageElement>();
 /** Sources that failed to decode, so we retry at most once instead of spinning. */
@@ -193,6 +193,8 @@ export class FightRenderer {
     const shake = engine.shakeOffset();
     if (shake.x !== 0 || shake.y !== 0) ctx.translate(shake.x, shake.y);
 
+    this.drawStage(engine);
+
     const layers = [...stage.layers].sort((a, b) => a.z - b.z);
     for (const layer of layers) if (layer.layerNo === 0) this.drawLayer(layer, engine);
 
@@ -247,6 +249,31 @@ export class FightRenderer {
 
   /* ------------------------------ stage -------------------------------- */
 
+  /**
+   * Paint the stage behind the fighters: its floor strip (when it declares one)
+   * and every backdrop layer. The painting itself lives in `stageArt.ts` so the
+   * editor's preview is literally the same code as the fight.
+   */
+  private drawStage(engine: FightEngine): void {
+    const common = {
+      stage: engine.stage,
+      zoom: engine.zoom,
+      cameraLeft: engine.cameraLeft,
+      width: this.canvas.width,
+      height: this.canvas.height,
+      images: (src: string) => getImage(src),
+    };
+    /* The floor strip goes down first: it is the ground the whole scene stands
+       on, so a midground card or a foreground tuft must be able to overlap it. */
+    paintStageFloor(this.ctx, common);
+    paintStage(this.ctx, { ...common, layerNo: 0, floor: false });
+  }
+
+  /** Camera left edge in world units, as the engine sees it. */
+  private cameraLeft(engine: FightEngine): number {
+    return engine.cameraLeft;
+  }
+
   private layerFrame(layer: StageLayer, gameTime: number): { src: string } | null {
     if (layer.frames.length === 0) return null;
     let total = 0;
@@ -263,66 +290,43 @@ export class FightRenderer {
   private drawLayer(layer: StageLayer, engine: FightEngine): void {
     const frame = this.layerFrame(layer, engine.gameTime);
     if (!frame) return;
-    let image = getImage(frame.src);
-    if (!image) return;
+    /* Animation is resolved here; the shared painter then draws the *current*
+       frame through the same framing rules the editor preview uses. */
+    const current: StageLayer = { ...layer, frames: [{ src: frame.src, ticks: 8 }] };
+    const paint = (images: (src: string) => HTMLImageElement | null): void => {
+      paintStageLayer(this.ctx, current, {
+        stage: engine.stage,
+        zoom: engine.zoom,
+        cameraLeft: engine.cameraLeft,
+        width: this.canvas.width,
+        height: this.canvas.height,
+        images,
+        layerNo: 0,
+      });
+    };
     // `BGPalFX` recolours the stage. Layer-0 art is treated as background;
     // layer-1 front art is part of the scene and stays untinted.
     const bg = engine.backgroundPalette;
     if (layer.layerNo === 0 && bg && !paletteIsNeutral(bg)) {
-      const lutKey = paletteKey(bg, engine.frame);
-      let lut = lutCache.get(lutKey);
-      if (!lut) {
-        lut = paletteLut(bg, engine.frame);
-        if (lutCache.size > 32) lutCache.clear();
-        lutCache.set(lutKey, lut);
-      }
-      image = tintImage(image, `${frame.src}#${lutKey}`, lut) ?? image;
-    }
-    const ctx = this.ctx;
-    const zoom = engine.zoom;
-    const w = image.naturalWidth * SCALE * zoom;
-    const h = image.naturalHeight * SCALE * zoom;
-    if (w <= 0 || h <= 0) return;
-    const baseX = (layer.x - engine.cameraLeft * layer.deltaX) * SCALE * zoom;
-    const parallaxY = (engine.cameraCenter - VIEW_WIDTH / 2) * layer.deltaY * 0.2;
-    const baseY = (engine.stage.floorY - VIEW_TOP) * SCALE
-      + (layer.y - engine.stage.floorY - parallaxY) * SCALE * zoom;
-
-    ctx.save();
-    ctx.globalAlpha = Math.max(0, Math.min(1, layer.opacity));
-    if (layer.blend === 'add') ctx.globalCompositeOperation = 'lighter';
-    else if (layer.blend === 'sub') ctx.globalCompositeOperation = 'source-over';
-
-    /* A stage's `tile = 1,1` means "repeat the sprite in both directions",
-       including upwards and leftwards, because a small sprite is often a
-       pattern rather than one picture. Only tiling right and down leaves
-       visible holes above and left of the anchor, so the start is walked back
-       to cover the whole canvas.
-
-       Vertical coverage is the part that zoom breaks. A sky card is one image
-       and a ground band is only ~70 world pixels tall, while a zoomed-out
-       camera reaches `1 / zoom` times further above and below the floor line.
-       Layers are therefore stretched to the canvas height - but only their
-       height: the stage's own art is authored at its real proportions, and
-       scaling a 70px strip up to fill the frame would smear the grass line
-       that meets the fighters' feet. The stretch is anchored at the layer's
-       own top edge, so the part that lines up with the world stays put. */
-    const draw = (x: number, y: number, height: number) => ctx.drawImage(image, x, y, w, height);
-    const startX = layer.tileX ? baseX - Math.ceil(baseX / w) * w : baseX;
-    const tileH = Math.max(h, this.canvas.height);
-    const startY = layer.tileY ? baseY - Math.ceil(baseY / tileH) * tileH : baseY;
-    if (layer.tileX) {
-      for (let x = startX; x < this.canvas.width; x += w) {
-        if (layer.tileY) {
-          for (let y = startY; y < this.canvas.height; y += tileH) draw(x, y, tileH);
-        } else {
-          draw(x, baseY, h);
+      const image = getImage(frame.src);
+      if (image) {
+        const lutKey = paletteKey(bg, engine.frame);
+        let lut = lutCache.get(lutKey);
+        if (!lut) {
+          lut = paletteLut(bg, engine.frame);
+          if (lutCache.size > 32) lutCache.clear();
+          lutCache.set(lutKey, lut);
+        }
+        const tinted = tintImage(image, `${frame.src}#${lutKey}`, lut);
+        /* The tinted copy is a fresh data URL the decode cache does not know
+           about, so it is handed to the painter directly. */
+        if (tinted) {
+          paint(() => tinted);
+          return;
         }
       }
-    } else {
-      draw(baseX, baseY, tileH);
     }
-    ctx.restore();
+    paint((src) => getImage(src));
   }
 
   /* ------------------------------ fighters ----------------------------- */
@@ -343,8 +347,44 @@ export class FightRenderer {
     return (worldX - engine.cameraLeft) * SCALE * engine.zoom;
   }
 
+  /**
+   * The visual scale of a fighter this frame: its imported `localcoord` scale,
+   * any helper `xscale`, and the maker's editor overrides.
+   *
+   * Overrides are presentation only - they change pixels, never hitboxes,
+   * velocities or damage - which is what lets an imported fighter keep its
+   * untouched DEF/SFF and still be sized to fit a project.
+   */
+  private fighterDrawScale(fighter: FighterRuntime): { x: number; y: number } {
+    const overrides = fighter.fighter.overrides;
+    const base = overrides?.scale ?? 1;
+    return {
+      x: (overrides?.scaleX ?? base) * fighter.fighter.scale * fighter.scaleMul,
+      y: (overrides?.scaleY ?? base) * fighter.fighter.scale * fighter.scaleMulY,
+    };
+  }
+
+  /** Sprite offset from the feet, including any editor offset override. */
+  private fighterDrawOffset(fighter: FighterRuntime): { x: number; y: number } {
+    const overrides = fighter.fighter.overrides;
+    return {
+      x: (overrides?.offsetX ?? 0) + fighter.drawOffset[0],
+      y: (overrides?.offsetY ?? 0) + fighter.drawOffset[1],
+    };
+  }
+
+  /**
+   * Screen Y of the floor line itself. The stage's `floor.line` decides it, and
+   * the zoom is anchored on this line, so changing either re-frames the fight
+   * without moving the fighters relative to the ground.
+   */
+  private floorLineY(engine: FightEngine): number {
+    const unitsDown = floorWorldY(engine.stage) - VIEW_TOP;
+    return (unitsDown / VIEW_HEIGHT) * this.canvas.height;
+  }
+
   private screenY(worldY: number, engine: FightEngine): number {
-    return (engine.stage.floorY - VIEW_TOP) * SCALE + worldY * SCALE * engine.zoom;
+    return this.floorLineY(engine) + worldY * SCALE * engine.zoom;
   }
 
   /**
@@ -409,8 +449,14 @@ export class FightRenderer {
     ctx.globalAlpha = 0.35;
     ctx.fillStyle = '#000';
     ctx.beginPath();
-    const shadowScale = fighter.fighter.scale * fighter.scaleMul;
-    ctx.ellipse(cx, floorScreenY, 44 * shadowScale * SCALE * engine.zoom, 7 * shadowScale * SCALE * engine.zoom, 0, 0, Math.PI * 2);
+    const shadowScale = this.fighterDrawScale(fighter);
+    ctx.ellipse(
+      cx + (fighter.fighter.overrides?.offsetX ?? 0) * SCALE * engine.zoom,
+      floorScreenY,
+      44 * Math.max(shadowScale.x, shadowScale.y) * SCALE * engine.zoom,
+      7 * Math.max(shadowScale.x, shadowScale.y) * SCALE * engine.zoom,
+      0, 0, Math.PI * 2,
+    );
     ctx.fill();
     ctx.restore();
 
@@ -432,23 +478,29 @@ export class FightRenderer {
     // `PalFX`/`AllPalFX`: recolour the sprite when a character asks for it.
     const artwork = this.tinted(fighter, engine, sprite.src, image);
 
-    const scale = fighter.fighter.scale * fighter.scaleMul;
+    const scale = this.fighterDrawScale(fighter);
+    const offset = this.fighterDrawOffset(fighter);
+    /* `offsetX`/`offsetY` are authored in world units around the feet; the
+       position is in screen space, so the offset is scaled the same way. A
+       mirror override flips the artwork without touching `facing`, which the
+       fight logic depends on. */
+    const mirrored = fighter.fighter.overrides?.mirror === true;
     const alpha = Math.max(0, Math.min(1, (frame.alpha ?? 255) / 255));
     ctx.save();
-    ctx.translate(cx, this.screenY(fighter.y, engine));
-    ctx.scale(SCALE * engine.zoom * scale * frame.scaleX * fighter.facing, SCALE * engine.zoom * scale * frame.scaleY);
+    ctx.translate(
+      cx + offset.x * SCALE * engine.zoom,
+      this.screenY(fighter.y, engine) + offset.y * SCALE * engine.zoom,
+    );
+    ctx.scale(
+      SCALE * engine.zoom * scale.x * frame.scaleX * fighter.facing * (mirrored ? -1 : 1),
+      SCALE * engine.zoom * scale.y * frame.scaleY,
+    );
     if (frame.flipV) ctx.scale(1, -1);
     if (frame.flipH) ctx.scale(-1, 1);
     ctx.globalAlpha = alpha;
     if (frame.blend === 'add') ctx.globalCompositeOperation = 'lighter';
     else if (frame.blend === 'sub') ctx.globalCompositeOperation = 'source-over';
-    ctx.drawImage(
-      artwork,
-      -sprite.ax + frame.offsetX + fighter.drawOffset[0],
-      -sprite.ay + frame.offsetY + fighter.drawOffset[1],
-      sprite.w,
-      sprite.h,
-    );
+    ctx.drawImage(artwork, -sprite.ax + frame.offsetX, -sprite.ay + frame.offsetY, sprite.w, sprite.h);
     ctx.restore();
 
     if (debug) this.drawFighterBoxes(fighter, engine, frame);
@@ -467,7 +519,7 @@ export class FightRenderer {
     const frames = fighter.afterImageFrames;
     if (!effect || frames.length === 0) return;
     const ctx = this.ctx;
-    const scale = fighter.fighter.scale * fighter.scaleMul;
+    const scale = this.fighterDrawScale(fighter);
     const total = Math.max(1, effect.length);
     for (let i = 0; i < frames.length; i++) {
       const ghost = frames[i]!;
@@ -490,8 +542,8 @@ export class FightRenderer {
       ctx.save();
       ctx.translate(cx, this.screenY(ghost.y, engine));
       ctx.scale(
-        SCALE * engine.zoom * scale * ghost.scaleX * frame.scaleX * ghost.facing,
-        SCALE * engine.zoom * scale * ghost.scaleY * frame.scaleY,
+        SCALE * engine.zoom * scale.x * ghost.scaleX * frame.scaleX * ghost.facing,
+        SCALE * engine.zoom * scale.y * ghost.scaleY * frame.scaleY,
       );
       if (ghost.flipV !== frame.flipV) ctx.scale(1, -1);
       if (ghost.flipH !== frame.flipH) ctx.scale(-1, 1);
@@ -518,7 +570,8 @@ export class FightRenderer {
       bottom = Math.max(bottom, box.y1, box.y2);
       halfWidth = Math.max(halfWidth, Math.abs(box.x1), Math.abs(box.x2));
     }
-    const scale = SCALE * fighter.fighter.scale * engine.zoom;
+    const drawScale = this.fighterDrawScale(fighter);
+    const scale = SCALE * Math.max(drawScale.x, drawScale.y) * engine.zoom;
     const x = cx;
     const y = this.screenY(fighter.y, engine);
     ctx.save();

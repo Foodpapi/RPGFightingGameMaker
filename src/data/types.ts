@@ -653,6 +653,33 @@ export interface FighterStats {
   paletteMul?: { r: number; g: number; b: number };
 }
 
+/**
+ * Presentation overrides a maker sets in the editor.
+ *
+ * Deliberately presentation-only: scale changes what the fighter looks like
+ * and where its sprite is anchored, never its hitboxes, velocities or damage.
+ * A scaled fighter hits exactly as hard and from exactly as far as the
+ * original - only the camera makes it read bigger or smaller.
+ */
+export interface FighterOverrides {
+  /**
+   * Uniform visual scale, 1 = as imported. Unlike `scale`, which is baked in
+   * from `localcoord`, this is purely cosmetic and survives a re-import.
+   */
+  scale?: number;
+  /**
+   * Horizontal/vertical scale used for a fighter that is stretched rather than
+   * resized uniformly; absent means "same as `scale`".
+   */
+  scaleX?: number;
+  scaleY?: number;
+  /** Where the sprite sits relative to the feet, in world units. */
+  offsetX?: number;
+  offsetY?: number;
+  /** Flip the artwork horizontally. MUGEN's `facing` is unaffected. */
+  mirror?: boolean;
+}
+
 export interface FighterSize {
   groundFront: number;
   groundBack: number;
@@ -700,6 +727,13 @@ export interface Fighter {
   /** Visual scale applied when drawing (1 = native 320x240 art). */
   scale: number;
   /**
+   * Editor overrides. The imported or generated fighter is the source of
+   * truth; these adjust how it is presented without touching a single sprite,
+   * hitbox or state, so the original DEF/SFF can still be re-imported over the
+   * top and only the presentation is lost.
+   */
+  overrides?: FighterOverrides;
+  /**
    * Local coordinate space factor. 1 means the fighter is authored in the
    * engine's own 320x240 world; 0.25 means the DEF declared `localcoord =
    * 1280,720`, so every authored length is four times the world unit.
@@ -732,6 +766,24 @@ export interface FighterAI {
 
 /* -------------------------------- Stages -------------------------------- */
 
+/**
+ * How a stage layer's artwork is sized against the view.
+ *
+ * - `native`: the sprite is authored at 320x240 scale and drawn one world unit
+ *   per art pixel. This is what imported MUGEN stages use.
+ * - `stretch`: the sprite is scaled non-uniformly until it covers the view
+ *   (or the stage width), whatever its own aspect ratio - "stretch to fit".
+ * - `fill`: the sprite is scaled uniformly until it covers the view and the
+ *   overflow is cropped ("stretch to fill" / cover). Nothing outside the frame
+ *   is ever visible, but the image keeps its proportions.
+ * - `fit`: the sprite is scaled uniformly, whole, with the gaps left empty
+ *   ("letterbox"). Useful for a painted backdrop that must not be cropped.
+ *
+ * `native` is the default so stages authored before this option existed keep
+ * drawing exactly as they did.
+ */
+export type StageLayerScaleMode = 'native' | 'stretch' | 'fill' | 'fit';
+
 export interface StageLayer {
   name: string;
   frames: { src: string; ticks: number }[];
@@ -746,6 +798,27 @@ export interface StageLayer {
   z: number;
   /** 0 = behind fighters, 1 = in front. */
   layerNo: 0 | 1;
+  /** How the art is sized against the view. Defaults to `native`. */
+  scaleMode?: StageLayerScaleMode;
+  /**
+   * Extra zoom on top of `scaleMode`, 1 = as authored. A maker can shrink an
+   * oversized painted backdrop without resizing the file.
+   */
+  scale?: number;
+}
+
+/** The floor strip a stage drops its fighters onto. */
+export interface StageFloor {
+  /** `src` is a data URL: a generated ground strip or an imported image. */
+  src: string;
+  /**
+   * Where the strip's *top edge* sits, as a fraction of the view height
+   * measured from the top. 0.85 puts the ground line near the bottom of the
+   * screen, which is where a fighting game's floor belongs.
+   */
+  line: number;
+  /** Thickness is derived from the art; this thickens an imported strip. */
+  thickness: number;
 }
 
 export interface FightStage {
@@ -756,10 +829,20 @@ export interface FightStage {
   sourceInfo?: string;
   /** Virtual stage width used by the camera. */
   width: number;
-  /** Y coordinate of the floor in 320x240 world space. */
+  /**
+   * Y coordinate of the floor in 320x240 world space, read by every character
+   * trigger that assumes MUGEN's 320x240 layout. Kept in step with `floor.line`
+   * so the *screen* framing and the *world* geometry never disagree.
+   */
   floorY: number;
+  /**
+   * Floor framing. Absent on stages authored before this option existed; the
+   * renderer then derives the line from `floorY` exactly as it used to.
+   */
+  floor?: StageFloor;
   leftBound: number;
   rightBound: number;
+  /** Camera scale; 0.5 shows twice the world and draws fighters half size. */
   zoom: number;
   layers: StageLayer[];
   bgm: string;

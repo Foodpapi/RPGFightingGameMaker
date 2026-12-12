@@ -4,10 +4,13 @@
    ========================================================================= */
 
 import { Project, SCHEMA_VERSION } from './data/types';
-import { DEFAULT_STAGE_ZOOM } from './data/art';
+import { DEFAULT_FLOOR_LINE, DEFAULT_STAGE_ZOOM } from './data/art';
+import { VIEW_TOP, VIEW_HEIGHT, clampFloorLine } from './fight/framing';
 
 /** The floor line native stages were generated with before the framing change. */
 const OLD_NATIVE_FLOOR = 176;
+/** Where that line sat as a fraction of the view: (176 - 60) / 180. */
+const OLD_NATIVE_LINE = (OLD_NATIVE_FLOOR - 60) / 180;
 import type { ProjectSummary } from './global';
 
 export interface ProjectStorage {
@@ -114,6 +117,8 @@ export function normalizeProject(project: Project): Project {
     };
   }
   for (const stage of out.stages) migrateNativeStage(stage);
+  for (const stage of out.stages) migrateFloorFraming(stage);
+  for (const fighter of out.fighters) normalizeFighterOverrides(fighter);
   for (const map of out.maps) {
     map.layers = map.layers ?? [];
     map.events = map.events ?? [];
@@ -152,6 +157,74 @@ function migrateNativeStage(stage: Project['stages'][number]): void {
     if (layer.y >= 200 - 8) layer.y -= delta;
   }
   stage.zoom = DEFAULT_STAGE_ZOOM;
+}
+
+/**
+ * Give every stage an explicit floor framing.
+ *
+ * Stages used to derive their floor line from `floorY` alone, which put the
+ * fighters' feet about 64% of the way down the screen: a band of empty sky on
+ * top of the frame and the ground trimmed short at the bottom. The line is now
+ * a stage property, and the native default is 85% down - feet near the floor of
+ * the screen, where a fighting game's ground belongs.
+ *
+ * A stage saved before this existed has no `floor`. Imported stages are left
+ * exactly where their author put them (their `zoffset` is the composition);
+ * native stages on the old default move to the new one, and the art that was
+ * pinned to the old floor line moves with it so the ground still meets the
+ * fighters' feet. A stage a maker has already re-framed is never touched.
+ */
+function migrateFloorFraming(stage: Project['stages'][number]): void {
+  if (stage.floor) {
+    stage.floor.line = clampFloorLine(stage.floor.line);
+    return;
+  }
+  const legacyLine = clampFloorLine((stage.floorY - VIEW_TOP) / VIEW_HEIGHT);
+  stage.floor = { src: '', line: legacyLine, thickness: 80 };
+  if (stage.source === 'mugen') return;
+  if (Math.abs(legacyLine - OLD_NATIVE_LINE) > 0.005) return;
+  stage.floor.line = DEFAULT_FLOOR_LINE;
+  const oldFloor = stage.floorY;
+  stage.floorY = VIEW_TOP + DEFAULT_FLOOR_LINE * VIEW_HEIGHT;
+  const delta = stage.floorY - oldFloor;
+  for (const layer of stage.layers) {
+    if (layer.y >= oldFloor - 8) layer.y += delta;
+  }
+}
+
+/**
+ * Keep the editor's overrides in a shape the renderer can trust.
+ *
+ * Overrides are presentation only and are stored beside the imported fighter,
+ * so normalising them can never damage the original art, states or hitboxes.
+ * Absent values are dropped rather than written as `undefined`, so a fighter
+ * with no tweaks carries no override block at all.
+ */
+function normalizeFighterOverrides(fighter: Project['fighters'][number]): void {
+  const raw = fighter.overrides;
+  if (!raw || typeof raw !== 'object') {
+    delete fighter.overrides;
+    return;
+  }
+  const clean: NonNullable<Project['fighters'][number]['overrides']> = {};
+  const num = (value: unknown, min: number, max: number): number | undefined => {
+    const n = typeof value === 'number' ? value : Number(value);
+    if (!Number.isFinite(n)) return undefined;
+    return Math.max(min, Math.min(max, n));
+  };
+  const scale = num(raw.scale, 0.1, 8);
+  if (scale !== undefined && scale !== 1) clean.scale = scale;
+  const scaleX = num(raw.scaleX, 0.1, 8);
+  if (scaleX !== undefined) clean.scaleX = scaleX;
+  const scaleY = num(raw.scaleY, 0.1, 8);
+  if (scaleY !== undefined) clean.scaleY = scaleY;
+  const offsetX = num(raw.offsetX, -400, 400);
+  if (offsetX) clean.offsetX = offsetX;
+  const offsetY = num(raw.offsetY, -400, 400);
+  if (offsetY) clean.offsetY = offsetY;
+  if (raw.mirror === true) clean.mirror = true;
+  if (Object.keys(clean).length === 0) delete fighter.overrides;
+  else fighter.overrides = clean;
 }
 
 export function projectSummary(project: Project): ProjectSummary {

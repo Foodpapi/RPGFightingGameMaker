@@ -81,6 +81,12 @@ export function stage(floorY?: number, zoom?: number, theme: StageTheme = 'verda
     source: 'native',
     width: builtin.width,
     floorY: floorY ?? builtin.floorY,
+    /* Same framing a freshly created stage gets: the floor line is a stage
+       property, defaulting to 85% of the view. An explicit `floorY` moves the
+       line rather than being overridden by it. */
+    floor: floorY === undefined
+      ? { src: '', line: builtin.floorLine, thickness: 80 }
+      : { src: '', line: Math.max(0.55, Math.min(0.97, (floorY - 60) / 180)), thickness: 80 },
     leftBound: 20,
     rightBound: builtin.width - 20,
     zoom: zoom ?? DEFAULT_STAGE_ZOOM,

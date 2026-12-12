@@ -3,7 +3,10 @@
    stages, assets and a complete playable quest line.
    ========================================================================= */
 
-import { DEFAULT_STAGE_ZOOM, getBuiltinStage, getFaceDataUrl, getTilesetForTheme, makeTitleBackground, T } from './art';
+import {
+  DEFAULT_FLOOR_LINE, DEFAULT_STAGE_ZOOM, getBuiltinStage, getFaceDataUrl,
+  getTilesetForTheme, makeTitleBackground, T,
+} from './art';
 import {
   Actor, Asset, ClassDef, Command, CommonEvent, Enemy, EquipItem, EventPage,
   Fighter, FightStage, GameMap, Item, MapEvent, PageGraphic, Project, ShopGood,
@@ -548,6 +551,11 @@ function makeStages(): FightStage[] {
       sourceInfo,
       width: builtin.width,
       floorY: builtin.floorY,
+      /* Native stages carry an explicit floor: a strip the editor can swap for
+         an imported image, and the line it sits on. The stage's `[BG]` art keeps
+         its own ground layer, so this defaults to none - the framing is what
+         matters, and a maker who wants a floor strip picks one in the editor. */
+      floor: { src: '', line: builtin.floorLine ?? DEFAULT_FLOOR_LINE, thickness: 80 },
       leftBound: 16,
       rightBound: builtin.width - 16,
       zoom: DEFAULT_STAGE_ZOOM,

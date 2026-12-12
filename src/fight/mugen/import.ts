@@ -750,6 +750,11 @@ export function importMugenStage(files: MugenFile[], preferredDef?: string): Mug
   const explicitCamera = camera?.values['boundleft'] !== undefined || camera?.values['boundright'] !== undefined;
   const width = Math.max(640, Math.round(explicitCamera ? 320 + (boundRight - boundLeft) : 960));
   const floorY = Math.max(150, Math.min(224, zoffset || 200));
+  /* The stage's floor line comes from its own `zoffset`. The art is authored
+     against that line, so importing records it rather than re-framing: the
+     camera sees the composition its author built, and a maker who wants the
+     feet lower can move the line in the stage editor afterwards. */
+  const floorLine = Math.max(0.5, Math.min(0.98, (floorY - 60) / 180));
 
   const allSprites = new Map<string, SffSprite>();
   for (const [key, sprite] of sff.sprites) allSprites.set(key, sprite);
@@ -887,6 +892,7 @@ export function importMugenStage(files: MugenFile[], preferredDef?: string): Mug
     sourceInfo: defFile.path,
     width,
     floorY,
+    floor: { src: '', line: floorLine, thickness: 80 },
     leftBound: 24,
     rightBound: width - 24,
     zoom: 1,

@@ -1711,10 +1711,97 @@ select.input {
 }
 .stage-preview {
   width: 100%;
-  aspect-ratio: 4 / 3;
+  /* The fight camera sees a 16:9 frame; a 4:3 thumbnail was cropping the sides
+     and made a wide stage look narrower than it plays. */
+  aspect-ratio: 16 / 9;
   display: block;
   background: #0a0e15;
   object-fit: cover;
+}
+.stage-edit-row {
+  display: flex;
+  gap: 14px;
+  align-items: flex-start;
+  flex-wrap: wrap;
+}
+.stage-edit-preview {
+  width: 100%;
+  max-width: 480px;
+  aspect-ratio: 16 / 9;
+  border-radius: 8px;
+  border: 1px solid var(--border-soft);
+  background: #0a0e15;
+  display: block;
+  image-rendering: pixelated;
+}
+.slider-row {
+  display: flex;
+  align-items: center;
+  gap: 10px;
+}
+.slider-row .slider {
+  flex: 1;
+}
+.slider-row .field-hint {
+  white-space: nowrap;
+  font-variant-numeric: tabular-nums;
+}
+.layer-size-list {
+  display: flex;
+  flex-direction: column;
+  gap: 8px;
+  max-height: 300px;
+  overflow-y: auto;
+  padding-right: 4px;
+}
+.layer-size-row {
+  border: 1px solid var(--border-soft);
+  border-radius: 8px;
+  padding: 8px 10px;
+  background: rgba(255, 255, 255, 0.015);
+}
+.layer-size-head {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 8px;
+  margin-bottom: 6px;
+  font-size: 12px;
+}
+.layer-size-head .badge {
+  font-size: 9px;
+  letter-spacing: 0.06em;
+}
+.layer-size-row .field-hint {
+  margin: 6px 0 0;
+}
+.floor-thumb-row {
+  margin-top: 8px;
+}
+.floor-thumb {
+  width: 100%;
+  max-height: 96px;
+  object-fit: cover;
+  border-radius: 6px;
+  border: 1px solid var(--border-soft);
+  image-rendering: pixelated;
+  display: block;
+}
+.fighter-visual-row {
+  display: flex;
+  gap: 14px;
+  align-items: flex-start;
+  flex-wrap: wrap;
+}
+.fighter-visual-preview {
+  width: 220px;
+  height: 220px;
+  border-radius: 8px;
+  border: 1px solid var(--border-soft);
+  background: #0d1119;
+  display: block;
+  image-rendering: pixelated;
+  flex: none;
 }
 .stage-card-body {
   padding: 8px 10px;

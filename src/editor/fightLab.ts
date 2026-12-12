@@ -3,8 +3,12 @@
    versus testing and MUGEN imports.
    ========================================================================= */
 
-import { Fighter, FightStage, StageLayer } from '../data/types';
-import { DEFAULT_STAGE_ZOOM, getBuiltinStage, StageTheme } from '../data/art';
+import { Fighter, FightStage, StageLayer, StageLayerScaleMode } from '../data/types';
+import {
+  DEFAULT_FLOOR_LINE, DEFAULT_STAGE_ZOOM, getBuiltinStage, getFloorPresets,
+  FloorPresetId, StageTheme,
+} from '../data/art';
+import { MAX_FLOOR_LINE, MIN_FLOOR_LINE, VIEW_HEIGHT, VIEW_TOP } from '../fight/framing';
 import {
   createNativeFighter, FIGHTER_PALETTES, FIGHTER_STYLES,
 } from '../fight/nativeArt';
@@ -12,12 +16,26 @@ import { filesFromBrowser, importMugenFighter, importMugenStage, MugenFile } fro
 import { bundledSamples, loadBundledSample } from '../fight/mugen/samples';
 import { nextStringId, uid } from '../util';
 import {
-  button, confirmDialog, field, h, icon, iconButton, numberInput, openModal,
-  selectInput, textArea, textInput, toast,
+  button, checkbox, confirmDialog, field, h, icon, iconButton, numberInput, openModal,
+  selectInput, slider, textArea, textInput, toast,
 } from '../ui';
 import { EditorContext } from './context';
+import { paintStageThumbnail, pickImageFile, preloadStageImages } from './stageThumb';
 
 type LabTab = 'fighters' | 'stages';
+
+/** Clamp a number a maker typed into the form. */
+function clampNum(value: number, min: number, max: number): number {
+  if (!Number.isFinite(value)) return min;
+  return Math.max(min, Math.min(max, value));
+}
+
+const LAYER_SCALE_MODES: { value: StageLayerScaleMode; label: string; hint: string }[] = [
+  { value: 'native', label: 'Natural Size', hint: 'Keep the artwork at its authored pixel size, anchored on the floor line.' },
+  { value: 'stretch', label: 'Stretch to Fit', hint: 'Fill the whole view, even if that changes the aspect ratio.' },
+  { value: 'fill', label: 'Stretch to Fill (crop)', hint: 'Fill the view uniformly, cropping whatever overflows the edges.' },
+  { value: 'fit', label: 'Fit Inside (letterbox)', hint: 'Show the whole image, centred, keeping its proportions.' },
+];
 
 const STAGE_THEMES: { id: StageTheme; name: string }[] = [
   { id: 'verdant', name: 'Verdant Cliffs' },
@@ -122,6 +140,71 @@ export class FightLabView {
     this.galleryHost.append(header, grid);
   }
 
+  /**
+   * Draw a fighter at their idle pose on a small stand, with the editor's
+   * overrides applied the same way the renderer applies them.
+   *
+   * The point of the preview is honesty: it shows what the fight will show.
+   * A fighter scaled to 1.4 is drawn 1.4 times as large here, against the same
+   * floor line, so a maker can see an imported character's head clip the top of
+   * the frame before saving it.
+   */
+  private drawFighterPreview(canvas: HTMLCanvasElement, draft: Fighter): void {
+    const ctx = canvas.getContext('2d');
+    if (!ctx) return;
+    const width = canvas.width;
+    const height = canvas.height;
+    ctx.clearRect(0, 0, width, height);
+    ctx.fillStyle = '#0d1119';
+    ctx.fillRect(0, 0, width, height);
+    /* A faint horizon and grid so scale changes read as changes in size rather
+       than as the camera moving. */
+    const floor = height * 0.86;
+    ctx.strokeStyle = 'rgba(120, 150, 200, 0.25)';
+    ctx.lineWidth = 1;
+    ctx.beginPath();
+    ctx.moveTo(0, floor);
+    ctx.lineTo(width, floor);
+    ctx.stroke();
+    for (let i = 1; i <= 3; i++) {
+      const x = (width / 4) * i;
+      ctx.beginPath();
+      ctx.moveTo(x, floor - 14);
+      ctx.lineTo(x, floor + 14);
+      ctx.stroke();
+    }
+    const animation = draft.animations.find((a) => a.id === 0) ?? draft.animations[0];
+    const frame = animation?.frames[0];
+    const sprite = frame ? draft.sprites[frame.sprite] : undefined;
+    if (!frame || !sprite) {
+      ctx.fillStyle = 'rgba(180, 200, 230, 0.6)';
+      ctx.font = '12px sans-serif';
+      ctx.fillText('No artwork', 12, height / 2);
+      return;
+    }
+    const overrides = draft.overrides ?? {};
+    const base = overrides.scale ?? 1;
+    /* The preview is drawn at the fighter's natural 320x240 proportion: a
+       112px sprite is 1/3 of the 960px canvas, so one world unit is three
+       preview pixels - the same ratio the fight renderer uses. */
+    const px = width / 320;
+    const sx = (overrides.scaleX ?? base) * px;
+    const sy = (overrides.scaleY ?? base) * px;
+    const image = new Image();
+    image.onload = () => {
+      ctx.imageSmoothingEnabled = false;
+      ctx.save();
+      ctx.translate(
+        width / 2 + (overrides.offsetX ?? 0) * px,
+        floor + (overrides.offsetY ?? 0) * px,
+      );
+      ctx.scale(overrides.mirror ? -sx : sx, sy);
+      ctx.drawImage(image, -sprite.ax + frame.offsetX, -sprite.ay + frame.offsetY, sprite.w, sprite.h);
+      ctx.restore();
+    };
+    image.src = sprite.src;
+  }
+
   private openFighterDialog(existing?: Fighter): void {
     const project = this.ctx.project;
     const paletteKeys = Object.keys(FIGHTER_PALETTES);
@@ -151,12 +234,77 @@ export class FightLabView {
       ? h('p', { class: 'field-hint', text: 'Native fighters are assembled from procedural sprites and the shared fighting state machine. Changing the palette or archetype rebuilds their art and moveset.' })
       : h('p', { class: 'field-hint', text: 'This is an imported MUGEN fighter. Editing here updates metadata and fighting stats but keeps the imported sprites, states and animations untouched.' });
 
+    /* ---- Visual overrides -------------------------------------------------
+       These are stored on the fighter as a separate `overrides` record, never
+       written into the sprites or states. An imported character keeps its
+       original DEF/SFF data no matter how far these sliders are pushed, so the
+       same import can be re-used in a project with a different art scale. */
+    const overrides = existing?.overrides ?? {};
+    const artScale = numberInput(overrides.scale ?? 1, { min: 0.25, max: 4, step: 0.05 });
+    const artScaleX = numberInput(overrides.scaleX ?? overrides.scale ?? 1, { min: 0.25, max: 4, step: 0.05 });
+    const artScaleY = numberInput(overrides.scaleY ?? overrides.scale ?? 1, { min: 0.25, max: 4, step: 0.05 });
+    const artOffsetX = numberInput(overrides.offsetX ?? 0, { min: -80, max: 80, step: 1 });
+    const artOffsetY = numberInput(overrides.offsetY ?? 0, { min: -120, max: 120, step: 1 });
+    const artMirror = checkbox(overrides.mirror === true, () => undefined, 'Mirror artwork (changes the drawing only, not the fighter’s facing)');
+    const linkAxes = checkbox(overrides.scaleX === undefined && overrides.scaleY === undefined, () => undefined, 'Keep width and height linked');
+
+    const visualPreview = h('canvas', { class: 'fighter-visual-preview' });
+    visualPreview.width = 220;
+    visualPreview.height = 220;
+    const draft = (): Partial<Fighter> => ({
+      ...(existing ?? {}),
+      source: existing?.source ?? 'native',
+      overrides: {
+        scale: clampNum(Number(artScale.value), 0.1, 8),
+        scaleX: linkAxes.querySelector('input')?.checked ? undefined : clampNum(Number(artScaleX.value), 0.1, 8),
+        scaleY: linkAxes.querySelector('input')?.checked ? undefined : clampNum(Number(artScaleY.value), 0.1, 8),
+        offsetX: Number(artOffsetX.value) || 0,
+        offsetY: Number(artOffsetY.value) || 0,
+        mirror: artMirror.querySelector('input')?.checked === true,
+      },
+    });
+    const refreshPreview = (): void => this.drawFighterPreview(visualPreview, draft() as Fighter);
+
+    const visualsHint = existing
+      ? h('p', { class: 'field-hint', text: `${existing.source === 'mugen' ? 'Imported' : 'Native'} artwork is preserved exactly as it is. These values are stored as editor overrides, so re-importing the original fighter only discards the presentation tweaks below.` })
+      : h('p', { class: 'field-hint', text: 'Optional. Leave the scale at 1 to draw the new fighter at the normal size.' });
+    const visualSection = h('div', { class: 'db-section' },
+      h('h3', { text: 'Visual Scale & Offsets' }),
+      visualsHint,
+      h('div', { class: 'fighter-visual-row' },
+        visualPreview,
+        h('div', { class: 'form-stack', style: { flex: '1' } },
+          h('div', { class: 'form-grid-3' },
+            field('Scale', artScale),
+            field('Scale X', artScaleX),
+            field('Scale Y', artScaleY),
+          ),
+          linkAxes,
+          h('div', { class: 'form-grid' }, field('Offset X', artOffsetX), field('Offset Y', artOffsetY)),
+          artMirror,
+        ),
+      ),
+    );
+    for (const input of [artScale, artScaleX, artScaleY, artOffsetX, artOffsetY]) {
+      input.addEventListener('input', () => {
+        // With the axes linked, the uniform scale drives both numbers.
+        if (input === artScale) {
+          artScaleX.value = artScale.value;
+          artScaleY.value = artScale.value;
+        }
+        refreshPreview();
+      });
+    }
+    artMirror.addEventListener('change', refreshPreview);
+    requestAnimationFrame(refreshPreview);
+
     const body = h('div', { class: 'form-stack' },
       h('div', { class: 'form-grid' }, field('Name', name), field('Display Name', displayName)),
       h('div', { class: 'form-grid' }, field('Author', author), field('Archetype', archetype)),
       isNative ? field('Palette', palette) : null,
       field('Description', description),
       nativeNotice,
+      visualSection,
       h('div', { class: 'db-section' },
         h('h3', { text: 'Fighting Stats' }),
         h('div', { class: 'form-grid-3' },
@@ -187,6 +335,7 @@ export class FightLabView {
       };
       const nameValue = name.value.trim() || 'Fighter';
       const displayValue = displayName.value.trim() || nameValue;
+      const visual = draft().overrides;
       this.ctx.checkpoint();
       if (isNative) {
         const rebuilt = createNativeFighter({
@@ -200,8 +349,10 @@ export class FightLabView {
           ai,
           stats,
         });
+        rebuilt.overrides = visual;
         if (existing) {
           rebuilt.createdAt = existing.createdAt;
+          rebuilt.overrides = visual;
           const index = project.fighters.findIndex((f) => f.id === existing.id);
           if (index >= 0) project.fighters[index] = rebuilt;
           if (this.p1 === existing.id) this.p1 = rebuilt.id;
@@ -218,6 +369,8 @@ export class FightLabView {
         existing.description = description.value;
         existing.stats = { ...existing.stats, ...stats };
         existing.ai = { ...existing.ai, ...ai, preferredRange: existing.ai.preferredRange };
+        /* Overrides live beside the imported data, never inside it. */
+        existing.overrides = visual;
         existing.updatedAt = new Date().toISOString();
       }
       this.ctx.touch();
@@ -297,142 +450,328 @@ export class FightLabView {
   }
 
   /**
-   * Thumbnail of a stage, framed the way the fight camera frames it.
+   * Thumbnail of a stage, framed exactly the way the fight camera frames it.
    *
-   * The preview used to assume `zoom = 1` and a fixed 320-unit view, so a stage
-   * edited to zoom out still read as tightly cropped here. It now mirrors the
-   * renderer: the visible world width is `320 / zoom`, the floor line is the
-   * fixed point, and sky is stretched upward when a zoomed-out view reaches
-   * above the artwork.
+   * Painting goes through the renderer's own stage painter, so a stage cannot
+   * look one way in the gallery and another in a fight - and a maker editing
+   * the floor line sees the result here immediately.
    */
   private drawStagePreview(canvas: HTMLCanvasElement, stage: FightStage): void {
-    const ctx = canvas.getContext('2d');
-    if (!ctx) return;
-    ctx.fillStyle = '#070a10';
-    ctx.fillRect(0, 0, canvas.width, canvas.height);
-    const zoom = Math.max(0.5, Math.min(2, stage.zoom || 1));
-    const viewWidth = 320 / zoom;
-    const cameraLeft = Math.max(0, Math.min(stage.width - viewWidth, (stage.width - viewWidth) / 2));
-    const cameraCenter = cameraLeft + viewWidth / 2;
-    const scale = (canvas.width / 320) * zoom;
-    const layers = [...stage.layers].filter((layer) => layer.layerNo === 0).sort((a, b) => a.z - b.z);
-    for (const layer of layers) {
-      const frame = layer.frames[0];
-      if (!frame?.src) continue;
-      const image = new Image();
-      image.onload = () => {
-        ctx.save();
-        ctx.globalAlpha = Math.max(0, Math.min(1, layer.opacity));
-        if (layer.blend === 'add') ctx.globalCompositeOperation = 'lighter';
-        const w = image.naturalWidth * scale;
-        const h = image.naturalHeight * scale;
-        const baseX = (layer.x - cameraLeft * layer.deltaX) * scale;
-        const baseY = (stage.floorY - 60) * scale + (layer.y - stage.floorY - (cameraCenter - 160) * layer.deltaY * 0.2) * scale;
-        /* Sky above the floor line is stretched to the canvas top, as in the
-           renderer, so the preview does not show a crop that the fight does not. */
-        const tileH = layer.tileY || layer.y < stage.floorY ? Math.max(h, canvas.height) : h;
-        if (layer.tileX) {
-          let startX = baseX % w;
-          if (startX > 0) startX -= w;
-          for (let x = startX; x < canvas.width; x += w) {
-            if (layer.tileY) {
-              let startY = baseY % tileH;
-              if (startY > 0) startY -= tileH;
-              for (let y = startY; y < canvas.height; y += tileH) ctx.drawImage(image, x, y, w, tileH);
-            } else {
-              ctx.drawImage(image, x, baseY, w, tileH);
-            }
-          }
-        } else {
-          ctx.drawImage(image, baseX, baseY, w, tileH);
-        }
-        ctx.restore();
-      };
-      image.src = frame.src;
-    }
+    const paint = (): void => paintStageThumbnail(canvas, stage, paint);
+    preloadStageImages(stage);
+    paint();
   }
 
+  /**
+   * Stage editor.
+   *
+   * Three things a maker can change without touching a single stage file:
+   *
+   *  - **Framing** - the floor line (a fraction of the screen, 85% by default)
+   *    and the camera zoom.
+   *  - **Layers** - each backdrop layer's size mode (`stretch`, `fill`,
+   *    `fit` or natural) and an extra scale, one row per layer.
+   *  - **The floor itself** - a generated ground strip or an imported image,
+   *    with its own thickness, drawn under everything else.
+   *
+   * Every control edits a *draft* of the stage and repaints a live preview, so
+   * Cancel really does discard and Save writes one checked stage back.
+   */
   private openStageDialog(existing?: FightStage): void {
     const name = textInput(existing?.name ?? 'New Stage');
     const author = textInput(existing?.author ?? 'RPG Fighting Game Maker');
     const bgm = textInput(existing?.bgm ?? '');
     const theme = selectInput('verdant', STAGE_THEMES.map((t) => ({ value: t.id, label: t.name })) as { value: string; label: string }[]);
-    const floorY = numberInput(existing?.floorY ?? 176, { min: 100, max: 260 });
     const width = numberInput(existing?.width ?? 900, { min: 320, max: 3000 });
     const zoom = numberInput(existing?.zoom ?? DEFAULT_STAGE_ZOOM, { min: 0.5, max: 1.5, step: 0.05 });
-    const body = h('div', { class: 'form-stack' },
-      h('div', { class: 'form-grid' }, field('Name', name), field('Author', author)),
-      existing ? null : field('Built-in Theme', theme, 'A new stage is generated from one of the four procedural themes. You can tune its dimensions below.'),
-      h('div', { class: 'form-grid-3' }, field('Floor Y', floorY), field('Stage Width', width), field('Camera Zoom', zoom)),
-      field('Battle Music', bgm, 'A track name passed to the game audio system, e.g. battle, ruins, snow.'),
-      existing ? h('p', { class: 'field-hint', text: `${existing.layers.length} imported/generated layers. Editing preserves the existing artwork.` }) : null,
-    );
-    const save = (): void => {
-      this.ctx.checkpoint();
-      const stageName = name.value.trim() || 'New Stage';
-      if (existing) {
-        existing.name = stageName;
-        existing.author = author.value;
-        existing.bgm = bgm.value;
-        existing.floorY = Number(floorY.value);
-        existing.width = Math.max(320, Number(width.value));
-        existing.leftBound = 24;
-        existing.rightBound = Math.max(24, existing.width - 24);
-        existing.zoom = Number(zoom.value);
-        existing.updatedAt = new Date().toISOString();
-        this.stageId = existing.id;
-      } else {
+
+    /* ---- draft stage ----------------------------------------------------
+       Built from the existing stage (or a fresh native one) and mutated by the
+       controls. Nothing is written to the project until Save, so Cancel and
+       the modal's Escape key are always safe. */
+    const buildLayers = (): StageLayer[] => {
+      if (existing) return existing.layers.map((layer) => ({ ...layer, frames: layer.frames.map((frame) => ({ ...frame })) }));
+      const built = getBuiltinStage(theme.value as StageTheme);
+      return built.layers.map((layer) => ({
+        name: layer.name,
+        frames: [{ src: layer.src, ticks: 8 }],
+        x: layer.x,
+        y: layer.y,
+        deltaX: layer.deltaX,
+        deltaY: layer.deltaY,
+        tileX: layer.tileX,
+        tileY: layer.tileY,
+        opacity: layer.opacity,
+        blend: layer.blend,
+        z: layer.z,
+        layerNo: layer.layerNo,
+      }));
+    };
+
+    const draft: FightStage = existing
+      ? {
+        ...existing,
+        layers: buildLayers(),
+        floor: { ...(existing.floor ?? { src: '', line: DEFAULT_FLOOR_LINE, thickness: 80 }) },
+      }
+      : (() => {
         const built = getBuiltinStage(theme.value as StageTheme);
-        const id = nextStringId(this.ctx.project.stages, 'stage');
         const now = new Date().toISOString();
-        const layers: StageLayer[] = built.layers.map((layer) => ({
-          name: layer.name,
-          frames: [{ src: layer.src, ticks: 8 }],
-          x: layer.x,
-          y: layer.y,
-          deltaX: layer.deltaX,
-          deltaY: layer.deltaY,
-          tileX: layer.tileX,
-          tileY: layer.tileY,
-          opacity: layer.opacity,
-          blend: layer.blend,
-          z: layer.z,
-          layerNo: layer.layerNo,
-        }));
-        const stage: FightStage = {
-          id,
-          name: stageName,
+        return {
+          id: 'draft',
+          name: 'New Stage',
           author: author.value,
-          source: 'native',
+          source: 'native' as const,
           width: Number(width.value) || built.width,
-          floorY: Number(floorY.value) || built.floorY,
+          floorY: built.floorY,
+          floor: { src: '', line: built.floorLine ?? DEFAULT_FLOOR_LINE, thickness: 80 },
           leftBound: 24,
           rightBound: Math.max(48, (Number(width.value) || built.width) - 24),
           zoom: Number(zoom.value) || DEFAULT_STAGE_ZOOM,
-          layers,
-          bgm: bgm.value,
+          layers: buildLayers(),
+          bgm: '',
           warnings: [],
           createdAt: now,
           updatedAt: now,
         };
-        this.ctx.project.stages.push(stage);
-        this.stageId = id;
+      })();
+
+    /* The preview is 16:9, the same shape as the fight canvas, so a stretched
+       layer or an off-centre floor line reads exactly as it will in a fight. */
+    const preview = h('canvas', { class: 'stage-edit-preview' });
+    preview.width = 480;
+    preview.height = 270;
+    const repaint = (): void => paintStageThumbnail(preview, draft, repaint);
+
+    /* The camera zoom is a stage property the fight engine reads, so it lives
+       in the draft too; the preview follows it immediately. */
+    zoom.addEventListener('input', () => {
+      draft.zoom = clampNum(Number(zoom.value) || 1, 0.5, 2);
+      repaint();
+    });
+    width.addEventListener('input', () => {
+      draft.width = Math.max(320, Number(width.value) || 320);
+      draft.rightBound = Math.max(48, draft.width - 24);
+      repaint();
+    });
+    theme.addEventListener('change', () => {
+      if (existing) return;
+      /* Swapping the theme of a new stage swaps its art wholesale: the layer
+         overrides the maker set were for the previous theme's layers, which no
+         longer exist. The floor line is preserved, because that is the
+         framing the maker chose, not part of the artwork. */
+      draft.layers = buildLayers();
+      draft.floorY = VIEW_TOP + (draft.floor?.line ?? DEFAULT_FLOOR_LINE) * VIEW_HEIGHT;
+      renderLayerRows();
+      repaint();
+    });
+
+    /* ---- floor framing -------------------------------------------------- */
+    const floorLineValue = draft.floor?.line ?? DEFAULT_FLOOR_LINE;
+    const floorLine = slider(floorLineValue, MIN_FLOOR_LINE, MAX_FLOOR_LINE, 0.005, () => undefined);
+    const floorLineLabel = h('span', { class: 'field-hint', text: `${Math.round(floorLineValue * 100)}% down` });
+    const setFloorLine = (line: number): void => {
+      const next = clampNum(line, MIN_FLOOR_LINE, MAX_FLOOR_LINE);
+      const floor = draft.floor ?? { src: '', thickness: 80 };
+      draft.floor = { ...floor, line: next };
+      draft.floorY = VIEW_TOP + next * VIEW_HEIGHT;
+      floorLine.value = String(next);
+      floorLineLabel.textContent = `${Math.round(next * 100)}% down`;
+      repaint();
+    };
+    floorLine.addEventListener('input', () => setFloorLine(Number(floorLine.value)));
+
+    /* The floor strip is *separate* from the stage's [BG] layers: whichever
+       art a maker picks here is drawn under all of them, starting exactly on
+       the floor line, so it can never float away from the fighters' feet. */
+    const presets = getFloorPresets();
+    const floorSource = selectInput<'none' | 'preset' | 'image' | 'layer'>(
+      existing?.floor?.src ? 'preset' : 'none',
+      [
+        { value: 'none', label: 'None (use the stage art)' },
+        { value: 'preset', label: 'Built-in floor preset' },
+        { value: 'image', label: 'Imported image…' },
+        { value: 'layer', label: 'Reuse a stage layer' },
+      ] as { value: 'none' | 'preset' | 'image' | 'layer'; label: string }[],
+    );
+    const presetSelect = selectInput<FloorPresetId>(
+      presets[0]!.id,
+      presets.map((preset) => ({ value: preset.id, label: preset.name })),
+    );
+    const thickness = numberInput(draft.floor?.thickness ?? 80, { min: 8, max: 400, step: 4 });
+    const floorThumb = h('img', { class: 'floor-thumb', alt: 'Floor artwork' });
+    const floorStatus = h('span', { class: 'field-hint', text: 'No floor art. The stage draws only its own layers.' });
+
+    const syncFloorArt = (): void => {
+      const src = draft.floor?.src ?? '';
+      if (src) {
+        floorThumb.src = src;
+        floorThumb.style.display = '';
+        floorStatus.textContent = 'Floor art drawn from the start of the floor line down.';
+      } else {
+        floorThumb.removeAttribute('src');
+        floorThumb.style.display = 'none';
+        floorStatus.textContent = 'No floor art. The stage draws only its own layers.';
       }
+      repaint();
+    };
+    const setFloorSrc = (src: string): void => {
+      draft.floor = { src, line: draft.floor?.line ?? DEFAULT_FLOOR_LINE, thickness: Number(thickness.value) || 80 };
+      syncFloorArt();
+    };
+    const presetRow = field('Floor Preset', presetSelect, 'Grassy, stone, courtyard, dirt or snow. Generated artwork, so nothing to import.');
+    const imageButton = button('Import Floor Image…', {
+      icon: 'upload',
+      small: true,
+      variant: 'ghost',
+      onClick: () => {
+        void pickImageFile(960).then((picked) => {
+          if (!picked) return;
+          setFloorSrc(picked.dataUrl);
+          toast('Floor image imported.', 'success');
+        }).catch((error: unknown) => {
+          toast(error instanceof Error ? error.message : 'Could not read that image.', 'error');
+        });
+      },
+    });
+    const layerRow = field(
+      'Floor Layer',
+      selectInput(existing?.layers.find((layer) => layer.tileX)?.name ?? draft.layers[0]?.name ?? '', draft.layers.map((layer) => ({ value: layer.name, label: layer.name })), (value) => {
+        const layer = draft.layers.find((item) => item.name === value);
+        if (layer) setFloorSrc(layer.frames[0]?.src ?? '');
+      }),
+      'Take the artwork from one of this stage’s own layers, so the floor is always the stage’s own ground.',
+    );
+    for (const row of [presetRow, layerRow]) row.style.display = 'none';
+    imageButton.style.display = 'none';
+    if (existing?.floor?.src) presetSelect.value = presets[0]!.id;
+
+    const applyFloorSource = (mode: 'none' | 'preset' | 'image' | 'layer'): void => {
+      presetRow.style.display = mode === 'preset' ? '' : 'none';
+      layerRow.style.display = mode === 'layer' ? '' : 'none';
+      imageButton.style.display = mode === 'image' ? '' : 'none';
+      if (mode === 'preset') setFloorSrc(getFloorPresets().find((preset) => preset.id === presetSelect.value)?.src ?? '');
+      else if (mode === 'none') setFloorSrc('');
+      else if (mode === 'layer') {
+        const layer = draft.layers.find((item) => item.name === draft.layers.find((l) => l.tileX)?.name);
+        if (layer) setFloorSrc(layer.frames[0]?.src ?? '');
+      }
+    };
+    presetSelect.addEventListener('change', () => setFloorSrc(presets.find((preset) => preset.id === presetSelect.value)?.src ?? ''));
+    floorSource.addEventListener('change', () => applyFloorSource(floorSource.value as 'none' | 'preset' | 'image' | 'layer'));
+    thickness.addEventListener('input', () => {
+      const floor = draft.floor ?? { src: '', line: DEFAULT_FLOOR_LINE };
+      draft.floor = { ...floor, thickness: Math.max(8, Number(thickness.value) || 80) };
+      repaint();
+    });
+    requestAnimationFrame(syncFloorArt);
+
+    /* ---- per-layer size ------------------------------------------------ */
+    const layerList = h('div', { class: 'layer-size-list' });
+    function renderLayerRows(): void {
+      layerList.replaceChildren();
+      /* Layer 1 art is drawn in front of the fighters; it is listed last so the
+         order on screen reads top-to-bottom the same way it does in a fight. */
+      const rows = [...draft.layers].sort((a, b) => (a.layerNo - b.layerNo) || (a.z - b.z));
+      for (const layer of rows) {
+        const mode = selectInput<StageLayerScaleMode>(
+          layer.scaleMode ?? 'native',
+          LAYER_SCALE_MODES.map((entry) => ({ value: entry.value, label: entry.label })),
+          (value) => {
+            layer.scaleMode = value === 'native' ? undefined : value;
+            repaint();
+          },
+        );
+        const scaleInput = numberInput(layer.scale ?? 1, { min: 0.1, max: 4, step: 0.05 });
+        scaleInput.addEventListener('input', () => {
+          const next = clampNum(Number(scaleInput.value), 0.1, 4);
+          layer.scale = next === 1 ? undefined : next;
+          repaint();
+        });
+        const hint = LAYER_SCALE_MODES.find((entry) => entry.value === (layer.scaleMode ?? 'native'))?.hint ?? '';
+        layerList.append(h('div', { class: 'layer-size-row' },
+          h('div', { class: 'layer-size-head' },
+            h('strong', { text: layer.name }),
+            h('span', { class: 'badge', text: layer.layerNo === 1 ? 'FRONT' : `Z ${layer.z}` }),
+          ),
+          h('div', { class: 'form-grid' }, field('Size', mode), field('Scale', scaleInput)),
+          h('p', { class: 'field-hint', text: hint }),
+        ));
+      }
+    }
+    renderLayerRows();
+
+    const body = h('div', { class: 'form-stack' },
+      h('div', { class: 'form-grid' }, field('Name', name), field('Author', author)),
+      existing ? null : field('Built-in Theme', theme, 'A new stage is generated from one of the four procedural themes. You can tune its framing and layers below.'),
+      h('div', { class: 'stage-edit-row' },
+        preview,
+        h('div', { class: 'form-stack', style: { flex: '1' } },
+          field('Floor Line', h('div', { class: 'slider-row' }, floorLine, floorLineLabel),
+            'Where the fighters stand. 85% down leaves a little ground below their feet and gives the sky room above.'),
+          h('div', { class: 'form-grid-3' },
+            field('Floor Y', h('span', { class: 'field-hint', text: `${Math.round(VIEW_TOP + (draft.floor?.line ?? DEFAULT_FLOOR_LINE) * VIEW_HEIGHT)} (follows the line)` })),
+            field('Stage Width', width), field('Camera Zoom', zoom),
+          ),
+        ),
+      ),
+      h('div', { class: 'db-section' },
+        h('h3', { text: 'Floor' }),
+        h('p', { class: 'field-hint', text: 'A floor layer is drawn separately from the stage art, starting exactly on the floor line. It is not part of the imported [BG] layers, so the stage keeps its own artwork intact.' }),
+        h('div', { class: 'form-grid' }, field('Floor Art', floorSource), field('Thickness', thickness)),
+        presetRow,
+        layerRow,
+        h('div', { class: 'inline-row' }, imageButton, floorStatus),
+        h('div', { class: 'floor-thumb-row' }, floorThumb),
+      ),
+      h('div', { class: 'db-section' },
+        h('h3', { text: 'Layer Size & Stretch' }),
+        h('p', { class: 'field-hint', text: 'Each layer is sized on its own. “Stretch to Fit” fills the frame whatever the aspect ratio, “Stretch to Fill” covers it without distorting, and “Fit Inside” shows the whole image. The extra Scale multiplies the result.' }),
+        layerList,
+      ),
+      field('Battle Music', bgm, 'A track name passed to the game audio system, e.g. battle, ruins, snow.'),
+      existing ? h('p', { class: 'field-hint', text: `${existing.layers.length} layers. Changing their size never alters the source artwork on disk.` }) : null,
+    );
+
+    const save = (): void => {
+      const stageName = name.value.trim() || 'New Stage';
+      draft.name = stageName;
+      draft.author = author.value;
+      draft.bgm = bgm.value;
+      draft.width = Math.max(320, Number(width.value) || draft.width);
+      draft.rightBound = Math.max(48, draft.width - 24);
+      draft.zoom = clampNum(Number(zoom.value) || DEFAULT_STAGE_ZOOM, 0.5, 2);
+      draft.floorY = VIEW_TOP + (draft.floor?.line ?? DEFAULT_FLOOR_LINE) * VIEW_HEIGHT;
+      draft.updatedAt = new Date().toISOString();
+      this.ctx.checkpoint();
+      if (existing) {
+        const index = this.ctx.project.stages.findIndex((stage) => stage.id === existing.id);
+        if (index >= 0) this.ctx.project.stages[index] = draft;
+      } else {
+        draft.id = nextStringId(this.ctx.project.stages, 'stage');
+        draft.createdAt = new Date().toISOString();
+        this.ctx.project.stages.push(draft);
+      }
+      this.stageId = draft.id;
+      preloadStageImages(draft);
       this.ctx.touch();
       modal.close();
       this.mount();
       toast(existing ? 'Stage updated.' : 'Stage created.', 'success');
     };
+
     const modal = openModal({
       title: existing ? `Edit ${existing.name}` : 'Create a Stage',
-      subtitle: 'Layered parallax arenas with a configurable floor and camera.',
+      subtitle: 'Frame the arena, size each backdrop, and give the floor its own artwork.',
       body,
       wide: true,
+      tall: true,
       actions: [
         button('Cancel', { variant: 'ghost', onClick: () => modal.close() }),
         button(existing ? 'Save Stage' : 'Create Stage', { variant: 'primary', onClick: save }),
       ],
     });
+    requestAnimationFrame(repaint);
   }
 
   private async deleteStage(stage: FightStage): Promise<void> {
