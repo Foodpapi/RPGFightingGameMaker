@@ -983,7 +983,7 @@ export function getBuiltinStage(theme: StageTheme): {
   const layers: ReturnType<typeof getBuiltinStage>['layers'] = [];
   if (theme === 'verdant') {
     layers.push({ name: 'Sky', src: makeVerdantSky(), x: -160, y: -120, deltaX: 0.05, deltaY: 0, tileX: false, tileY: false, opacity: 1, blend: 'normal', z: -40, layerNo: 0 });
-    layers.push({ name: 'Cliffs', src: makeVerdantCliffs(), x: -160, y: 42, deltaX: 0.28, deltaY: 0.02, tileX: false, tileY: false, opacity: 1, blend: 'normal', z: -30, layerNo: 0 });
+    layers.push({ name: 'Cliffs', src: makeVerdantCliffs(), x: -160, y: 18, deltaX: 0.28, deltaY: 0.02, tileX: false, tileY: false, opacity: 1, blend: 'normal', z: -30, layerNo: 0 });
     /* The grove sits so its own ground line lands on the stage floor; it is
        tiled so a zoomed-out camera still sees trees rather than a gap. */
     layers.push({ name: 'Grove', src: makeVerdantGrove(), x: -160, y: -152, deltaX: 0.55, deltaY: 0.05, tileX: true, tileY: false, opacity: 1, blend: 'normal', z: -20, layerNo: 0 });
@@ -995,27 +995,27 @@ export function getBuiltinStage(theme: StageTheme): {
   }
   if (theme === 'ruins') {
     layers.push({ name: 'Night Sky', src: makeRuinsSky(), x: -160, y: -120, deltaX: 0.04, deltaY: 0, tileX: false, tileY: false, opacity: 1, blend: 'normal', z: -40, layerNo: 0 });
-    layers.push({ name: 'Moon', src: makeRuinsMoon(), x: 160, y: 30, deltaX: 0.08, deltaY: 0.01, tileX: false, tileY: false, opacity: 1, blend: 'normal', z: -35, layerNo: 0 });
-    layers.push({ name: 'Ruined Walls', src: makeRuinsWalls(), x: -160, y: 58, deltaX: 0.32, deltaY: 0.01, tileX: false, tileY: false, opacity: 1, blend: 'normal', z: -30, layerNo: 0 });
-    layers.push({ name: 'Pillars', src: makeRuinsPillars(), x: -160, y: 96, deltaX: 0.58, deltaY: 0.03, tileX: false, tileY: false, opacity: 1, blend: 'normal', z: -20, layerNo: 0 });
+    layers.push({ name: 'Moon', src: makeRuinsMoon(), x: 160, y: 6, deltaX: 0.08, deltaY: 0.01, tileX: false, tileY: false, opacity: 1, blend: 'normal', z: -35, layerNo: 0 });
+    layers.push({ name: 'Ruined Walls', src: makeRuinsWalls(), x: -160, y: 34, deltaX: 0.32, deltaY: 0.01, tileX: false, tileY: false, opacity: 1, blend: 'normal', z: -30, layerNo: 0 });
+    layers.push({ name: 'Pillars', src: makeRuinsPillars(), x: -160, y: 72, deltaX: 0.58, deltaY: 0.03, tileX: false, tileY: false, opacity: 1, blend: 'normal', z: -20, layerNo: 0 });
     layers.push({ name: 'Stone Floor', src: makeStoneGround(hex('#63636e'), hex('#3f3f4b')), x: -160, y: 172, deltaX: 1, deltaY: 0, tileX: true, tileY: false, opacity: 1, blend: 'normal', z: 0, layerNo: 0 });
-    layers.push({ name: 'Mist', src: makeMist(), x: -160, y: 170, deltaX: 0.7, deltaY: 0, tileX: true, tileY: false, opacity: 0.55, blend: 'add', z: 5, layerNo: 0 });
+    layers.push({ name: 'Mist', src: makeMist(), x: -160, y: 146, deltaX: 0.7, deltaY: 0, tileX: true, tileY: false, opacity: 0.55, blend: 'add', z: 5, layerNo: 0 });
     const result = { name: 'Moonlit Ruins', width: 900, floorY: 176, layers };
     stageCache.set(theme, result);
     return result;
   }
   if (theme === 'dojo') {
     layers.push({ name: 'Sunset', src: makeDojoSky(), x: -160, y: -120, deltaX: 0.04, deltaY: 0, tileX: false, tileY: false, opacity: 1, blend: 'normal', z: -40, layerNo: 0 });
-    layers.push({ name: 'Hills', src: makeDojoHills(), x: -160, y: 70, deltaX: 0.25, deltaY: 0, tileX: false, tileY: false, opacity: 1, blend: 'normal', z: -30, layerNo: 0 });
-    layers.push({ name: 'Temple', src: makeDojoTemple(), x: -160, y: 42, deltaX: 0.5, deltaY: 0.02, tileX: false, tileY: false, opacity: 1, blend: 'normal', z: -20, layerNo: 0 });
+    layers.push({ name: 'Hills', src: makeDojoHills(), x: -160, y: 46, deltaX: 0.25, deltaY: 0, tileX: false, tileY: false, opacity: 1, blend: 'normal', z: -30, layerNo: 0 });
+    layers.push({ name: 'Temple', src: makeDojoTemple(), x: -160, y: 18, deltaX: 0.5, deltaY: 0.02, tileX: false, tileY: false, opacity: 1, blend: 'normal', z: -20, layerNo: 0 });
     layers.push({ name: 'Courtyard', src: makeGroundStrip(hex('#91806c'), hex('#a89478'), hex('#6d5c4b'), 1), x: -160, y: 172, deltaX: 1, deltaY: 0, tileX: true, tileY: false, opacity: 1, blend: 'normal', z: 0, layerNo: 0 });
     const result = { name: 'Temple Courtyard', width: 900, floorY: 176, layers };
     stageCache.set(theme, result);
     return result;
   }
   layers.push({ name: 'Snow Sky', src: makeSnowSky(), x: -160, y: -120, deltaX: 0.04, deltaY: 0, tileX: false, tileY: false, opacity: 1, blend: 'normal', z: -40, layerNo: 0 });
-  layers.push({ name: 'Mountains', src: makeSnowMountains(), x: -160, y: 52, deltaX: 0.25, deltaY: 0, tileX: false, tileY: false, opacity: 1, blend: 'normal', z: -30, layerNo: 0 });
-  layers.push({ name: 'Pines', src: makeSnowPines(), x: -160, y: 100, deltaX: 0.55, deltaY: 0, tileX: false, tileY: false, opacity: 1, blend: 'normal', z: -20, layerNo: 0 });
+  layers.push({ name: 'Mountains', src: makeSnowMountains(), x: -160, y: 28, deltaX: 0.25, deltaY: 0, tileX: false, tileY: false, opacity: 1, blend: 'normal', z: -30, layerNo: 0 });
+  layers.push({ name: 'Pines', src: makeSnowPines(), x: -160, y: 76, deltaX: 0.55, deltaY: 0, tileX: false, tileY: false, opacity: 1, blend: 'normal', z: -20, layerNo: 0 });
   layers.push({ name: 'Snow Ground', src: makeGroundStrip(hex('#e7edf2'), hex('#f3f7fa'), hex('#8a929c'), 2), x: -160, y: 172, deltaX: 1, deltaY: 0, tileX: true, tileY: false, opacity: 1, blend: 'normal', z: 0, layerNo: 0 });
   const result = { name: 'Frostreach Pass', width: 900, floorY: 176, layers };
   stageCache.set(theme, result);

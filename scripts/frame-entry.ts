@@ -3,7 +3,7 @@
 
 import { encodePng } from '../src/data/png';
 import { FightStage } from '../src/data/types';
-import { DEFAULT_STAGE_ZOOM, getBuiltinStage } from '../src/data/art';
+import { DEFAULT_STAGE_ZOOM, StageTheme, getBuiltinStage } from '../src/data/art';
 import { createFightEngineForEvidence } from './evidence-engine';
 import { FightRenderer } from '../src/fight/render';
 
@@ -30,9 +30,15 @@ export interface FrameReport {
 
 export function runFrame(
   canvas: HTMLCanvasElement,
-  options: { importFiles: { path: string; data: Uint8Array }[]; def: string; floorY?: number; zoom?: number },
+  options: {
+    importFiles: { path: string; data: Uint8Array }[];
+    def: string;
+    floorY?: number;
+    zoom?: number;
+    theme?: StageTheme;
+  },
 ): FrameReport {
-  const engine = createFightEngineForEvidence(options, stage(options.floorY, options.zoom));
+  const engine = createFightEngineForEvidence(options, stage(options.floorY, options.zoom, options.theme));
   const renderer = new FightRenderer(canvas);
   renderer.render(engine, { showControls: false });
   /* The renderer's own mapping, so the report describes the picture rather than
@@ -66,8 +72,8 @@ export function runFrame(
   };
 }
 
-export function stage(floorY?: number, zoom?: number): FightStage {
-  const builtin = getBuiltinStage('verdant');
+export function stage(floorY?: number, zoom?: number, theme: StageTheme = 'verdant'): FightStage {
+  const builtin = getBuiltinStage(theme);
   return {
     id: 'stage_framing',
     name: builtin.name,

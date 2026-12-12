@@ -3,6 +3,7 @@
  *   node scripts/fight-framing.mjs                     # framing numbers
  *   node scripts/fight-framing.mjs --png docs/frame.png # numbers + picture
  *   node scripts/fight-framing.mjs --zoom 1 --floor 200 # override the camera
+ *   node scripts/fight-framing.mjs --theme snow           # another stage
  *
  * Framing bugs in this project have never shown up in the engine's numbers:
  * the fighters' positions, the camera and the health bars all looked healthy
@@ -28,6 +29,7 @@ const arg = (name, fallback) => {
 /* Omitted = the stage's own framing, which is what a real fight uses. */
 const FLOOR = process.argv.includes('--floor') ? arg('floor', 0) : undefined;
 const ZOOM = process.argv.includes('--zoom') ? arg('zoom', 1) : undefined;
+const THEME = process.argv.includes('--theme') ? process.argv[process.argv.indexOf('--theme') + 1] : undefined;
 const VERBOSE = process.argv.includes('--verbose');
 const round = (value) => Math.round(value * 10) / 10;
 
@@ -323,6 +325,7 @@ const result = mod.runFrame(canvas, {
   def: 'kfm720.def',
   floorY: FLOOR,
   zoom: ZOOM,
+  theme: THEME,
 });
 
 if (VERBOSE) {
