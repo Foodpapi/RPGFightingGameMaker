@@ -440,8 +440,10 @@ export class FightLabView {
     const grid = h('div', { class: 'stage-grid' });
     for (const stage of stages) {
       const canvas = h('canvas', { class: 'stage-preview' });
+      /* 16:9, the fight camera's own frame: a 4:3 thumbnail would crop the
+         sides and make a wide stage look narrower than it plays. */
       canvas.width = 320;
-      canvas.height = 240;
+      canvas.height = 180;
       this.drawStagePreview(canvas, stage);
       const card = h('div', {
         class: `stage-card ${this.stageId === stage.id ? 'active' : ''}`,
