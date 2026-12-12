@@ -286,6 +286,12 @@ delta = 1, 1
     expect(result.value.name).toBe('Test Arena');
     expect(result.value.layers.length).toBeGreaterThanOrEqual(2);
     expect(result.value.width).toBeGreaterThan(0);
+    /* Importing records the floor line the stage was authored against rather
+       than re-framing it: the art, the [BG] positions and the `zoffset` all
+       agree, so moving the line would move the fighters off their own ground.
+       The maker can still move it afterwards in the stage editor. */
+    const noFloor = result.value.floor;
+    if (noFloor) expect(noFloor.line).toBeCloseTo((result.value.floorY - 60) / 180, 6);
   });
 
   /* Ikemen GO resolves every path through SearchFile (common.go), which strips
