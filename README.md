@@ -45,7 +45,9 @@ On first launch the welcome screen offers three starting points:
 * **Assets** – import images/audio, inspect generated sprite sheets and tilesets.
 * **Fight Lab** – fighter and stage creator, versus test runner, and MUGEN
   import (DEF, SFF v1/v2, AIR, CNS, CMD, ACT). *Import MUGEN → Bundled samples*
-  loads Kung Fu Man with one click.
+  loads Kung Fu Man with one click. Fighters and stages can be re-scaled and
+  re-framed in the editor without editing their DEF/SFF data – see
+  [Framing and scale overrides](#framing-and-scale-overrides).
 * **System** – title screen, music, encounter rate, menu/save toggles, framerate
   overlay, terminology and game-over behaviour, plus the **default controls**
   every exported game starts from (per player, keys or controller buttons).
@@ -88,6 +90,53 @@ Switch Pro pad works without configuration.
 * Movement is fixed to the arrows / WASD and the d-pad / stick. A character's
   motion commands (`D, DF, F + punch`) read directions positionally, so they are
   deliberately not rebindable.
+
+## Framing and scale overrides
+
+Imported fighters and stages arrive with artwork authored for someone else's
+screen. Editing that means unpacking a SFF or hand-editing a DEF, so the editor
+stores its own presentation values *beside* the imported data instead. The
+original sprites, animations, states and hitboxes are never rewritten, which
+means a re-import only discards the presentation tweaks.
+
+### Fighters
+
+**Fight Lab → Fighters → Edit → Visual Scale & Offsets** sets a uniform scale,
+a separate width/height scale, an offset from the feet and an optional mirror.
+The values live in `fighter.overrides` and are applied when drawing: a fighter
+scaled to 1.4 looks larger and nothing else changes - reach, damage, hurtbox and
+walk speed are exactly those of the original.
+
+### Stages
+
+**Fight Lab → Stages → Edit** frames the arena, sizes each backdrop and gives
+the floor its own artwork:
+
+* **Floor Line** – where the fighters stand, as a percentage of the screen.
+  The default is 85% down, which leaves a little ground below their feet and
+  room for the sky above. The stage's `floorY` follows the slider, and the
+  renderer anchors the whole scene on that line, so changing it re-frames the
+  fight without moving anything relative to the ground.
+* **Camera Zoom** – `1` is the native 320x240 view, `0.5` shows twice as much
+  world at half the sprite size. Moving the floor line is usually better than
+  zooming out: the zoom changes how much of the stage you see, the line changes
+  where the fight sits in the frame.
+* **Layer Size & Stretch** – every layer is sized on its own: *Natural Size*
+  (as authored), *Stretch to Fit* (fills the frame, may distort), *Stretch to
+  Fill* (fills it uniformly, cropping the overflow) and *Fit Inside* (shows the
+  whole image, letterboxed). An extra scale multiplies the result. Nothing is
+  written back to the layer's artwork.
+* **Floor** – a floor layer that is separate from the stage's `[BG]` art: a
+  built-in ground strip (grass, courtyard, packed dirt, cut stone, snow) or an
+  imported image. It starts exactly on the floor line, is tiled across the view
+  and runs off the bottom of the frame, so it cannot float away from the
+  fighters' feet. Imported MUGEN stages default to none and keep drawing their
+  own ground layer.
+
+Older projects are migrated on load: stages still on the previous native
+default move their floor line to 85%, and the art pinned to the old line moves
+with it. A stage a maker has already re-framed, and every imported stage, is
+left exactly where it was.
 
 ## How the fighting battles work
 
