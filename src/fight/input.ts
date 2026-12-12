@@ -1,77 +1,91 @@
-/* Keyboard input for the fight engine. Two local players are supported. */
+/* Keyboard and gamepad input for the fight engine. Two local players.
+
+   The hard-coded keymaps that used to live here are gone: every control now
+   resolves through `src/input/bindings.ts`, so a player's rebind and a gamepad
+   are the same mechanism. What remains is the thin adapter the fight screens
+   already spoke to, which gives this module one job: turn a device poll into a
+   `FightInput`. */
 
 import { FightInput } from './engine';
+import { BindingMap, fightInputFromActions } from '../input/bindings';
+import { InputDevice } from '../input/device';
+import { effectiveBindings, loadPreference, projectBindings } from '../input/resolve';
+import type { InputBindingsData } from '../data/types';
 
-const P1_BUTTONS: Record<string, string> = {
-  KeyJ: 'x', KeyK: 'y', KeyL: 'z',
-  KeyU: 'a', KeyI: 'b', KeyO: 'c',
-  Numpad1: 'x', Numpad2: 'y', Numpad3: 'z',
-};
-
-const P2_BUTTONS: Record<string, string> = {
-  KeyF: 'x', KeyG: 'y', KeyH: 'z',
-  KeyR: 'a', KeyT: 'b', KeyY: 'c',
-  Numpad4: 'x', Numpad5: 'y', Numpad6: 'z',
-};
-
-const HANDLED = new Set([
-  'ArrowUp', 'ArrowDown', 'ArrowLeft', 'ArrowRight',
-  'KeyW', 'KeyA', 'KeyS', 'KeyD',
-  ...Object.keys(P1_BUTTONS),
-  ...Object.keys(P2_BUTTONS),
-]);
-
+/**
+ * Fight input for one or two players.
+ *
+ * Constructed with the bindings in force; call {@link setBindings} when the
+ * player rebinds mid-session so the fight picks it up without a reload.
+ */
 export class FightKeyboard {
-  private keys = new Set<string>();
-  private onKeyDown = (event: KeyboardEvent) => {
-    if (HANDLED.has(event.code)) {
-      event.preventDefault();
-      this.keys.add(event.code);
-    }
-  };
-  private onKeyUp = (event: KeyboardEvent) => {
-    if (HANDLED.has(event.code)) {
-      event.preventDefault();
-      this.keys.delete(event.code);
-    }
-  };
-  private onBlur = () => this.keys.clear();
+  private device: InputDevice;
+  private second: InputDevice | null;
 
-  attach(target: Window = window): void {
-    target.addEventListener('keydown', this.onKeyDown);
-    target.addEventListener('keyup', this.onKeyUp);
-    target.addEventListener('blur', this.onBlur);
+  constructor(bindings: BindingMap, bindingsP2?: BindingMap) {
+    this.device = new InputDevice({ bindings, padIndex: 0 });
+    /* Player 2 only exists when given bindings, which is how a single-player
+       battle avoids claiming the second pad's input for nothing. */
+    this.second = bindingsP2 ? new InputDevice({ bindings: bindingsP2, padIndex: 1 }) : null;
   }
 
-  detach(target: Window = window): void {
-    target.removeEventListener('keydown', this.onKeyDown);
-    target.removeEventListener('keyup', this.onKeyUp);
-    target.removeEventListener('blur', this.onBlur);
+  /**
+   * Build the input a fight screen should use, resolving the project's authored
+   * default against the player's saved preference.
+   *
+   * Every fight entry point goes through here - battle, the fight lab, the
+   * standalone player - so a rebind made in one place is honoured in all of
+   * them. That was not true when each screen owned its own keymap.
+   */
+  static forProject(options: {
+    projectId: string;
+    defaults?: InputBindingsData;
+    twoPlayer: boolean;
+  }): FightKeyboard {
+    const p1 = effectiveBindings(
+      projectBindings(options.defaults, 1),
+      loadPreference(options.projectId),
+    );
+    const p2 = options.twoPlayer ? projectBindings(options.defaults, 2) : undefined;
+    return new FightKeyboard(p1, p2);
   }
 
+  setBindings(bindings: BindingMap, bindingsP2?: BindingMap): void {
+    this.device.setBindings(bindings);
+    if (bindingsP2 && this.second) this.second.setBindings(bindingsP2);
+  }
+
+  attach(): void {
+    this.device.attach();
+    this.second?.attach();
+  }
+
+  detach(): void {
+    this.device.detach();
+    this.second?.detach();
+  }
+
+  /** Drop held keys, so a key held while a duel starts does not leak into it. */
   clear(): void {
-    this.keys.clear();
+    this.device.reset();
+    this.second?.reset();
+  }
+
+  /** How many gamepads are connected, for a "controller detected" hint. */
+  padCount(): number {
+    return this.device.padCount();
   }
 
   getInput(player: 0 | 1): FightInput {
-    if (player === 0) {
-      return {
-        up: this.keys.has('ArrowUp'),
-        down: this.keys.has('ArrowDown'),
-        left: this.keys.has('ArrowLeft'),
-        right: this.keys.has('ArrowRight'),
-        buttons: Object.entries(P1_BUTTONS).filter(([code]) => this.keys.has(code)).map(([, button]) => button),
-      };
-    }
-    return {
-      up: this.keys.has('KeyW'),
-      down: this.keys.has('KeyS'),
-      left: this.keys.has('KeyA'),
-      right: this.keys.has('KeyD'),
-      buttons: Object.entries(P2_BUTTONS).filter(([code]) => this.keys.has(code)).map(([, button]) => button),
-    };
+    const device = player === 0 ? this.device : this.second;
+    if (!device) return { up: false, down: false, left: false, right: false, buttons: [] };
+    /* The engine asks once per fixed step, which can be several times a frame.
+       That is fine: `poll` re-reads the physical state rather than consuming an
+       event queue, so repeated calls are idempotent. */
+    return fightInputFromActions(device.poll().held);
   }
 }
 
-export const P1_CONTROLS = 'Arrows move  ·  J K L punch  ·  U I O kick';
-export const P2_CONTROLS = 'WASD move  ·  F G H punch  ·  R T Y kick';
+/** Control hints for the fight HUD, phrased for the shipped default layout. */
+export const P1_CONTROLS = 'Arrows move  ·  J K punch  ·  U I kicks  ·  O L specials';
+export const P2_CONTROLS = 'I J K L move  ·  Num 4 5 7 8 9 attacks';

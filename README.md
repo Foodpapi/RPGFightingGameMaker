@@ -47,21 +47,47 @@ On first launch the welcome screen offers three starting points:
   import (DEF, SFF v1/v2, AIR, CNS, CMD, ACT). *Import MUGEN → Bundled samples*
   loads Kung Fu Man with one click.
 * **System** – title screen, music, encounter rate, menu/save toggles, framerate
-  overlay, terminology and game-over behaviour.
+  overlay, terminology and game-over behaviour, plus the **default controls**
+  every exported game starts from (per player, keys or controller buttons).
 
 **Playtest:** `F5` (from the title screen) or `F6` (from the current map),
 `Shift+F5` or *Game → Stop* to return to the editor. Saves are autosaved.
 
 ### Playtest controls
 
-| Action | Keys |
-| --- | --- |
-| Move | Arrows / WASD |
-| Confirm, talk, inspect | Enter / Space / Z / J, or click the game view |
-| Cancel, pause menu | Esc / X / K |
-| Fight – movement | Arrows |
-| Fight – punch | J K L |
-| Fight – kick | U I O |
+| Action | Keyboard | Controller |
+| --- | --- | --- |
+| Move | Arrows / WASD | D-pad or left stick |
+| Confirm, talk, inspect | Enter / Space, or click the game view | A / Cross |
+| Cancel | Esc / Backspace | B / Circle |
+| Pause menu | Esc / X, or *Controls* on the title screen | Start |
+| Fight – light / heavy punch | J / K | X / Y (Square / Triangle) |
+| Fight – light / heavy kick | U / I | A / B (Cross / Circle) |
+| Fight – specials | O / L | LB / RB (L1 / R1) |
+| Player 2 | I J K L to move, Numpad 1 2 4 5 6 7 8 9 | second controller |
+
+Controllers use the browser's standard gamepad mapping, so an Xbox, DualShock or
+Switch Pro pad works without configuration.
+
+### Changing controls
+
+* **In game:** *Controls* on the title screen, or the **Controls** tab in the
+  pause menu. Pick an action, click *Rebind*, then press the key **or the
+  controller button** you want. Click a chip to remove it, *Reset to Game
+  Defaults* to go back to what the maker shipped, *Clear All* to start from
+  nothing.
+* **In the editor:** *System → Default Controls → Edit Player 1 / 2*. What you
+  set there is what every player starts with.
+* A player's own changes are stored on their device and take priority over the
+  maker's defaults; they never modify the project. Moving a control to another
+  action removes it from the first one, so a key can never mean two things.
+* The eight fight buttons a character's command list refers to are always
+  `x y z a b c`. Rebinding changes which physical control reaches them, never
+  the command list itself, so imported MUGEN and Ikemen GO characters keep
+  working with any layout.
+* Movement is fixed to the arrows / WASD and the d-pad / stick. A character's
+  motion commands (`D, DF, F + punch`) read directions positionally, so they are
+  deliberately not rebindable.
 
 ## How the fighting battles work
 
@@ -173,27 +199,17 @@ script can change them:
   only on macOS.
 
 So the recommended path for "everything, everywhere" is **CI, not a bigger
-script**: `ci/build-desktop.yml` builds all six targets on their own runners —
+script**: `.github/workflows/build-desktop.yml` builds all six targets on their own runners —
 `windows-latest` for win32 x64/arm64, `macos-13` for darwin x64, `macos-latest`
 for darwin arm64, `ubuntu-latest` for linux x64/arm64 — and uploads one archive
 per target. Nothing is cross-built, so nothing depends on Wine, and signing
 secrets can be added per-platform later without changing the matrix. It runs on
 tag pushes (`v*`) and by hand.
 
-**One manual step to activate it.** GitHub only reads workflows from
-`.github/workflows/`, and the automation that committed this did not have the
-token scope to write there:
-
-```
-mkdir -p .github/workflows
-git mv ci/build-desktop.yml .github/workflows/build-desktop.yml
-git commit -m "Activate the desktop build matrix" && git push
-```
-
-The file in `ci/` is a complete workflow, not a fragment —
-`tests/desktopPackaging.test.ts` reads it wherever it lives and fails if a target
-goes missing, if a platform is assigned to the wrong host, or if the packaging
-script and the matrix disagree about which targets exist.
+The workflow lives in `.github/workflows/build-desktop.yml` and is active.
+`tests/desktopPackaging.test.ts` reads it wherever it is placed and fails if a
+target goes missing, if a platform is assigned to the wrong host, or if the
+packaging script and the matrix disagree about which targets exist.
 
 ## Status
 
@@ -205,6 +221,8 @@ Implemented and covered by tests:
 * the complete editor: maps, events, database, common events, assets, system
 * the complete playtest loop: title, maps, events, battles, shops, menu, saves,
   game over, and returning to the editor
+* gamepad support on the standard mapping, in-game rebinding for keys *and*
+  controller buttons, and maker-authored control defaults per player
 
 Playable export:
 

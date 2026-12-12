@@ -99,6 +99,16 @@ export function normalizeProject(project: Project): Project {
   out.system.battleRounds = out.system.battleRounds ?? 1;
   out.system.battleTimer = out.system.battleTimer ?? 99;
   out.system.defaultStageId = out.system.defaultStageId ?? out.stages[0]?.id ?? '';
+  /* Authored control defaults. Left absent when empty so a project only carries
+     the block once a maker actually changes something; the input layer falls
+     back to the engine defaults either way. */
+  if (out.system.bindings) {
+    const { player1, player2 } = out.system.bindings;
+    out.system.bindings = {
+      player1: player1 && typeof player1 === 'object' ? player1 : {},
+      player2: player2 && typeof player2 === 'object' ? player2 : {},
+    };
+  }
   for (const map of out.maps) {
     map.layers = map.layers ?? [];
     map.events = map.events ?? [];

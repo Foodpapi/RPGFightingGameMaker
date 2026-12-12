@@ -4,9 +4,16 @@
 
 import { Project } from '../data/types';
 import {
-  button, checkbox, field, h, numberInput, selectInput,
+  button, checkbox, confirmDialog, field, h, numberInput, selectInput,
   textArea, textInput, toast,
 } from '../ui';
+import {
+  ACTION_LABELS, BindingMap, DEFAULT_BINDINGS, DEFAULT_BINDINGS_P2,
+  REBINDABLE_ACTIONS, cloneBindings, describeBinding,
+} from '../input/bindings';
+import { InputDevice } from '../input/device';
+import { projectBindings, toBindingsData } from '../input/resolve';
+import { openControlsScreen } from '../input/controlsScreen';
 import { EditorContext } from './context';
 
 export class SystemEditorView {
@@ -48,6 +55,7 @@ export class SystemEditorView {
       this.identityCard(project, images),
       this.startCard(project),
       this.battleCard(project),
+      this.controlsCard(project),
       this.audioCard(system),
       this.termsCard(project),
       this.statsCard(project),
@@ -149,6 +157,99 @@ export class SystemEditorView {
         ], (v) => { system.fightDifficulty = v as Project['system']['fightDifficulty']; this.touch(); })),
       ),
       h('p', { class: 'field-hint', text: 'Actor HP, attack and defence scale the fighter lifebar, damage and resistance. Enemy stats do the same for their side.' }),
+    );
+  }
+
+  /**
+   * Default controls for the games this project exports.
+   *
+   * Two layers meet here, and the card is careful to say which is which: what
+   * the maker sets becomes the project default, while whatever a player rebinds
+   * in-game is their own saved preference and is never written back into the
+   * project. "Clear" therefore restores the engine defaults rather than
+   * touching anyone's saved controls.
+   */
+  private controlsCard(project: Project): HTMLElement {
+    const system = project.system;
+    const p1 = projectBindings(system.bindings, 1);
+    const p2 = projectBindings(system.bindings, 2);
+    const changed = Boolean(system.bindings?.player1 || system.bindings?.player2);
+    const summary = (bindings: BindingMap, actions: typeof REBINDABLE_ACTIONS): HTMLElement =>
+      h('div', { class: 'controls-list' },
+        ...actions.map((action) => h('div', { class: 'controls-row' },
+          h('div', { class: 'controls-action', text: ACTION_LABELS[action] }),
+          h('div', { class: 'controls-keys' },
+            ...(bindings[action] ?? []).map((binding) => h('span', {
+              class: 'controls-chip',
+              text: describeBinding(binding),
+            })),
+            (bindings[action] ?? []).length === 0
+              ? h('span', { class: 'controls-unbound', text: 'Unbound' })
+              : null,
+          ),
+        )),
+      );
+
+    /* The editor device listens only while the dialog is open; it exists so a
+       pad press can be captured here too, not just in the exported game. */
+    const device = new InputDevice({ bindings: p1 });
+    const edit = (player: 1 | 2): void => {
+      const current = player === 1 ? p1 : p2;
+      const fallback = player === 1 ? DEFAULT_BINDINGS : DEFAULT_BINDINGS_P2;
+      openControlsScreen({
+        current,
+        projectDefault: cloneBindings(fallback),
+        /* No project id: this screen edits the project, so it must not read or
+           write the player-level preference. */
+        projectId: '',
+        player,
+        device,
+        onChange: (bindings) => {
+          system.bindings = {
+            ...(system.bindings ?? {}),
+            [player === 1 ? 'player1' : 'player2']: toBindingsData(bindings),
+          };
+          this.touch();
+          this.mount();
+        },
+      });
+    };
+
+    return this.card('Default Controls',
+      h('p', { class: 'field-hint', text:
+        'What every player starts with. They can rebind anything in-game, and those changes stay '
+        + 'on their own device.' }),
+      h('div', { class: 'form-stack' },
+        h('span', { class: 'field-label', text: 'Player 1' }),
+        summary(p1, REBINDABLE_ACTIONS),
+        h('div', { class: 'form-row' },
+          button('Edit Player 1', { icon: 'gear', variant: 'ghost', small: true, onClick: () => edit(1) }),
+          button('Edit Player 2', { icon: 'user', variant: 'ghost', small: true, onClick: () => edit(2) }),
+        ),
+        h('span', { class: 'field-label', text: 'Player 2' }),
+        summary(p2, ['confirm', 'cancel', 'punchLight', 'punchHeavy', 'kickLight', 'kickHeavy', 'specialA', 'specialB']),
+      ),
+      h('p', { class: 'field-hint', text: changed
+        ? 'This project ships custom defaults. Players who never open the controls screen get exactly these.'
+        : 'This project uses the built-in defaults. Editing above stores your own.' }),
+      h('div', { class: 'form-row' },
+        button('Reset Both to Engine Defaults', {
+          icon: 'undo', variant: 'ghost', small: true,
+          disabled: !changed,
+          onClick: () => {
+            void (async () => {
+              if (!(await confirmDialog(
+                'Discard this project\'s control defaults and use the built-in ones?',
+                { title: 'Reset Controls', confirmLabel: 'Reset' },
+              ))) return;
+              system.bindings = { player1: {}, player2: {} };
+              this.touch();
+              this.mount();
+              toast('Controls reset to engine defaults.', 'success');
+            })();
+          },
+        }),
+      ),
     );
   }
 

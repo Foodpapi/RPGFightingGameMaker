@@ -35,6 +35,9 @@ interface BattleBuff {
 
 const DUEL_STEP = 1 / 60;
 
+/** A duel step before the input layer is ready (or after it is torn down). */
+const EMPTY_INPUT = { up: false, down: false, left: false, right: false, buttons: [] };
+
 export class BattleSession {
   private host: BattleHost;
   private project: Project;
@@ -46,7 +49,7 @@ export class BattleSession {
   private canvas: HTMLCanvasElement;
   private renderer: FightRenderer;
   private fightAudio = new FightAudio();
-  private keyboard = new FightKeyboard();
+  private keyboard: FightKeyboard | null = null;
   private engine: FightEngine | null = null;
   private opponents: Enemy[] = [];
   private opponentIndex = 0;
@@ -166,7 +169,7 @@ export class BattleSession {
     this.disposed = true;
     this.duelActive = false;
     if (this.raf) cancelAnimationFrame(this.raf);
-    this.keyboard.detach();
+    this.keyboard?.detach();
     window.removeEventListener('keydown', this.onKey);
     this.pauseVeil?.remove();
     this.overlay.remove();
@@ -435,8 +438,14 @@ export class BattleSession {
       ...Object.values(enemyFighter.sounds ?? {}).map((sample) => sample.src),
     ]);
     this.duelActive = true;
+    /* Resolved here rather than at construction so a player who rebinds in the
+       pause menu is honoured by the very next duel. */
+    this.keyboard = FightKeyboard.forProject({
+      projectId: this.project.id,
+      defaults: this.project.system.bindings,
+      twoPlayer: false,
+    });
     this.keyboard.attach();
-    this.keyboard.clear();
     this.previousTime = performance.now();
     this.accumulated = 0;
     return new Promise((resolve) => {
@@ -449,7 +458,7 @@ export class BattleSession {
           this.accumulated += delta;
           let steps = 0;
           while (this.accumulated >= DUEL_STEP && steps < 6) {
-            this.engine.update(this.keyboard.getInput(0), null);
+            this.engine.update(this.keyboard?.getInput(0) ?? EMPTY_INPUT, null);
             for (const sound of this.engine.drainSounds()) this.fightAudio.play(sound);
             for (const sample of this.engine.drainSamples()) this.fightAudio.playSample(sample.src, sample.volume);
             this.accumulated -= DUEL_STEP;
@@ -469,7 +478,7 @@ export class BattleSession {
     if (!engine || !this.duelResolve) return;
     this.duelActive = false;
     if (this.raf) cancelAnimationFrame(this.raf);
-    this.keyboard.detach();
+    this.keyboard?.detach();
     const entry = this.session.entryOf(this.actorId);
     if (entry) {
       this.lifeFraction = Math.max(0, Math.min(1, engine.left.life / Math.max(1, engine.left.maxLife)));
@@ -491,7 +500,7 @@ export class BattleSession {
       this.pauseVeil = null;
       this.duelActive = false;
       if (this.raf) cancelAnimationFrame(this.raf);
-      this.keyboard.detach();
+      this.keyboard?.detach();
       const resolve = this.duelResolve;
       this.duelResolve = null;
       resolve?.('escape');
@@ -568,7 +577,7 @@ export class BattleSession {
   }
 
   private showStaticResult(title: string, text: string, details: string[]): void {
-    this.keyboard.detach();
+    this.keyboard?.detach();
     if (this.raf) cancelAnimationFrame(this.raf);
     this.pauseVeil?.remove();
     const veil = h('div', { class: 'fight-result battle-result' });

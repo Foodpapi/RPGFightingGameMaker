@@ -20,6 +20,12 @@ import { MapInput, MapScene, VIEW_H, VIEW_W } from './mapScene';
 import { PauseMenu, openShop } from './menu';
 import { getSaveStore, SAVE_SLOTS } from './save';
 import { GameSession } from './state';
+import {
+  BindingMap, InputAction, boundKeys, boundKeysForAction, cloneBindings,
+} from '../input/bindings';
+import { InputDevice, DeviceSnapshot } from '../input/device';
+import { effectiveBindings, loadPreference, projectBindings } from '../input/resolve';
+import { openControlsScreen } from '../input/controlsScreen';
 
 export interface GameAppOptions {
   onExit?: () => void;
@@ -40,12 +46,20 @@ interface PictureState {
 }
 
 /** A single key press queued for the interpreter's wait-for-input. */
-type KeyWaiter = { keys: string[]; resolve: () => void };
+type KeyWaiter = {
+  keys: string[];
+  /** Which answer the command is waiting for, so a rebind is honoured. */
+  group: 'confirm' | 'cancel' | 'any';
+  resolve: () => void;
+};
 
 const STEPS_PER_FRAME = 1 / 60;
 
-const CONFIRM_KEYS = ['Enter', 'Space', 'KeyZ', 'KeyJ', 'NumpadEnter', 'Numpad1'];
-const CANCEL_KEYS = ['Escape', 'Backspace', 'KeyX', 'KeyK', 'Numpad2'];
+/* Menus answer to fixed keys on top of whatever the player bound. A rebind can
+   add a control to "Confirm", but it can never take Enter away: a player who
+   clears their bindings must still be able to reach the pause menu and fix it. */
+const CONFIRM_KEYS = ['Enter', 'Space', 'NumpadEnter'];
+const CANCEL_KEYS = ['Escape', 'Backspace'];
 
 export class GameApp {
   private project: Project;
@@ -71,14 +85,25 @@ export class GameApp {
   private fps = 0;
   private fpsEl: HTMLElement | null = null;
 
-  /** Keys currently held, by `event.code`. */
-  private keys = new Set<string>();
   /** Keys pressed since the last poll (single-press edge detection). */
   private pressed = new Set<string>();
   /** Keys swallowed by a dialog; they stay dead until released. */
   private consumed = new Set<string>();
   private waiters: KeyWaiter[] = [];
-  private messageKeys: ((key: 'confirm' | 'cancel') => void)[] = [];
+  /** Bindings in force for this session: project default plus the player's. */
+  private bindings: BindingMap;
+  /** Reads the keyboard and any connected pad through those bindings. */
+  private input: InputDevice;
+  /** Latest device poll; refreshed once per tick and on demand. */
+  private snapshot: DeviceSnapshot | null = null;
+  /**
+   * The open dialog's gamepad handler, if any.
+   *
+   * A dialog listens for keydown events, but a pad has none: it is polled. The
+   * frame loop is the only thing polling reliably, so it hands each snapshot to
+   * whichever dialog is open instead of every dialog running its own timer.
+   */
+  private dialogPad: ((snapshot: DeviceSnapshot) => void) | null = null;
 
   private busy = false;
   private eventLocked = false;
@@ -102,6 +127,11 @@ export class GameApp {
     this.options = options;
     this.session = new GameSession(project, undefined, options.startMapId);
     this.session.recoverAllMembers();
+    this.bindings = effectiveBindings(
+      projectBindings(project.system.bindings, 1),
+      loadPreference(project.id),
+    );
+    this.input = new InputDevice({ bindings: this.bindings });
 
     this.root = h('div', { class: 'game-shell' });
     this.frame = h('div', { class: 'game-frame' });
@@ -160,43 +190,122 @@ export class GameApp {
   /* --------------------------------- input -------------------------------- */
 
   private bindInput(): void {
+    /* The device owns raw key state and the gamepad; both the keyboard handler
+       below and `mapInput` read through it, so there is one keymap, not two. */
+    this.input.attach();
+    this.boundHandlers.push(() => this.input.detach());
+
     const down = (event: KeyboardEvent): void => {
       if (event.target instanceof HTMLInputElement || event.target instanceof HTMLTextAreaElement) return;
       const code = event.code;
       if (this.isHandledKey(code)) event.preventDefault();
       if (event.repeat) return;
-      this.keys.add(code);
       if (!this.consumed.has(code)) this.pressed.add(code);
       this.dispatchWaiter(code);
       if (this.scene === 'map' && !this.menuOpen && !this.eventLocked) {
-        if (code === 'Escape' || code === 'KeyX' || code === 'KeyK') void this.openMenu();
+        if (this.keyIs(code, 'menu') || this.keyIs(code, 'pause')) void this.openMenu();
       }
     };
     const up = (event: KeyboardEvent): void => {
-      this.keys.delete(event.code);
       this.consumed.delete(event.code);
     };
-    const blur = (): void => this.keys.clear();
+    /* A dialog that swallowed a press must not leave it swallowed once the key
+       is released, or the same key stops working for the rest of the session. */
     window.addEventListener('keydown', down);
     window.addEventListener('keyup', up);
-    window.addEventListener('blur', blur);
     this.boundHandlers.push(
       () => window.removeEventListener('keydown', down),
       () => window.removeEventListener('keyup', up),
-      () => window.removeEventListener('blur', blur),
     );
   }
 
-  private isHandledKey(code: string): boolean {
-    return code.startsWith('Arrow') || code === 'Space' || code === 'Enter'
-      || ['KeyW', 'KeyA', 'KeyS', 'KeyD', 'KeyZ', 'KeyX', 'KeyJ', 'KeyK', 'Escape'].includes(code);
+  /** Read the devices. Called once per frame and whenever input is needed early. */
+  private pollInput(): DeviceSnapshot {
+    this.snapshot = this.input.poll();
+    /* Delivered here, synchronously, so a dialog's handler runs before the map
+       can act on the same press. */
+    this.dispatchPadInput();
+    return this.snapshot;
   }
 
+  /**
+   * Does this raw key code currently mean `action`?
+   *
+   * Key events are matched against the live bindings rather than against a poll
+   * snapshot, because a keydown can arrive between frames and must not wait a
+   * frame to be recognised - a missed Escape is a stuck pause menu.
+   */
+  private keyIs(code: string, action: InputAction): boolean {
+    return boundKeysForAction(this.bindings, action).has(code);
+  }
+
+  /** Is `action` held, on either device? */
+  private actionHeld(action: InputAction): boolean {
+    return Boolean(this.snapshot?.held.has(action));
+  }
+
+  /** Did any key bound to `action` go down since the last tick? */
+  private actionPressed(action: InputAction): boolean {
+    const keys = boundKeysForAction(this.bindings, action);
+    for (const code of this.pressed) {
+      if (keys.has(code) && !this.consumed.has(code)) return true;
+    }
+    if (!this.snapshot?.pressed.has(action)) return false;
+    /* A dialog already swallowed this press. The device's edge detection lives
+       on its own timeline, so without this check closing a message would also
+       re-trigger the event that opened it. */
+    return !this.swallowed(keys);
+  }
+
+  /** Every key that means this action was consumed by a dialog. */
+  private swallowed(keys: Set<string>): boolean {
+    if (keys.size === 0) return false;
+    for (const code of keys) {
+      if (!this.consumed.has(code)) return false;
+    }
+    return true;
+  }
+
+  /**
+   * A dialog answered a press. The key stays dead until it is released, so one
+   * tap cannot also drive the map underneath.
+   */
+  private swallow(code: string, action: InputAction): void {
+    this.consumed.add(code);
+    this.pressed.delete(code);
+    /* The device tracks its own press edges; if only the raw key were marked,
+       its next poll would still report "confirm" as new and the map would
+       re-run the event that the dialog had just closed. */
+    this.input.consume(action);
+    this.snapshot?.pressed.delete(action);
+  }
+
+  /** Does this key confirm - the fixed keys, or whatever the player bound? */
+  private confirms(code: string): boolean {
+    return CONFIRM_KEYS.includes(code) || this.keyIs(code, 'confirm');
+  }
+
+  private isHandledKey(code: string): boolean {
+    /* Everything wired to an action, plus Tab: the map uses it to cycle the
+       move-route preview and the browser would otherwise leave the canvas. */
+    return boundKeys(this.bindings).has(code) || code === 'Tab';
+  }
+
+  /**
+   * Waiters are keyed by raw code: an event command asks for "confirm", and the
+   * game translates that to whatever is currently bound to it.
+   */
   private dispatchWaiter(code: string): void {
     if (this.waiters.length === 0) return;
+    const confirm = boundKeysForAction(this.bindings, 'confirm');
+    const cancel = boundKeysForAction(this.bindings, 'cancel');
     for (let index = 0; index < this.waiters.length; index++) {
       const waiter = this.waiters[index];
-      if (waiter.keys.includes(code)) {
+      const { group } = waiter;
+      const match = group === 'any'
+        || (group === 'confirm' && (confirm.has(code) || CONFIRM_KEYS.includes(code)))
+        || (group === 'cancel' && (cancel.has(code) || CANCEL_KEYS.includes(code)));
+      if (waiter.keys.includes(code) || match) {
         this.waiters.splice(index, 1);
         waiter.resolve();
         return;
@@ -204,32 +313,95 @@ export class GameApp {
     }
   }
 
+  /**
+   * Turn gamepad presses into the key events the rest of the game already reads.
+   *
+   * The map, the message windows, the choice cursor and the event commands all
+   * answer to `keydown`, and the pause menu and shop are plain DOM. Synthesising
+   * one event per pad press therefore makes a controller work everywhere at
+   * once, with the same code paths as the keyboard - rather than teaching every
+   * dialog a second, polled way of being driven.
+   */
+  private dispatchPadInput(): void {
+    /* Only pad presses are replayed. A keyboard press is already a key event -
+       synthesising one from it would fire a keyup that releases the key the
+       player is still holding. */
+    const pressed = this.snapshot?.padPressed;
+    if (!pressed || pressed.size === 0) return;
+    const hotkeys: [InputAction, string][] = [
+      ['up', 'ArrowUp'], ['down', 'ArrowDown'],
+      ['left', 'ArrowLeft'], ['right', 'ArrowRight'],
+      ['confirm', 'Enter'], ['cancel', 'Escape'],
+      ['menu', 'Escape'],
+    ];
+    for (const [action, code] of hotkeys) {
+      if (!pressed.has(action)) continue;
+      pressed.delete(action);
+      /* With a message or choice on screen, the press belongs to that dialog -
+         it has already been handed this one, and letting the map see it too
+         would restart the event underneath. Keyed off the dialog itself rather
+         than the event lock, which is released a moment later than the panel. */
+      if (this.dialogOnScreen()) this.consumed.add(code);
+      const fire = (type: 'keydown' | 'keyup'): void => {
+        window.dispatchEvent(new KeyboardEvent(type, { code, key: code }));
+      };
+      /* Keydown now, so an open dialog answers on this frame; keyup once the
+         frame is over, so the press is not still held when the dialog that
+         follows it starts listening. */
+      fire('keydown');
+      window.setTimeout(() => fire('keyup'), 0);
+    }
+  }
+
+  /** Is a message window or a choice list waiting for an answer? */
+  private dialogOnScreen(): boolean {
+    return this.messageLayer.childElementCount > 0;
+  }
+
   /** Route a mouse click on the game view to the active dialog. */
   private clickConfirm(): void {
+    if (this.dialogOnScreen()) this.consumed.add('Enter');
     window.dispatchEvent(new KeyboardEvent('keydown', { code: 'Enter', key: 'Enter' }));
     window.dispatchEvent(new KeyboardEvent('keyup', { code: 'Enter', key: 'Enter' }));
   }
 
-  private keyPressed(...codes: string[]): boolean {
-    for (const code of codes) {
-      if (this.pressed.has(code)) return true;
-    }
-    return false;
+  private mapInput(): MapInput {
+    return {
+      up: this.actionHeld('up'),
+      down: this.actionHeld('down'),
+      left: this.actionHeld('left'),
+      right: this.actionHeld('right'),
+    };
   }
 
-  private mapInput(): MapInput {
-    const held = (...codes: string[]): boolean => codes.some((code) => this.keys.has(code));
-    return {
-      up: held('ArrowUp', 'KeyW'),
-      down: held('ArrowDown', 'KeyS'),
-      left: held('ArrowLeft', 'KeyA'),
-      right: held('ArrowRight', 'KeyD'),
-    };
+  /**
+   * Bindings changed (the player rebound from the pause menu).
+   *
+   * The device keeps its held keys, so a direction being pressed while the
+   * controls screen closes is not dropped.
+   */
+  private applyBindings(bindings: BindingMap): void {
+    this.bindings = cloneBindings(bindings);
+    this.input.setBindings(this.bindings);
+  }
+
+  /** The controls screen, from the pause menu or the title screen. */
+  openControls(): void {
+    openControlsScreen({
+      current: this.bindings,
+      projectDefault: projectBindings(this.project.system.bindings, 1),
+      projectId: this.project.id,
+      device: this.input,
+      onChange: (bindings) => this.applyBindings(bindings),
+    });
   }
 
   /* ---------------------------------- loop --------------------------------- */
 
   private tick(delta: number): void {
+    /* One poll per frame: held state for movement and the pad, plus the edge
+       diff the menu hotkey needs. */
+    this.pollInput();
     if (this.scene === 'map' && this.mapScene) {
       if (!this.busy && !this.eventLocked && this.menuOpen) {
         // The pause menu runs on DOM events; the map stays frozen.
@@ -247,6 +419,7 @@ export class GameApp {
     if (this.scene !== 'title' && this.scene !== 'gameover') this.session.addPlaytime(delta);
     this.updateFps(delta);
     this.pressed.clear();
+    this.snapshot = null;
     if (this.project.system.showFps) this.ensureFps();
   }
 
@@ -308,10 +481,16 @@ export class GameApp {
       disabled: !hasContinue,
       on: { click: () => this.openLoadSlots() },
     }, h('span', { text: 'Load Game' }));
+    /* Reachable before a game is started, so a player on a controller - or on a
+       keyboard that disagrees with the defaults - can fix their controls without
+       having to load a save first. */
+    const controlsButton = h('button', {
+      on: { click: () => this.openControls() },
+    }, h('span', { text: 'Controls' }));
     const exitButton = h('button', {
       on: { click: () => this.exit() },
     }, h('span', { text: this.options.onExit ? 'Return to Editor' : 'Quit' }));
-    menu.append(newGame, continueGame, loadButton, exitButton);
+    menu.append(newGame, continueGame, loadButton, controlsButton, exitButton);
 
     const hint = this.options.onExit
       ? h('button', {
@@ -522,7 +701,7 @@ export class GameApp {
   }
 
   private checkActionKey(): void {
-    if (!this.keyPressed('Enter', 'Space', 'KeyZ', 'KeyJ')) return;
+    if (!this.actionPressed('confirm')) return;
     const scene = this.mapScene;
     if (!scene) return;
     const event = scene.actionEvent();
@@ -553,8 +732,10 @@ export class GameApp {
 
     this.activeEventId = eventId;
     this.activeEventKey = autorunKey ?? `${eventId}:${found.index}`;
+    /* The press that opened this event must not also advance its first page. */
     for (const code of CONFIRM_KEYS) this.pressed.delete(code);
     for (const code of CANCEL_KEYS) this.pressed.delete(code);
+    for (const code of boundKeysForAction(this.bindings, 'confirm')) this.pressed.delete(code);
     if (!parallel) this.eventLocked = true;
 
     const host = this.makeHost(eventId);
@@ -648,20 +829,21 @@ export class GameApp {
 
   private waitForMessageKey(): Promise<void> {
     return new Promise((resolve) => {
+      const cleanup = (): void => {
+        window.removeEventListener('keydown', onDown, true);
+        this.messageLayer.removeEventListener('click', clickResolve);
+      };
       const onDown = (event: KeyboardEvent): void => {
-        if (CONFIRM_KEYS.includes(event.code)) {
+        if (this.confirms(event.code)) {
           event.preventDefault();
-          // The same press must not count as a new action press on the map.
-          this.consumed.add(event.code);
-          this.pressed.delete(event.code);
-          window.removeEventListener('keydown', onDown, true);
+          this.swallow(event.code, 'confirm');
+          cleanup();
           resolve();
         }
       };
       window.addEventListener('keydown', onDown, true);
       const clickResolve = (): void => {
-        window.removeEventListener('keydown', onDown, true);
-        this.messageLayer.removeEventListener('click', clickResolve);
+        cleanup();
         resolve();
       };
       this.messageLayer.addEventListener('click', clickResolve, { once: true });
@@ -700,16 +882,15 @@ export class GameApp {
       this.messageLayer.append(panel);
 
       const onKey = (event: KeyboardEvent): void => {
-        if (event.code === 'ArrowDown' || event.code === 'KeyS') {
+        if (this.keyIs(event.code, 'down')) {
           event.preventDefault();
           select(index + 1);
-        } else if (event.code === 'ArrowUp' || event.code === 'KeyW') {
+        } else if (this.keyIs(event.code, 'up')) {
           event.preventDefault();
           select(index - 1);
-        } else if (CONFIRM_KEYS.includes(event.code)) {
+        } else if (this.confirms(event.code)) {
           event.preventDefault();
-          this.consumed.add(event.code);
-          this.pressed.delete(event.code);
+          this.swallow(event.code, 'confirm');
           this.audio.playSe('confirm');
           finish(index);
         }
@@ -819,9 +1000,11 @@ export class GameApp {
   }
 
   private waitForInput(key: 'confirm' | 'cancel' | 'any'): Promise<void> {
+    /* `keys` holds the fixed fallbacks; `group` lets the waiter also accept
+       whatever the player has bound to confirm/cancel. */
     const keys = key === 'confirm' ? CONFIRM_KEYS : key === 'cancel' ? CANCEL_KEYS : [...CONFIRM_KEYS, ...CANCEL_KEYS];
     return new Promise((resolve) => {
-      this.waiters.push({ keys, resolve });
+      this.waiters.push({ keys, group: key, resolve });
     });
   }
 
@@ -963,6 +1146,7 @@ export class GameApp {
       },
       onClose: () => { this.menuOpen = false; },
       close: () => { this.menuOpen = false; },
+      openControls: () => this.openControls(),
     });
     await this.menu.open();
     this.menu = null;

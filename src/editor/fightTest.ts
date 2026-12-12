@@ -30,7 +30,13 @@ export function launchFightTest(
     audio.preload(sources.map((sample) => sample.src));
   };
   preloadSamples();
-  const keyboard = new FightKeyboard();
+  /* Two-player mode exists in this lab, so both pads are read from the start;
+     the second player's input is simply ignored while the CPU is driving. */
+  const keyboard = FightKeyboard.forProject({
+    projectId: project.id,
+    defaults: project.system.bindings,
+    twoPlayer: true,
+  });
   keyboard.attach();
   let closed = false;
   let raf = 0;

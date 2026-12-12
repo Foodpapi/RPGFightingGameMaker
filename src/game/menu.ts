@@ -23,6 +23,8 @@ export interface MenuHost {
   quitToTitle(): void;
   onClose(): void;
   close(): void;
+  /** Open the controls screen over the menu. */
+  openControls?: () => void;
 }
 
 export interface ShopHost {
@@ -33,7 +35,7 @@ export interface ShopHost {
   close(): void;
 }
 
-type MenuTab = 'party' | 'items' | 'skills' | 'equip' | 'save' | 'quit';
+type MenuTab = 'party' | 'items' | 'skills' | 'equip' | 'controls' | 'save' | 'quit';
 
 const STAT_KEYS: { key: keyof StatBlock; label: string }[] = [
   { key: 'mhp', label: 'Max HP' },
@@ -58,6 +60,9 @@ export class PauseMenu {
   private equipActorId: number | null = null;
   private equipSlot: EquipSlot | null = null;
   private notice = '';
+  /** Set once Escape has been released since the menu opened. */
+  private escapeArmed = false;
+  private onKeyUp: ((event: KeyboardEvent) => void) | null = null;
   private resolve: (() => void) | null = null;
 
   constructor(host: MenuHost) {
@@ -100,8 +105,23 @@ export class PauseMenu {
       this.overlay = overlay;
       this.panel = panel;
       this.render();
+      this.escapeArmed = false;
+      this.onKeyUp = (event: KeyboardEvent): void => {
+        if (event.key === 'Escape') this.escapeArmed = true;
+      };
+      window.addEventListener('keyup', this.onKeyUp, true);
       this.onKey = (event: KeyboardEvent): void => {
+        /* A modal opened from here (the controls screen) sits above the menu in
+           the DOM but not in the listener chain, and this listener is in the
+           capture phase on `window` - it would fire first and close the menu
+           too. Let the innermost layer handle the key. */
+        if (document.querySelector('.modal-overlay')) return;
         if (event.key === 'Escape') {
+          /* The press that opened the menu is still down. A player holds Escape
+             a moment, and the event that opened the menu can be seen twice by
+             this listener, so closing on it would make the menu flicker open
+             and shut. Wait until the key has actually been let go. */
+          if (!this.escapeArmed) return;
           event.preventDefault();
           event.stopPropagation();
           this.close();
@@ -120,6 +140,7 @@ export class PauseMenu {
       { id: 'items', label: terms.items || 'Items' },
       { id: 'skills', label: terms.skills || 'Skills' },
       { id: 'equip', label: terms.equip || 'Equip' },
+      { id: 'controls', label: 'Controls' },
       { id: 'save', label: terms.save || 'Save' },
       { id: 'quit', label: 'Quit' },
     ];
@@ -129,6 +150,10 @@ export class PauseMenu {
     if (this.onKey) {
       window.removeEventListener('keydown', this.onKey, true);
       this.onKey = null;
+    }
+    if (this.onKeyUp) {
+      window.removeEventListener('keyup', this.onKeyUp, true);
+      this.onKeyUp = null;
     }
     this.overlay?.remove();
     this.overlay = null;
@@ -158,6 +183,7 @@ export class PauseMenu {
       case 'items': this.renderItems(); break;
       case 'skills': this.renderSkills(); break;
       case 'equip': this.renderEquip(); break;
+      case 'controls': this.renderControls(); break;
       case 'save': this.renderSave(); break;
       case 'quit': this.renderQuit(); break;
     }
@@ -511,6 +537,22 @@ export class PauseMenu {
   }
 
   /* ---------------------------------- quit -------------------------------- */
+
+  private renderControls(): void {
+    if (!this.body) return;
+    this.body.append(
+      h('p', { class: 'menu-hint', text:
+        'Rebind anything you like - including a controller. Changes apply straight away and are '
+        + 'remembered for this game on this device.' }),
+      h('div', { class: 'menu-list' },
+        button('Change Controls', {
+          icon: 'grid',
+          variant: 'primary',
+          onClick: () => this.host.openControls?.(),
+        }),
+      ),
+    );
+  }
 
   private renderQuit(): void {
     if (!this.body) return;

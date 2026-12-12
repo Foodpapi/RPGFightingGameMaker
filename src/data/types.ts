@@ -73,7 +73,44 @@ export interface SystemData {
   versionLabel: string;
   author: string;
   description: string;
+  /**
+   * The controls this game ships with.
+   *
+   * Authored in the editor, saved with the project, and carried into an exported
+   * game - so a maker can decide that their game uses Z/X/C rather than the
+   * engine's defaults, and every player of it starts with those. A player can
+   * still rebind over the top in-game; this is the *default*, not a lock.
+   *
+   * Optional so a project created before this existed still normalises cleanly
+   * (see `normalizeProject`).
+   */
+  bindings?: InputBindingsData;
 }
+
+/**
+ * Saved bindings, in the shape `src/input/bindings.ts` reads.
+ *
+ * Stored as loose objects rather than importing the binding types, because this
+ * module is the project schema and should not depend on the input layer - an
+ * exported `.rfgm` has to stay readable even if the input system is rewritten.
+ */
+export interface InputBindingsData {
+  /** Player 1's bindings. Absent actions fall back to the engine default. */
+  player1?: Record<string, BindingData[]>;
+  /** Player 2's bindings, for local versus. */
+  player2?: Record<string, BindingData[]>;
+}
+
+export type BindingData =
+  | { device: 'keyboard'; code: string }
+  | { device: 'gamepad'; pad: number; button: number }
+  | {
+    device: 'gamepad';
+    pad: number;
+    axis: 'lx' | 'ly' | 'rx' | 'ry' | 'lt' | 'rt';
+    dir: -1 | 1;
+    threshold: number;
+  };
 
 export interface Terms {
   level: string;

@@ -1911,6 +1911,98 @@ select.input {
   border: 1px solid rgba(255, 255, 255, 0.2);
 }
 
+/* ------------------------------- form rows ------------------------------- */
+
+.form-row {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 8px;
+  align-items: center;
+}
+
+/* =============================== CONTROLS =============================== */
+
+.controls-body {
+  display: flex;
+  flex-direction: column;
+  gap: 10px;
+}
+.controls-list {
+  display: flex;
+  flex-direction: column;
+  gap: 2px;
+}
+.controls-row {
+  display: grid;
+  grid-template-columns: minmax(120px, 1fr) minmax(0, 2.4fr) auto;
+  gap: 10px;
+  align-items: center;
+  padding: 6px 8px;
+  border-radius: 6px;
+  border: 1px solid transparent;
+  font-size: 12.5px;
+}
+.controls-row:nth-child(odd) {
+  background: rgba(255, 255, 255, 0.025);
+}
+/* The row waiting for a press: the player needs to see which action they are
+   about to overwrite, so it is the only row that gets a highlight. */
+.controls-row.listening {
+  border-color: var(--accent, #f0a23a);
+  background: rgba(240, 162, 58, 0.1);
+}
+.controls-action {
+  color: #cfdaea;
+}
+.controls-keys {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 5px;
+  align-items: center;
+}
+.controls-chip {
+  font: inherit;
+  font-size: 11px;
+  padding: 2px 8px;
+  border-radius: 999px;
+  border: 1px solid var(--border-soft);
+  background: rgba(255, 255, 255, 0.05);
+  color: #e6eefb;
+  cursor: pointer;
+}
+.controls-chip:hover {
+  border-color: #e2725b;
+  color: #ffb3a3;
+}
+.controls-unbound {
+  font-size: 11px;
+  color: var(--muted-2);
+  font-style: italic;
+}
+.controls-status {
+  min-height: 16px;
+  font-size: 11.5px;
+  color: var(--muted-2);
+}
+.controls-note {
+  margin: 8px 0 0;
+  font-size: 11px;
+  line-height: 1.5;
+  color: var(--muted-2);
+}
+.controls-footer {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 8px;
+  justify-content: flex-end;
+  margin-top: 4px;
+  padding-top: 12px;
+  border-top: 1px solid var(--border-soft);
+}
+.controls-footer .btn:first-child {
+  margin-right: auto;
+}
+
 /* ================================= GAME ================================== */
 
 .game-shell {
