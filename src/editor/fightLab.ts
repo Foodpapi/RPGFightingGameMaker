@@ -24,6 +24,25 @@ import { paintStageThumbnail, pickImageFile, preloadStageImages } from './stageT
 
 type LabTab = 'fighters' | 'stages';
 
+/**
+ * Keep only the override values that actually do something.
+ *
+ * A fighter with no tweaks must not carry `{ scale: 1, scaleX: undefined,
+ * mirror: false }` in every save: an absent override means "as imported", and
+ * writing the defaults out would make a re-import compare unequal.
+ */
+function cleanOverrides(raw: Fighter['overrides']): Fighter['overrides'] {
+  if (!raw) return undefined;
+  const clean: NonNullable<Fighter['overrides']> = {};
+  if (raw.scale !== undefined && Math.abs(raw.scale - 1) > 1e-6) clean.scale = raw.scale;
+  if (raw.scaleX !== undefined) clean.scaleX = raw.scaleX;
+  if (raw.scaleY !== undefined) clean.scaleY = raw.scaleY;
+  if (raw.offsetX) clean.offsetX = raw.offsetX;
+  if (raw.offsetY) clean.offsetY = raw.offsetY;
+  if (raw.mirror) clean.mirror = true;
+  return Object.keys(clean).length > 0 ? clean : undefined;
+}
+
 /** Clamp a number a maker typed into the form. */
 function clampNum(value: number, min: number, max: number): number {
   if (!Number.isFinite(value)) return min;
@@ -335,7 +354,7 @@ export class FightLabView {
       };
       const nameValue = name.value.trim() || 'Fighter';
       const displayValue = displayName.value.trim() || nameValue;
-      const visual = draft().overrides;
+      const visual = cleanOverrides(draft().overrides);
       this.ctx.checkpoint();
       if (isNative) {
         const rebuilt = createNativeFighter({
