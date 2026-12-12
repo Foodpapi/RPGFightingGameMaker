@@ -959,6 +959,17 @@ function drawTile(p: Pix, x: number, y: number, size: number, t: TilesetTheme, i
 
 export type StageTheme = 'verdant' | 'ruins' | 'dojo' | 'snow';
 
+/**
+ * Camera scale a stage gets when it is created.
+ *
+ * 0.5 is a deliberate framing choice: at `zoom = 1` a native character is
+ * roughly 130px tall on a 540px canvas, which crowds the HUD and leaves the
+ * arena barely visible. Half scale keeps the fighters comfortably readable
+ * while showing the stage around them, and the camera can still be pulled in
+ * per stage or zoomed out further to the engine's 0.5 limit.
+ */
+export const DEFAULT_STAGE_ZOOM = 0.5;
+
 const stageCache = new Map<string, { name: string; width: number; floorY: number; layers: { name: string; src: string; x: number; y: number; deltaX: number; deltaY: number; tileX: boolean; tileY: boolean; opacity: number; blend: 'normal' | 'add' | 'sub'; z: number; layerNo: 0 | 1 }[] }>();
 
 export function getBuiltinStage(theme: StageTheme): {
@@ -971,48 +982,54 @@ export function getBuiltinStage(theme: StageTheme): {
   if (cached) return cached;
   const layers: ReturnType<typeof getBuiltinStage>['layers'] = [];
   if (theme === 'verdant') {
-    layers.push({ name: 'Sky', src: makeVerdantSky(), x: -160, y: 0, deltaX: 0.05, deltaY: 0, tileX: false, tileY: false, opacity: 1, blend: 'normal', z: -40, layerNo: 0 });
+    layers.push({ name: 'Sky', src: makeVerdantSky(), x: -160, y: -120, deltaX: 0.05, deltaY: 0, tileX: false, tileY: false, opacity: 1, blend: 'normal', z: -40, layerNo: 0 });
     layers.push({ name: 'Cliffs', src: makeVerdantCliffs(), x: -160, y: 42, deltaX: 0.28, deltaY: 0.02, tileX: false, tileY: false, opacity: 1, blend: 'normal', z: -30, layerNo: 0 });
-    layers.push({ name: 'Grove', src: makeVerdantGrove(), x: -160, y: 92, deltaX: 0.55, deltaY: 0.05, tileX: false, tileY: false, opacity: 1, blend: 'normal', z: -20, layerNo: 0 });
-    layers.push({ name: 'Ground', src: makeGroundStrip(hex('#5c9b4a'), hex('#68a854'), hex('#8a6242'), 0), x: -160, y: 196, deltaX: 1, deltaY: 0, tileX: true, tileY: false, opacity: 1, blend: 'normal', z: 0, layerNo: 0 });
-    layers.push({ name: 'Foreground Grass', src: makeForegroundGrass(), x: -160, y: 214, deltaX: 1.15, deltaY: 0, tileX: true, tileY: false, opacity: 1, blend: 'normal', z: 10, layerNo: 1 });
-    const result = { name: 'Verdant Cliffs', width: 900, floorY: 200, layers };
+    /* The grove sits so its own ground line lands on the stage floor; it is
+       tiled so a zoomed-out camera still sees trees rather than a gap. */
+    layers.push({ name: 'Grove', src: makeVerdantGrove(), x: -160, y: -152, deltaX: 0.55, deltaY: 0.05, tileX: true, tileY: false, opacity: 1, blend: 'normal', z: -20, layerNo: 0 });
+    layers.push({ name: 'Ground', src: makeGroundStrip(hex('#5c9b4a'), hex('#68a854'), hex('#8a6242'), 0), x: -160, y: 172, deltaX: 1, deltaY: 0, tileX: true, tileY: false, opacity: 1, blend: 'normal', z: 0, layerNo: 0 });
+    layers.push({ name: 'Foreground Grass', src: makeForegroundGrass(), x: -160, y: 190, deltaX: 1.15, deltaY: 0, tileX: true, tileY: false, opacity: 1, blend: 'normal', z: 10, layerNo: 1 });
+    const result = { name: 'Verdant Cliffs', width: 900, floorY: 176, layers };
     stageCache.set(theme, result);
     return result;
   }
   if (theme === 'ruins') {
-    layers.push({ name: 'Night Sky', src: makeRuinsSky(), x: -160, y: 0, deltaX: 0.04, deltaY: 0, tileX: false, tileY: false, opacity: 1, blend: 'normal', z: -40, layerNo: 0 });
+    layers.push({ name: 'Night Sky', src: makeRuinsSky(), x: -160, y: -120, deltaX: 0.04, deltaY: 0, tileX: false, tileY: false, opacity: 1, blend: 'normal', z: -40, layerNo: 0 });
     layers.push({ name: 'Moon', src: makeRuinsMoon(), x: 160, y: 30, deltaX: 0.08, deltaY: 0.01, tileX: false, tileY: false, opacity: 1, blend: 'normal', z: -35, layerNo: 0 });
     layers.push({ name: 'Ruined Walls', src: makeRuinsWalls(), x: -160, y: 58, deltaX: 0.32, deltaY: 0.01, tileX: false, tileY: false, opacity: 1, blend: 'normal', z: -30, layerNo: 0 });
     layers.push({ name: 'Pillars', src: makeRuinsPillars(), x: -160, y: 96, deltaX: 0.58, deltaY: 0.03, tileX: false, tileY: false, opacity: 1, blend: 'normal', z: -20, layerNo: 0 });
-    layers.push({ name: 'Stone Floor', src: makeStoneGround(hex('#63636e'), hex('#3f3f4b')), x: -160, y: 196, deltaX: 1, deltaY: 0, tileX: true, tileY: false, opacity: 1, blend: 'normal', z: 0, layerNo: 0 });
+    layers.push({ name: 'Stone Floor', src: makeStoneGround(hex('#63636e'), hex('#3f3f4b')), x: -160, y: 172, deltaX: 1, deltaY: 0, tileX: true, tileY: false, opacity: 1, blend: 'normal', z: 0, layerNo: 0 });
     layers.push({ name: 'Mist', src: makeMist(), x: -160, y: 170, deltaX: 0.7, deltaY: 0, tileX: true, tileY: false, opacity: 0.55, blend: 'add', z: 5, layerNo: 0 });
-    const result = { name: 'Moonlit Ruins', width: 900, floorY: 200, layers };
+    const result = { name: 'Moonlit Ruins', width: 900, floorY: 176, layers };
     stageCache.set(theme, result);
     return result;
   }
   if (theme === 'dojo') {
-    layers.push({ name: 'Sunset', src: makeDojoSky(), x: -160, y: 0, deltaX: 0.04, deltaY: 0, tileX: false, tileY: false, opacity: 1, blend: 'normal', z: -40, layerNo: 0 });
+    layers.push({ name: 'Sunset', src: makeDojoSky(), x: -160, y: -120, deltaX: 0.04, deltaY: 0, tileX: false, tileY: false, opacity: 1, blend: 'normal', z: -40, layerNo: 0 });
     layers.push({ name: 'Hills', src: makeDojoHills(), x: -160, y: 70, deltaX: 0.25, deltaY: 0, tileX: false, tileY: false, opacity: 1, blend: 'normal', z: -30, layerNo: 0 });
     layers.push({ name: 'Temple', src: makeDojoTemple(), x: -160, y: 42, deltaX: 0.5, deltaY: 0.02, tileX: false, tileY: false, opacity: 1, blend: 'normal', z: -20, layerNo: 0 });
-    layers.push({ name: 'Courtyard', src: makeGroundStrip(hex('#91806c'), hex('#a89478'), hex('#6d5c4b'), 1), x: -160, y: 196, deltaX: 1, deltaY: 0, tileX: true, tileY: false, opacity: 1, blend: 'normal', z: 0, layerNo: 0 });
-    const result = { name: 'Temple Courtyard', width: 900, floorY: 200, layers };
+    layers.push({ name: 'Courtyard', src: makeGroundStrip(hex('#91806c'), hex('#a89478'), hex('#6d5c4b'), 1), x: -160, y: 172, deltaX: 1, deltaY: 0, tileX: true, tileY: false, opacity: 1, blend: 'normal', z: 0, layerNo: 0 });
+    const result = { name: 'Temple Courtyard', width: 900, floorY: 176, layers };
     stageCache.set(theme, result);
     return result;
   }
-  layers.push({ name: 'Snow Sky', src: makeSnowSky(), x: -160, y: 0, deltaX: 0.04, deltaY: 0, tileX: false, tileY: false, opacity: 1, blend: 'normal', z: -40, layerNo: 0 });
+  layers.push({ name: 'Snow Sky', src: makeSnowSky(), x: -160, y: -120, deltaX: 0.04, deltaY: 0, tileX: false, tileY: false, opacity: 1, blend: 'normal', z: -40, layerNo: 0 });
   layers.push({ name: 'Mountains', src: makeSnowMountains(), x: -160, y: 52, deltaX: 0.25, deltaY: 0, tileX: false, tileY: false, opacity: 1, blend: 'normal', z: -30, layerNo: 0 });
   layers.push({ name: 'Pines', src: makeSnowPines(), x: -160, y: 100, deltaX: 0.55, deltaY: 0, tileX: false, tileY: false, opacity: 1, blend: 'normal', z: -20, layerNo: 0 });
-  layers.push({ name: 'Snow Ground', src: makeGroundStrip(hex('#e7edf2'), hex('#f3f7fa'), hex('#8a929c'), 2), x: -160, y: 196, deltaX: 1, deltaY: 0, tileX: true, tileY: false, opacity: 1, blend: 'normal', z: 0, layerNo: 0 });
-  const result = { name: 'Frostreach Pass', width: 900, floorY: 200, layers };
+  layers.push({ name: 'Snow Ground', src: makeGroundStrip(hex('#e7edf2'), hex('#f3f7fa'), hex('#8a929c'), 2), x: -160, y: 172, deltaX: 1, deltaY: 0, tileX: true, tileY: false, opacity: 1, blend: 'normal', z: 0, layerNo: 0 });
+  const result = { name: 'Frostreach Pass', width: 900, floorY: 176, layers };
   stageCache.set(theme, result);
   return result;
 }
 
+/* Sky bands are deliberately taller than the 300px the camera sees at
+   `zoom = 1`. The fight camera is anchored on the floor, so pulling back to
+   `zoom = 0.5` reveals 300 more pixels *above* the horizon; a band drawn to
+   exactly the old view height left the top half of the canvas empty. */
 function makeVerdantSky(): string {
-  const p = new Pix(960, 300);
-  p.vgradient(0, 0, 960, 210, hex('#6db6e8'), hex('#cfe9f5'));
-  p.hgradient(0, 190, 960, 40, hex('#cfe9f5'), hex('#e9f2e2'));
+  const p = new Pix(960, 900);
+  p.vgradient(0, 0, 960, 810, hex('#6db6e8'), hex('#cfe9f5'));
+  p.hgradient(0, 790, 960, 40, hex('#cfe9f5'), hex('#e9f2e2'));
   const rand = seededRandom(5);
   for (let i = 0; i < 9; i++) {
     const cx = rand() * 960;
@@ -1022,9 +1039,20 @@ function makeVerdantSky(): string {
       p.ellipse(cx + (rand() - 0.5) * w, cy + (rand() - 0.5) * 14, 16 + rand() * 20, 9 + rand() * 6, withAlpha([255, 255, 255, 255], 60));
     }
   }
-  // sun glow
-  p.circle(800, 54, 32, withAlpha([255, 246, 210, 255], 70));
-  p.circle(800, 54, 22, withAlpha([255, 250, 225, 255], 150));
+  // sun glow. Placed low in the band so it stays inside the frame when the
+  // camera zooms out and reveals the extra sky above it.
+  p.circle(800, 214, 32, withAlpha([255, 246, 210, 255], 70));
+  p.circle(800, 214, 22, withAlpha([255, 250, 225, 255], 150));
+  /* The extra band above the old horizon is sky, not void: give it clouds so
+     zooming out reveals more of the scene instead of a flat gradient. */
+  for (let i = 0; i < 7; i++) {
+    const cx = rand() * 960;
+    const cy = 10 + rand() * 120;
+    const w = 40 + rand() * 80;
+    for (let k = 0; k < 5; k++) {
+      p.ellipse(cx + (rand() - 0.5) * w, cy + (rand() - 0.5) * 14, 16 + rand() * 20, 9 + rand() * 6, withAlpha([255, 255, 255, 255], 55));
+    }
+  }
   return p.toDataUrl();
 }
 
@@ -1062,15 +1090,18 @@ function makeVerdantCliffs(): string {
 }
 
 function makeVerdantGrove(): string {
-  const p = new Pix(960, 160);
+  /* Tall enough to cover the band between the ground and the bottom of a
+     zoomed-out view, and wide enough for a 960px tile to still reach across a
+     1440px-wide world view. */
+  const p = new Pix(1440, 350);
   const rand = seededRandom(13);
   // rolling hills
-  p.ellipse(300, 160, 300, 60, withAlpha(hex('#5d9b55'), 255));
-  p.ellipse(720, 162, 340, 58, withAlpha(hex('#4f8b4b'), 255));
-  p.rect(0, 140, 960, 20, withAlpha(hex('#4f8b4b'), 255));
-  for (let i = 0; i < 26; i++) {
-    const x = rand() * 960;
-    const base = 136 + rand() * 18;
+  p.ellipse(450, 350, 450, 60, withAlpha(hex('#5d9b55'), 255));
+  p.ellipse(1080, 352, 510, 58, withAlpha(hex('#4f8b4b'), 255));
+  p.rect(0, 330, 1440, 20, withAlpha(hex('#4f8b4b'), 255));
+  for (let i = 0; i < 40; i++) {
+    const x = rand() * 1440;
+    const base = 326 + rand() * 18;
     const h = 20 + rand() * 28;
     const trunk = hex('#4c3927');
     p.rect(x - 2, base - h * 0.35, 4, h * 0.35, trunk);
@@ -1080,22 +1111,25 @@ function makeVerdantGrove(): string {
     p.circle(x + h * 0.18, base - h * 0.45, h * 0.2, lighten(green, 10));
   }
   // bushes
-  for (let i = 0; i < 40; i++) {
-    const x = rand() * 960;
-    p.circle(x, 152 + rand() * 6, 3 + rand() * 4, withAlpha(hex('#4a8440'), 220));
+  for (let i = 0; i < 60; i++) {
+    const x = rand() * 1440;
+    p.circle(x, 342 + rand() * 6, 3 + rand() * 4, withAlpha(hex('#4a8440'), 220));
   }
   return p.toDataUrl();
 }
 
 function makeGroundStrip(top: RGBA, mid: RGBA, dirtColor: RGBA, seed: number): string {
-  const p = new Pix(960, 70);
+  /* 160px tall: the visible floor was 70px at zoom 1, but zooming out doubles
+     how far below the floor line the camera sees, and a band that stopped early
+     left a pale gap at the bottom of the frame. Dirt runs to the bottom edge. */
+  const p = new Pix(960, 160);
   p.rect(0, 0, 960, 6, top);
   p.rect(0, 6, 960, 12, withAlpha(mid, 255));
-  p.rect(0, 18, 960, 52, withAlpha(dirtColor, 255));
+  p.rect(0, 18, 960, 142, withAlpha(dirtColor, 255));
   const rand = seededRandom(33 + seed);
   for (let x = 0; x < 960; x += 3) {
     if (rand() < 0.7) p.rect(x, 2 + rand() * 14, 2, 2, withAlpha(lighten(mid, 14), 160));
-    if (rand() < 0.4) p.rect(x, 24 + rand() * 38, 3, 2, withAlpha(darken(dirtColor, 16), 160));
+    if (rand() < 0.4) p.rect(x, 24 + rand() * 128, 3, 2, withAlpha(darken(dirtColor, 16), 160));
   }
   // grassy rim
   for (let x = 0; x < 960; x += 5) {
@@ -1135,9 +1169,9 @@ function makeForegroundGrass(): string {
 }
 
 function makeRuinsSky(): string {
-  const p = new Pix(960, 300);
-  p.vgradient(0, 0, 960, 230, hex('#171a3a'), hex('#4c4478'));
-  p.hgradient(0, 200, 960, 100, hex('#4c4478'), hex('#1e2030'));
+  const p = new Pix(960, 900);
+  p.vgradient(0, 0, 960, 830, hex('#171a3a'), hex('#4c4478'));
+  p.hgradient(0, 800, 960, 100, hex('#4c4478'), hex('#1e2030'));
   const rand = seededRandom(99);
   for (let i = 0; i < 120; i++) {
     const x = rand() * 960;
@@ -1210,12 +1244,12 @@ function makeMist(): string {
 }
 
 function makeDojoSky(): string {
-  const p = new Pix(960, 300);
-  p.vgradient(0, 0, 960, 220, hex('#2f2a4e'), hex('#e8895a'));
-  p.hgradient(0, 180, 960, 60, hex('#f0b26a'), hex('#f6d8a0'));
-  p.circle(700, 170, 60, withAlpha([255, 220, 160, 255], 90));
-  p.circle(700, 170, 42, withAlpha([255, 236, 190, 255], 210));
-  for (let i = 0; i < 5; i++) p.rect(0, 120 + i * 14, 960, 2, withAlpha(hex('#e8a070'), 40));
+  const p = new Pix(960, 900);
+  p.vgradient(0, 0, 960, 820, hex('#2f2a4e'), hex('#e8895a'));
+  p.hgradient(0, 780, 960, 60, hex('#f0b26a'), hex('#f6d8a0'));
+  p.circle(700, 610, 60, withAlpha([255, 220, 160, 255], 90));
+  p.circle(700, 610, 42, withAlpha([255, 236, 190, 255], 210));
+  for (let i = 0; i < 5; i++) p.rect(0, 560 + i * 14, 960, 2, withAlpha(hex('#e8a070'), 40));
   return p.toDataUrl();
 }
 
@@ -1265,8 +1299,8 @@ function makeDojoTemple(): string {
 }
 
 function makeSnowSky(): string {
-  const p = new Pix(960, 300);
-  p.vgradient(0, 0, 960, 240, hex('#7a95b0'), hex('#dfe9f2'));
+  const p = new Pix(960, 900);
+  p.vgradient(0, 0, 960, 840, hex('#7a95b0'), hex('#dfe9f2'));
   const rand = seededRandom(131);
   for (let i = 0; i < 70; i++) {
     p.circle(rand() * 960, rand() * 200, 1 + rand() * 2, withAlpha([255, 255, 255, 255], 120 + rand() * 100));

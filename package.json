@@ -20,6 +20,7 @@
     "evidence:render": "node scripts/render-evidence.mjs",
     "evidence:afterimage": "node scripts/render-afterimage-evidence.mjs",
     "evidence:explod": "node scripts/render-explod-order-evidence.mjs",
+    "evidence:framing": "node scripts/fight-framing.mjs --png docs/fight-framing.png",
     "gen:samples": "node scripts/gen-sample-assets.mjs",
     "package:desktop": "node scripts/package-desktop.mjs",
     "package:desktop:all": "node scripts/package-desktop.mjs --all"

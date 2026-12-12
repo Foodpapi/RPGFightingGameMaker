@@ -4,7 +4,7 @@
    ========================================================================= */
 
 import { Fighter, FightStage, StageLayer } from '../data/types';
-import { getBuiltinStage, StageTheme } from '../data/art';
+import { DEFAULT_STAGE_ZOOM, getBuiltinStage, StageTheme } from '../data/art';
 import {
   createNativeFighter, FIGHTER_PALETTES, FIGHTER_STYLES,
 } from '../fight/nativeArt';
@@ -296,14 +296,25 @@ export class FightLabView {
     this.galleryHost.append(grid);
   }
 
+  /**
+   * Thumbnail of a stage, framed the way the fight camera frames it.
+   *
+   * The preview used to assume `zoom = 1` and a fixed 320-unit view, so a stage
+   * edited to zoom out still read as tightly cropped here. It now mirrors the
+   * renderer: the visible world width is `320 / zoom`, the floor line is the
+   * fixed point, and sky is stretched upward when a zoomed-out view reaches
+   * above the artwork.
+   */
   private drawStagePreview(canvas: HTMLCanvasElement, stage: FightStage): void {
     const ctx = canvas.getContext('2d');
     if (!ctx) return;
     ctx.fillStyle = '#070a10';
     ctx.fillRect(0, 0, canvas.width, canvas.height);
-    const cameraLeft = Math.max(0, (stage.width - 320) / 2);
-    const cameraCenter = cameraLeft + 160;
-    const scale = canvas.width / 320;
+    const zoom = Math.max(0.5, Math.min(2, stage.zoom || 1));
+    const viewWidth = 320 / zoom;
+    const cameraLeft = Math.max(0, Math.min(stage.width - viewWidth, (stage.width - viewWidth) / 2));
+    const cameraCenter = cameraLeft + viewWidth / 2;
+    const scale = (canvas.width / 320) * zoom;
     const layers = [...stage.layers].filter((layer) => layer.layerNo === 0).sort((a, b) => a.z - b.z);
     for (const layer of layers) {
       const frame = layer.frames[0];
@@ -316,13 +327,24 @@ export class FightLabView {
         const w = image.naturalWidth * scale;
         const h = image.naturalHeight * scale;
         const baseX = (layer.x - cameraLeft * layer.deltaX) * scale;
-        const baseY = (layer.y - 60 - (cameraCenter - 160) * layer.deltaY * 0.2) * scale;
+        const baseY = (stage.floorY - 60) * scale + (layer.y - stage.floorY - (cameraCenter - 160) * layer.deltaY * 0.2) * scale;
+        /* Sky above the floor line is stretched to the canvas top, as in the
+           renderer, so the preview does not show a crop that the fight does not. */
+        const tileH = layer.tileY || layer.y < stage.floorY ? Math.max(h, canvas.height) : h;
         if (layer.tileX) {
           let startX = baseX % w;
           if (startX > 0) startX -= w;
-          for (let x = startX; x < canvas.width; x += w) ctx.drawImage(image, x, baseY, w, h);
+          for (let x = startX; x < canvas.width; x += w) {
+            if (layer.tileY) {
+              let startY = baseY % tileH;
+              if (startY > 0) startY -= tileH;
+              for (let y = startY; y < canvas.height; y += tileH) ctx.drawImage(image, x, y, w, tileH);
+            } else {
+              ctx.drawImage(image, x, baseY, w, tileH);
+            }
+          }
         } else {
-          ctx.drawImage(image, baseX, baseY, w, h);
+          ctx.drawImage(image, baseX, baseY, w, tileH);
         }
         ctx.restore();
       };
@@ -335,9 +357,9 @@ export class FightLabView {
     const author = textInput(existing?.author ?? 'RPG Fighting Game Maker');
     const bgm = textInput(existing?.bgm ?? '');
     const theme = selectInput('verdant', STAGE_THEMES.map((t) => ({ value: t.id, label: t.name })) as { value: string; label: string }[]);
-    const floorY = numberInput(existing?.floorY ?? 200, { min: 100, max: 260 });
+    const floorY = numberInput(existing?.floorY ?? 176, { min: 100, max: 260 });
     const width = numberInput(existing?.width ?? 900, { min: 320, max: 3000 });
-    const zoom = numberInput(existing?.zoom ?? 1, { min: 0.5, max: 1.5, step: 0.05 });
+    const zoom = numberInput(existing?.zoom ?? DEFAULT_STAGE_ZOOM, { min: 0.5, max: 1.5, step: 0.05 });
     const body = h('div', { class: 'form-stack' },
       h('div', { class: 'form-grid' }, field('Name', name), field('Author', author)),
       existing ? null : field('Built-in Theme', theme, 'A new stage is generated from one of the four procedural themes. You can tune its dimensions below.'),
@@ -386,7 +408,7 @@ export class FightLabView {
           floorY: Number(floorY.value) || built.floorY,
           leftBound: 24,
           rightBound: Math.max(48, (Number(width.value) || built.width) - 24),
-          zoom: Number(zoom.value) || 1,
+          zoom: Number(zoom.value) || DEFAULT_STAGE_ZOOM,
           layers,
           bgm: bgm.value,
           warnings: [],

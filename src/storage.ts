@@ -4,6 +4,10 @@
    ========================================================================= */
 
 import { Project, SCHEMA_VERSION } from './data/types';
+import { DEFAULT_STAGE_ZOOM } from './data/art';
+
+/** The floor line native stages were generated with before the framing change. */
+const OLD_NATIVE_FLOOR = 176;
 import type { ProjectSummary } from './global';
 
 export interface ProjectStorage {
@@ -109,6 +113,7 @@ export function normalizeProject(project: Project): Project {
       player2: player2 && typeof player2 === 'object' ? player2 : {},
     };
   }
+  for (const stage of out.stages) migrateNativeStage(stage);
   for (const map of out.maps) {
     map.layers = map.layers ?? [];
     map.events = map.events ?? [];
@@ -117,6 +122,36 @@ export function normalizeProject(project: Project): Project {
   }
   void safe;
   return out;
+}
+
+/**
+ * Bring a stage created by an older build up to the current framing.
+ *
+ * Native stages used to put the floor at y = 200 and start at `zoom = 1`. The
+ * renderer's view is 180 world units tall and the floor line is its fixed
+ * point, so that floor line hung the fighters off the bottom of the canvas:
+ * the sample character was drawn 1272px tall on a 540px canvas, with his feet
+ * below the screen. Native stages now use a floor of 176 and open at
+ * `DEFAULT_STAGE_ZOOM`.
+ *
+ * The test is the exact old default (`source: 'native'`, `floorY === 200`,
+ * `zoom === 1`), so a stage a maker has already adjusted is left alone, and
+ * imported MUGEN stages - whose `zoffset` *is* their floor and whose art is
+ * authored against it - are never touched.
+ */
+function migrateNativeStage(stage: Project['stages'][number]): void {
+  if (stage.source !== 'native' || stage.floorY !== 200) return;
+  /* A file written before stages carried a zoom has none; the engine treats
+     that as 1, which is exactly the framing being migrated away from. */
+  if ((stage.zoom ?? 1) !== 1) return;
+  const delta = stage.floorY - OLD_NATIVE_FLOOR;
+  stage.floorY = OLD_NATIVE_FLOOR;
+  /* Everything at or below the old floor line moves up with it, so ground and
+     foreground art stays glued to the fighters' feet. */
+  for (const layer of stage.layers) {
+    if (layer.y >= 200 - 8) layer.y -= delta;
+  }
+  stage.zoom = DEFAULT_STAGE_ZOOM;
 }
 
 export function projectSummary(project: Project): ProjectSummary {

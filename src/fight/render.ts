@@ -10,9 +10,28 @@ import {
   paletteIsNeutral, paletteKey, paletteLut,
 } from './runtime';
 
+/*
+ * `SCALE` is how many screen pixels one world unit is at `zoom = 1`; the canvas
+ * is 960x540, so the native 320x240 view fills it exactly.
+ *
+ * The camera can zoom out (`engine.zoom`, or a stage's `zoom`), which widens the
+ * visible slice of the world *without* touching this number: every world draw
+ * goes through `screenX`/`screenY`, which carry the zoom, and the fighters
+ * shrink with the view. The HUD is drawn in canvas pixels outside that
+ * projection, so the life bars, timer and announcer text keep their size.
+ *
+ * The view is anchored on the fighters' feet: the floor line sits at
+ * `VIEW_TOP + VIEW_HEIGHT` world units down from the top, so a `floorY` near
+ * 180 (MUGEN's own default) leaves room above the fighters' heads for a jump.
+ * A stage that puts its floor at 200 - this project's native stages used to -
+ * hangs them off the bottom edge, where the sprite is drawn in full but half of
+ * it is below the screen.
+ */
 const SCALE = 3;
 const VIEW_TOP = 60;
 const VIEW_WIDTH = 320;
+/** Height of the visible view in world units: 540 / 3. */
+const VIEW_HEIGHT = 180;
 
 const imageCache = new Map<string, HTMLImageElement>();
 /** Sources that failed to decode, so we retry at most once instead of spinning. */
@@ -260,44 +279,72 @@ export class FightRenderer {
       image = tintImage(image, `${frame.src}#${lutKey}`, lut) ?? image;
     }
     const ctx = this.ctx;
-    const w = image.naturalWidth * SCALE;
-    const h = image.naturalHeight * SCALE;
+    const zoom = engine.zoom;
+    const w = image.naturalWidth * SCALE * zoom;
+    const h = image.naturalHeight * SCALE * zoom;
     if (w <= 0 || h <= 0) return;
-    const baseX = (layer.x - engine.cameraLeft * layer.deltaX) * SCALE;
-    const baseY = (layer.y - VIEW_TOP - (engine.cameraCenter - VIEW_WIDTH / 2) * layer.deltaY * 0.2) * SCALE;
+    const baseX = (layer.x - engine.cameraLeft * layer.deltaX) * SCALE * zoom;
+    const parallaxY = (engine.cameraCenter - VIEW_WIDTH / 2) * layer.deltaY * 0.2;
+    const baseY = (engine.stage.floorY - VIEW_TOP) * SCALE
+      + (layer.y - engine.stage.floorY - parallaxY) * SCALE * zoom;
 
     ctx.save();
     ctx.globalAlpha = Math.max(0, Math.min(1, layer.opacity));
     if (layer.blend === 'add') ctx.globalCompositeOperation = 'lighter';
     else if (layer.blend === 'sub') ctx.globalCompositeOperation = 'source-over';
 
-    const draw = (x: number, y: number) => ctx.drawImage(image, x, y, w, h);
+    /* A stage's `tile = 1,1` means "repeat the sprite in both directions",
+       including upwards and leftwards, because a small sprite is often a
+       pattern rather than one picture. Only tiling right and down leaves
+       visible holes above and left of the anchor, so the start is walked back
+       to cover the whole canvas.
+
+       Vertical coverage is the part that zoom breaks. A sky card is one image
+       and a ground band is only ~70 world pixels tall, while a zoomed-out
+       camera reaches `1 / zoom` times further above and below the floor line.
+       Layers are therefore stretched to the canvas height - but only their
+       height: the stage's own art is authored at its real proportions, and
+       scaling a 70px strip up to fill the frame would smear the grass line
+       that meets the fighters' feet. The stretch is anchored at the layer's
+       own top edge, so the part that lines up with the world stays put. */
+    const draw = (x: number, y: number, height: number) => ctx.drawImage(image, x, y, w, height);
+    const startX = layer.tileX ? baseX - Math.ceil(baseX / w) * w : baseX;
+    const tileH = Math.max(h, this.canvas.height);
+    const startY = layer.tileY ? baseY - Math.ceil(baseY / tileH) * tileH : baseY;
     if (layer.tileX) {
-      let startX = baseX % w;
-      if (startX > 0) startX -= w;
       for (let x = startX; x < this.canvas.width; x += w) {
         if (layer.tileY) {
-          let startY = baseY % h;
-          if (startY > 0) startY -= h;
-          for (let y = startY; y < this.canvas.height; y += h) draw(x, y);
+          for (let y = startY; y < this.canvas.height; y += tileH) draw(x, y, tileH);
         } else {
-          draw(x, baseY);
+          draw(x, baseY, h);
         }
       }
     } else {
-      draw(baseX, baseY);
+      draw(baseX, baseY, tileH);
     }
     ctx.restore();
   }
 
   /* ------------------------------ fighters ----------------------------- */
 
+  /**
+   * World -> screen projection, in pixels.
+   *
+   * Zoom is applied here rather than with a canvas transform, so the camera's
+   * centre stays the centre of the canvas: a transform would scale the already
+   * projected image around whichever origin it was anchored on, and the view
+   * would drift off the fighters as soon as the zoom changed.
+   *
+   * Vertically the *floor line* is the fixed point: zooming out shows more sky
+   * above the fighters and more ground below them, and their feet stay put.
+   * The HUD is drawn without this projection, so it keeps its size.
+   */
   private screenX(worldX: number, engine: FightEngine): number {
-    return (worldX - engine.cameraLeft) * SCALE;
+    return (worldX - engine.cameraLeft) * SCALE * engine.zoom;
   }
 
   private screenY(worldY: number, engine: FightEngine): number {
-    return (engine.stage.floorY + worldY - VIEW_TOP) * SCALE;
+    return (engine.stage.floorY - VIEW_TOP) * SCALE + worldY * SCALE * engine.zoom;
   }
 
   /**
@@ -363,7 +410,7 @@ export class FightRenderer {
     ctx.fillStyle = '#000';
     ctx.beginPath();
     const shadowScale = fighter.fighter.scale * fighter.scaleMul;
-    ctx.ellipse(cx, floorScreenY, 44 * shadowScale * SCALE, 7 * shadowScale * SCALE, 0, 0, Math.PI * 2);
+    ctx.ellipse(cx, floorScreenY, 44 * shadowScale * SCALE * engine.zoom, 7 * shadowScale * SCALE * engine.zoom, 0, 0, Math.PI * 2);
     ctx.fill();
     ctx.restore();
 
@@ -389,7 +436,7 @@ export class FightRenderer {
     const alpha = Math.max(0, Math.min(1, (frame.alpha ?? 255) / 255));
     ctx.save();
     ctx.translate(cx, this.screenY(fighter.y, engine));
-    ctx.scale(SCALE * scale * frame.scaleX * fighter.facing, SCALE * scale * frame.scaleY);
+    ctx.scale(SCALE * engine.zoom * scale * frame.scaleX * fighter.facing, SCALE * engine.zoom * scale * frame.scaleY);
     if (frame.flipV) ctx.scale(1, -1);
     if (frame.flipH) ctx.scale(-1, 1);
     ctx.globalAlpha = alpha;
@@ -442,7 +489,10 @@ export class FightRenderer {
       const cx = this.screenX(ghost.x, engine);
       ctx.save();
       ctx.translate(cx, this.screenY(ghost.y, engine));
-      ctx.scale(SCALE * scale * ghost.scaleX * frame.scaleX * ghost.facing, SCALE * scale * ghost.scaleY * frame.scaleY);
+      ctx.scale(
+        SCALE * engine.zoom * scale * ghost.scaleX * frame.scaleX * ghost.facing,
+        SCALE * engine.zoom * scale * ghost.scaleY * frame.scaleY,
+      );
       if (ghost.flipV !== frame.flipV) ctx.scale(1, -1);
       if (ghost.flipH !== frame.flipH) ctx.scale(-1, 1);
       ctx.globalAlpha = Math.min(0.6, Math.max(0.05, fade));
@@ -468,7 +518,7 @@ export class FightRenderer {
       bottom = Math.max(bottom, box.y1, box.y2);
       halfWidth = Math.max(halfWidth, Math.abs(box.x1), Math.abs(box.x2));
     }
-    const scale = SCALE * fighter.fighter.scale;
+    const scale = SCALE * fighter.fighter.scale * engine.zoom;
     const x = cx;
     const y = this.screenY(fighter.y, engine);
     ctx.save();
@@ -545,7 +595,7 @@ export class FightRenderer {
     const ctx = this.ctx;
     ctx.save();
     ctx.translate(this.screenX(x, engine), this.screenY(y, engine));
-    ctx.scale(SCALE * scale * frame.scaleX * facing, SCALE * scale * frame.scaleY);
+    ctx.scale(SCALE * engine.zoom * scale * frame.scaleX * facing, SCALE * engine.zoom * scale * frame.scaleY);
     if (frame.flipV) ctx.scale(1, -1);
     if (frame.flipH) ctx.scale(-1, 1);
     ctx.globalAlpha = alpha * Math.max(0, Math.min(1, (frame.alpha ?? 255) / 255));
@@ -587,7 +637,7 @@ export class FightRenderer {
     const sx = this.screenX(x, engine);
     const sy = this.screenY(y, engine);
     const clampedLife = Math.max(0, Math.min(1, life));
-    const radius = size * SCALE * (kind === 'ko' ? 0.6 + (1 - clampedLife) * 1.6 : 0.7 + (1 - clampedLife) * 0.9);
+    const radius = size * SCALE * engine.zoom * (kind === 'ko' ? 0.6 + (1 - clampedLife) * 1.6 : 0.7 + (1 - clampedLife) * 0.9);
     ctx.save();
     if (kind === 'block') {
       ctx.globalCompositeOperation = 'lighter';

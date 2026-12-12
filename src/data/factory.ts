@@ -3,7 +3,7 @@
    stages, assets and a complete playable quest line.
    ========================================================================= */
 
-import { getBuiltinStage, getFaceDataUrl, getTilesetForTheme, makeTitleBackground, T } from './art';
+import { DEFAULT_STAGE_ZOOM, getBuiltinStage, getFaceDataUrl, getTilesetForTheme, makeTitleBackground, T } from './art';
 import {
   Actor, Asset, ClassDef, Command, CommonEvent, Enemy, EquipItem, EventPage,
   Fighter, FightStage, GameMap, Item, MapEvent, PageGraphic, Project, ShopGood,
@@ -550,7 +550,7 @@ function makeStages(): FightStage[] {
       floorY: builtin.floorY,
       leftBound: 16,
       rightBound: builtin.width - 16,
-      zoom: 1,
+      zoom: DEFAULT_STAGE_ZOOM,
       layers: builtin.layers.map((layer) => ({ ...layer, frames: [{ src: layer.src, ticks: 12 }] })),
       bgm: theme === 'verdant' ? 'verdant' : theme === 'ruins' ? 'ruins' : theme === 'dojo' ? 'dojo' : 'snow',
       warnings: [],

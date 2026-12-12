@@ -48,6 +48,12 @@ export interface FightEngineOptions {
   timerSeconds?: number;
   difficulty?: 'easy' | 'normal' | 'hard';
   autoStart?: boolean;
+  /**
+   * Camera scale for this match. Defaults to the stage's own `zoom`, so a
+   * maker's framing is used unless a caller (the fight test harness, a cutscene
+   * camera) wants a different one for a single bout.
+   */
+  zoom?: number;
 }
 
 export interface FightResult {
@@ -84,6 +90,22 @@ export interface SampleEvent {
 
 const BUTTON_ORDER = ['x', 'y', 'z', 'a', 'b', 'c'];
 
+/** World units visible across the screen at `zoom = 1` (the native 320x240 view). */
+export const BASE_VIEW_WIDTH = 320;
+/**
+ * How far a stage or a `Zoom` controller may pull the camera back.
+ *
+ * 0.5 doubles the visible width; anything below that turns a 320x240 fighter
+ * into an unreadable speck, and MUGEN's own `Zoom` is bounded the same way.
+ */
+export const MIN_ZOOM = 0.5;
+export const MAX_ZOOM = 2;
+
+export function clampZoom(zoom: number): number {
+  if (!Number.isFinite(zoom)) return 1;
+  return Math.max(MIN_ZOOM, Math.min(MAX_ZOOM, zoom));
+}
+
 export class FightEngine implements FightWorld {
   stage: FightStage;
   fighters: FighterRuntime[];
@@ -92,6 +114,16 @@ export class FightEngine implements FightWorld {
   sparks: SparkInstance[] = [];
   cameraLeft = 0;
   cameraCenter = 160;
+  /**
+   * Camera scale, 1 = one screen pixel per `SCALE` world pixels.
+   *
+   * Below 1 the camera sees more of the stage and the fighters are drawn
+   * smaller; the HUD is drawn outside the zoom, so the life bar and timer stay
+   * at full size. The renderer applies this, `cameraLeft`/`cameraCenter` and
+   * the stage layers are all derived from it, and triggers read it back
+   * (`camera`, `zoom`, `screenpos`, `screenwidth`), so a stage that starts
+   * zoomed out stays consistent for characters that measure the screen.
+   */
   zoom = 1;
   gameTime = 0;
   /** `FirstAttack`: which side landed the round's first contact (null = none). */
@@ -128,7 +160,7 @@ export class FightEngine implements FightWorld {
 
   constructor(options: FightEngineOptions) {
     this.stage = options.stage;
-    this.zoom = options.stage.zoom || 1;
+    this.zoom = clampZoom(options.zoom ?? options.stage.zoom ?? 1);
     this.winsNeeded = Math.max(1, Math.round(options.rounds ?? 1));
     this.difficulty = options.difficulty ?? 'normal';
     const seconds = Math.max(10, Math.round(options.timerSeconds ?? 99));
@@ -575,8 +607,8 @@ export class FightEngine implements FightWorld {
   zoomRequest: { scale: number; time: number } | null = null;
 
   setZoom(scale: number, time: number): void {
-    const clamped = Math.max(0.5, Math.min(2, scale));
-    this.zoomRequest = { scale: clamped, time: Math.max(1, time) };
+    this.zoomRequest = { scale: clampZoom(scale), time: Math.max(1, time) };
+    this.zoom = this.zoomRequest.scale;
   }
 
   /**
@@ -1031,7 +1063,11 @@ export class FightEngine implements FightWorld {
     }
     if (this.zoomRequest) {
       this.zoomRequest.time--;
-      if (this.zoomRequest.time <= 0) this.zoomRequest = null;
+      if (this.zoomRequest.time <= 0) {
+        this.zoomRequest = null;
+        // Back to the framing the stage asked for, not a hard-coded 1.
+        this.zoom = clampZoom(this.stage.zoom || 1);
+      }
     }
     else this.shake = 0;
 
@@ -1385,16 +1421,31 @@ export class FightEngine implements FightWorld {
 
   /* -------------------------------- camera ------------------------------ */
 
+  /**
+   * Width of the visible world, in world units.
+   *
+   * The renderer's canvas is `BASE_VIEW_WIDTH * SCALE` tall and wide, so at
+   * `zoom = 1` exactly 320 units are on screen. Zooming out widens the view
+   * instead of shrinking the canvas: `zoom = 0.5` shows 640 units, which is
+   * what lets two fighters and the arena around them fit at once.
+   */
+  get viewWidth(): number {
+    return BASE_VIEW_WIDTH / this.zoom;
+  }
+
   private updateCamera(): void {
+    const viewWidth = this.viewWidth;
     const mid = (this.fighters[0].x + this.fighters[1].x) / 2;
-    const viewWidth = 320;
     const maxLeft = Math.max(0, this.stage.width - viewWidth);
     let left = mid - viewWidth / 2;
     left = Math.max(0, Math.min(maxLeft, left));
-    // Bias the camera so both fighters stay comfortably framed.
+    // Bias the camera so both fighters stay comfortably framed. The threshold
+    // and the nudge scale with the view, or a zoomed-out camera would pull
+    // itself off-centre for a gap that is no longer wide on screen.
     const gap = Math.abs(this.fighters[0].x - this.fighters[1].x);
-    if (gap > 240) {
-      left = Math.max(0, Math.min(maxLeft, left + (this.fighters[0].x < this.fighters[1].x ? -20 : 20)));
+    if (gap > viewWidth * 0.75) {
+      const nudge = viewWidth * 0.0625;
+      left = Math.max(0, Math.min(maxLeft, left + (this.fighters[0].x < this.fighters[1].x ? -nudge : nudge)));
     }
     this.cameraLeft = left;
     this.cameraCenter = left + viewWidth / 2;

@@ -13,6 +13,7 @@ import { FightStage } from '../src/data/types';
 import { getBuiltinStage } from '../src/data/art';
 import { FightEngine } from '../src/fight/engine';
 import { FightRenderer, clearImageCache } from '../src/fight/render';
+import { BASE_VIEW_WIDTH, MAX_ZOOM, MIN_ZOOM, clampZoom } from '../src/fight/engine';
 import { createNativeFighter } from '../src/fight/nativeArt';
 
 /* ----------------------------- draw recorder ---------------------------- */
@@ -86,6 +87,9 @@ function makeRenderer(decoded: (src: string) => boolean) {
   class FakeImage {
     complete = false;
     naturalWidth = 0;
+    naturalHeight = 0;
+    width = 0;
+    height = 0;
     decoding = 'async';
     private _src = '';
     get src(): string { return this._src; }
@@ -93,6 +97,11 @@ function makeRenderer(decoded: (src: string) => boolean) {
       this._src = value;
       this.complete = true;
       this.naturalWidth = decoded(value) ? 64 : 0;
+      /* Real images have both dimensions; a zero height would let a layer that
+         never covers the canvas pass a coverage assertion. */
+      this.naturalHeight = decoded(value) ? 160 : 0;
+      this.width = this.naturalWidth;
+      this.height = this.naturalHeight;
     }
   }
   clearImageCache();
@@ -523,5 +532,157 @@ describe.skipIf(!existsSync('samples/mugen/kfm720'))('explod draw order', () => 
     const draws = log.calls.filter((call) => call.op === 'drawImage');
     expect(draws.length).toBeGreaterThan(0);
     expect(engine.explods.map((e) => e.sprPriority)).toEqual([-4, 6]);
+  });
+});
+
+describe('stage framing migration', () => {
+  /* Stages saved by an older build carry the old framing: a floor at y = 200,
+     which is below the bottom of the 180-unit view, and `zoom = 1`. Loading them
+     unchanged would draw the fighters' feet off-screen. */
+
+  it('re-frames old native stages without touching art or imported stages', async () => {
+    const { normalizeProject } = await import('../src/storage');
+    const { createDemoProject } = await import('../src/data/factory');
+    const project = createDemoProject('Framing');
+    const native = project.stages[0]!;
+    native.source = 'native';
+    native.floorY = 200;
+    native.zoom = 1;
+    const ground = native.layers.find((layer) => layer.tileX)!;
+    ground.y = 196;
+    const sky = native.layers.find((layer) => !layer.tileX)!;
+    const skyY = sky.y;
+    const imported = project.stages[1]!;
+    imported.source = 'mugen';
+    imported.floorY = 200;
+    imported.zoom = 1;
+
+    const loaded = normalizeProject(JSON.parse(JSON.stringify(project)));
+
+    const migrated = loaded.stages[0]!;
+    expect(migrated.floorY).toBe(176);
+    expect(migrated.zoom).toBe(0.5);
+    // Ground art follows the floor line up by the same 24 units.
+    expect(migrated.layers.find((layer) => layer.tileX)!.y).toBe(196 - 24);
+    // Sky stays where it was: only the floor and everything on it moved.
+    expect(migrated.layers.find((layer) => !layer.tileX)!.y).toBe(skyY);
+    // Imported stages own their own coordinate space and are never re-framed.
+    expect(loaded.stages[1]!.floorY).toBe(200);
+    expect(loaded.stages[1]!.zoom).toBe(1);
+  });
+});
+
+describe('camera zoom and framing', () => {
+  /* Fighters used to be drawn at full size against a floor line below the
+     bottom of the canvas: the bundled sample character stood 1272px tall on a
+     540px canvas with his feet off-screen. These tests pin the framing the
+     renderer produces, because the engine's numbers looked perfectly healthy
+     the whole time that was happening. */
+
+  it('widens the visible world instead of cropping it when zoomed out', () => {
+    const kfm = createNativeFighter({ name: 'A' });
+    const engine = new FightEngine({
+      stage: { ...stage(), zoom: 0.5 },
+      sides: [{ fighter: kfm, ai: false }, { fighter: createNativeFighter({ name: 'B' }), ai: false }],
+      rounds: 1,
+      timerSeconds: 30,
+      autoStart: true,
+    });
+    expect(engine.zoom).toBe(0.5);
+    expect(engine.viewWidth).toBe(BASE_VIEW_WIDTH / 0.5);
+    // `screenwidth` is what characters measure the screen with; it must follow
+    // the wider view or a move that walks its owner to the edge stops early.
+    const owner = engine.fighters[0]!;
+    const context = (owner as unknown as { createTriggerContext: () => { call: (name: string, axis?: string) => unknown } }).createTriggerContext();
+    expect(context.call('screenwidth')).toBe(640);
+  });
+
+  it('clamps zooms that would make the fighters unreadable', () => {
+    expect(clampZoom(0.1)).toBe(MIN_ZOOM);
+    expect(clampZoom(9)).toBe(MAX_ZOOM);
+    expect(clampZoom(Number.NaN)).toBe(1);
+  });
+
+  it('keeps the floor line fixed and shrinks the fighters with the zoom', () => {
+    const draw = (zoom: number) => {
+      const engine = new FightEngine({
+        stage: { ...stage(), zoom },
+        sides: [
+          { fighter: createNativeFighter({ name: 'A' }), ai: false },
+          { fighter: createNativeFighter({ name: 'B' }), ai: false },
+        ],
+        rounds: 1,
+        timerSeconds: 30,
+        autoStart: true,
+      });
+      settle(engine);
+      const { renderer, log } = makeRenderer(() => true);
+      renderer.render(engine);
+      /* The ground shadow is the one ellipse per fighter, drawn at the floor
+         line: its centre is the floor, its radii carry the zoom. */
+      const shadows = log.calls.filter((call) => call.op === 'ellipse');
+      const spriteScales = log.calls.filter((call) => call.op === 'scale' && call.args[0] === call.args[1]);
+      return { shadows, spriteScales };
+    };
+    const at1 = draw(1);
+    const at05 = draw(0.5);
+    expect(at1.shadows.length).toBeGreaterThan(0);
+    // The floor is the same line on screen whatever the zoom: only the
+    // fighters' sizes and the amount of stage visible change.
+    expect(at05.shadows[0]!.args[1]).toBeCloseTo(at1.shadows[0]!.args[1], 6);
+    expect(at05.shadows[0]!.args[2]).toBeCloseTo(at1.shadows[0]!.args[2] / 2, 6);
+    // Half the pixels per sprite axis.
+    expect(Math.abs(at05.spriteScales[0]!.args[0])).toBeCloseTo(Math.abs(at1.spriteScales[0]!.args[0]) / 2, 6);
+  });
+
+  it('tiles ground artwork far enough to cover the canvas at any zoom', () => {
+    /* A ground layer anchored at the floor is only 70px tall in world units and
+       a zoomed-out view reaches twice as far below it. Tiling right/down only
+       left the bottom of the frame empty, which reads as the stage ending. */
+    const engine = new FightEngine({
+      stage: { ...stage(), zoom: 0.5 },
+      sides: [
+        { fighter: createNativeFighter({ name: 'A' }), ai: false },
+        { fighter: createNativeFighter({ name: 'B' }), ai: false },
+      ],
+      rounds: 1,
+      timerSeconds: 30,
+      autoStart: true,
+    });
+    settle(engine);
+    const { renderer, log } = makeRenderer(() => true);
+    renderer.render(engine);
+    /* Ground/foreground layers are drawn with the 5-argument form
+       (image, x, y, w, h); the recorder maps the image itself to NaN. */
+    const placed = log.calls
+      .filter((call) => call.op === 'drawImage' && call.args.length === 5)
+      .map((call) => call.args.slice(1))
+      .filter((args) => args.every((arg) => Number.isFinite(arg)));
+    expect(placed.length).toBeGreaterThan(0);
+    // Some draw has to reach the bottom of the canvas.
+    const bottom = Math.max(...placed.map(([, y, , h]) => y + h));
+    expect(bottom).toBeGreaterThanOrEqual(540);
+    // And a layer that starts above the frame is stretched over it, so a
+    // zoomed-out sky does not stop mid-screen.
+    const stretched = placed.some(([, , , h]) => h >= 540);
+    expect(stretched).toBe(true);
+  });
+
+  it('moves the camera back to the stage framing when a Zoom request ends', () => {
+    const engine = new FightEngine({
+      stage: { ...stage(), zoom: 0.5 },
+      sides: [
+        { fighter: createNativeFighter({ name: 'A' }), ai: false },
+        { fighter: createNativeFighter({ name: 'B' }), ai: false },
+      ],
+      rounds: 1,
+      timerSeconds: 30,
+      autoStart: true,
+    });
+    engine.setZoom(1.5, 3);
+    expect(engine.zoom).toBe(1.5);
+    for (let i = 0; i < 4; i++) engine.update(neutral(), neutral());
+    expect(engine.zoomRequest).toBeNull();
+    expect(engine.zoom).toBe(0.5);
   });
 });

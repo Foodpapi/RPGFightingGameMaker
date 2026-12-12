@@ -7,7 +7,7 @@
 import {
   Enemy, Fighter, FightStage, Project, Skill, Troop,
 } from '../data/types';
-import { getBuiltinStage } from '../data/art';
+import { DEFAULT_STAGE_ZOOM, getBuiltinStage } from '../data/art';
 import { createNativeFighter } from '../fight/nativeArt';
 import { FightEngine } from '../fight/engine';
 import { FightRenderer, preloadFighterImages } from '../fight/render';
@@ -193,7 +193,7 @@ export class BattleSession {
     const built = getBuiltinStage('verdant');
     return {
       id: 'fallback_stage', name: 'Verdant Cliffs', author: 'RPG Fighting Game Maker', source: 'native',
-      width: built.width, floorY: built.floorY, leftBound: 16, rightBound: built.width - 16, zoom: 1,
+      width: built.width, floorY: built.floorY, leftBound: 16, rightBound: built.width - 16, zoom: DEFAULT_STAGE_ZOOM,
       layers: built.layers.map((layer) => ({ ...layer, frames: [{ src: layer.src, ticks: 12 }] })),
       bgm: '', warnings: [], createdAt: new Date().toISOString(), updatedAt: new Date().toISOString(),
     };

@@ -20,6 +20,8 @@ export interface FightWorld {
   sparks: SparkInstance[];
   cameraLeft: number;
   cameraCenter: number;
+  /** Visible world width in units; wider when the camera is zoomed out. */
+  viewWidth: number;
   zoom: number;
   gameTime: number;
   roundNo: number;
@@ -1775,10 +1777,14 @@ export class FighterRuntime {
         return 0;
       case 'bottomedge':
         return 0;
+      /* `screenwidth`/`gamewidth` are the live view, so a character that
+         positions itself off the screen edge still works when the camera is
+         zoomed out. `gamewidth` is MUGEN's fixed stage coordinate width and
+         stays at the authored 320. */
       case 'screenwidth':
-        return 320;
+        return this.world.viewWidth;
       case 'screenheight':
-        return 240;
+        return this.world.viewWidth * 0.75;
       case 'gamewidth':
         return 320;
       case 'gameheight':
@@ -1876,7 +1882,12 @@ export class FighterRuntime {
         return Math.max(0, (opp.x - bound) * opp.facing) / this.unitScale;
       }
       case 'screenpos':
-        return (axis() === 'x' ? this.x - this.world.cameraLeft : this.y) / this.unitScale;
+        /* Screen space is a compressed view of world space when zoomed out, so
+           a world-length offset has to be scaled by the zoom to stay in the
+           units the character authored (`P2, screenpos X < 40`). */
+        return axis() === 'x'
+          ? ((this.x - this.world.cameraLeft) * this.world.zoom) / this.unitScale
+          : this.y / this.unitScale;
       case 'animelemno':
         return this.frameIndex + 1;
       case 'inguarddist':

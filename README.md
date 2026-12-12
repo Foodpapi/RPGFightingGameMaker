@@ -323,6 +323,11 @@ Visual evidence:
   order the renderer uses, one real sprite per layer, with the `sprpriority < 0`
   layers on a distinctly tinted band. "Effects draw behind the fighter" is a
   claim about a picture, so the sheet has to contain the picture.
+* `npm run evidence:framing` writes `docs/fight-framing.png` and prints the
+  screen rectangle each fighter occupies. The camera's numbers were all healthy
+  while the sample character was drawn 1272px tall on a 540px canvas with his
+  feet below the bottom edge, so the report comes from the renderer's own draw
+  calls and the image is composited from the same run.
 
 Not yet built:
 
