@@ -116,6 +116,16 @@ export function normalizeProject(project: Project): Project {
       player2: player2 && typeof player2 === 'object' ? player2 : {},
     };
   }
+  /* Class mechanics and the per-character moves fitted to them are optional:
+     a project authored before classes taught inputs loads as stat-blocks-only,
+     and the editor offers the presets from there. Normalise the shape so the
+     rest of the app can read `mechanics` and `moves` without null checks. */
+  for (const cls of out.classes) {
+    if (!Array.isArray(cls.mechanics)) cls.mechanics = [];
+  }
+  for (const fighter of out.fighters) {
+    if (!Array.isArray(fighter.moves)) fighter.moves = [];
+  }
   for (const stage of out.stages) migrateNativeStage(stage);
   for (const stage of out.stages) migrateFloorFraming(stage);
   for (const fighter of out.fighters) normalizeFighterOverrides(fighter);

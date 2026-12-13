@@ -15,6 +15,7 @@ import {
 import { filesFromBrowser, importMugenFighter, importMugenStage, MugenFile } from '../fight/mugen/import';
 import { bundledSamples, loadBundledSample } from '../fight/mugen/samples';
 import { nextStringId, uid } from '../util';
+import { classMovelist } from '../data/classMoves';
 import {
   button, checkbox, confirmDialog, field, h, icon, iconButton, numberInput, openModal,
   selectInput, slider, textArea, textInput, toast,
@@ -847,7 +848,8 @@ export class FightLabView {
           this.ctx.testFight({ fighterId: p1.id, opponentId: p2.id, stageId: stage.id });
         },
       }),
-      h('div', { class: 'field-hint', text: 'Player 1: arrows + JKL / UIO. Player 2: WASD + FGH / RTY. The test overlay can switch the opponent between CPU and a second player.' }),
+      h('div', { class: 'field-hint', text: 'Player 1: arrows + JKL / UIO. P2: WASD + FGH / RTY. The test overlay can switch the opponent between CPU and a second player.' }),
+      this.classSummary(p1),
     ));
     this.sideHost.append(h('div', { class: 'fight-side-card', style: { marginTop: '12px' } },
       h('strong', { style: { fontSize: '13px' }, text: 'Import MUGEN Content' }),
@@ -862,6 +864,33 @@ export class FightLabView {
       h('div', { class: 'stat-row' }, h('span', { text: 'Imported' }), h('span', { text: String(project.fighters.filter((f) => f.source === 'mugen').length) })),
       h('div', { class: 'stat-row' }, h('span', { text: 'Stages' }), h('span', { text: String(project.stages.length) })),
     ));
+  }
+
+  /**
+   * What this fighter's class actually installs, in a fight.
+   *
+   * A maker who fits a move in the Database needs to see the result next to the
+   * fighter it belongs to - otherwise the only way to discover that a socket is
+   * empty is to lose a match and wonder which input did nothing.
+   */
+  private classSummary(fighter: Fighter | undefined): HTMLElement {
+    if (!fighter) return h('div');
+    const project = this.ctx.project;
+    const actor = project.actors.find((candidate) => candidate.fighterId === fighter.id);
+    const cls = actor ? project.classes.find((candidate) => candidate.id === actor.classId) : undefined;
+    if (!cls) {
+      return h('div', { class: 'field-hint', text: 'No class: this fighter fights with its own movelist only. Assign a class to an actor in the Database to give it class inputs.' });
+    }
+    const list = classMovelist(cls, fighter.moves);
+    return h('div', { style: { marginTop: '10px' } },
+      h('div', { class: 'inline-row', style: { justifyContent: 'space-between' } },
+        h('strong', { style: { fontSize: '12px' }, text: `${cls.name} mechanics` }),
+        h('span', { class: 'badge', text: `${list.length} move${list.length === 1 ? '' : 's'}` }),
+      ),
+      list.length === 0
+        ? h('p', { class: 'field-hint', text: `${fighter.displayName} has no moves fitted to ${cls.name}. Open Database → Classes to fit them.` })
+        : h('div', { class: 'class-movelist' }, ...list.map((line) => h('div', { class: 'class-movelist-line', text: line }))),
+    );
   }
 
   /* --------------------------------- import ------------------------------- */

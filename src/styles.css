@@ -2557,3 +2557,157 @@ select.input {
     display: none;
   }
 }
+
+/* ========================= CLASS MECHANICS ==============================
+   The class designer reads as two panels because the split is the feature: the
+   left owns the input, the right owns the move answering it. Kin to the embed
+   tables above, but taller - a mechanics row carries a name, a motion and a
+   button family, and each fitted move is its own line. */
+
+.entry-sub {
+  display: block;
+  width: 100%;
+  margin-top: 2px;
+  font-size: 9.5px;
+  color: var(--muted-2);
+  white-space: nowrap;
+  overflow: hidden;
+  text-overflow: ellipsis;
+}
+
+.badge.warn { background: rgba(224, 163, 58, 0.16); color: #f2d6a2; }
+
+.mechanic-row {
+  position: relative;
+  padding: 10px 11px;
+  margin-bottom: 8px;
+  border: 1px solid var(--border-soft);
+  border-radius: 8px;
+  background: rgba(255, 255, 255, 0.018);
+}
+.mechanic-row-head {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  margin-bottom: 8px;
+}
+.mechanic-index {
+  display: grid;
+  place-items: center;
+  width: 20px;
+  height: 20px;
+  border-radius: 5px;
+  background: rgba(240, 162, 58, 0.16);
+  color: #ffd48c;
+  font-size: 10.5px;
+  font-weight: 700;
+}
+.mechanic-notation {
+  font-family: 'JetBrains Mono', ui-monospace, monospace;
+  font-size: 11px;
+  color: #ffd48c;
+  letter-spacing: 0.06em;
+}
+.mechanic-key {
+  margin-left: auto;
+  font-family: 'JetBrains Mono', ui-monospace, monospace;
+  font-size: 9.5px;
+  color: var(--muted-2);
+}
+.mechanic-row-actions {
+  position: absolute;
+  top: 6px;
+  right: 6px;
+  display: flex;
+  gap: 2px;
+}
+.mechanic-row .mechanic-row-head { padding-right: 52px; }
+
+.mechanic-move {
+  padding: 9px 11px;
+  margin-bottom: 8px;
+  border: 1px solid var(--border-soft);
+  border-radius: 8px;
+}
+.mechanic-move-head {
+  display: flex;
+  align-items: center;
+  gap: 9px;
+  margin-bottom: 7px;
+}
+.mechanic-move-head strong { font-size: 12.5px; }
+.mechanic-move-head .badge { margin-left: auto; }
+.mechanic-move-row {
+  display: grid;
+  grid-template-columns: 92px minmax(0, 1fr) 86px 44px 30px;
+  align-items: end;
+  gap: 8px;
+  padding: 5px 0;
+  border-top: 1px solid rgba(255, 255, 255, 0.035);
+}
+.mechanic-move-row:first-of-type { border-top: none; }
+.mechanic-button {
+  font-size: 10.5px;
+  color: var(--muted);
+  padding-bottom: 7px;
+  white-space: nowrap;
+  overflow: hidden;
+  text-overflow: ellipsis;
+}
+
+.class-movelist {
+  display: flex;
+  flex-direction: column;
+  gap: 3px;
+  margin-top: 7px;
+  font-family: 'JetBrains Mono', ui-monospace, monospace;
+  font-size: 10.5px;
+}
+.class-movelist-line {
+  padding: 5px 8px;
+  border-radius: 5px;
+  background: rgba(255, 255, 255, 0.035);
+  color: #cfdaea;
+}
+.mechanic-move-row.unfitted {
+  grid-template-columns: 92px minmax(0, 1fr) auto;
+  align-items: center;
+}
+.mechanic-unfitted {
+  font-size: 11px;
+  color: var(--muted-2);
+  font-style: italic;
+}
+
+.preset-grid {
+  display: grid;
+  grid-template-columns: 1fr 1fr;
+  gap: 10px;
+}
+.preset-card {
+  cursor: pointer;
+  padding: 12px 13px;
+  border: 1px solid var(--border-soft);
+  border-radius: 8px;
+  background: rgba(255, 255, 255, 0.02);
+  transition: border-color 0.14s, background 0.14s;
+}
+.preset-card:hover { border-color: rgba(240, 162, 58, 0.45); }
+.preset-card.active {
+  border-color: rgba(240, 162, 58, 0.75);
+  background: rgba(240, 162, 58, 0.07);
+}
+.preset-card-head {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 8px;
+  margin-bottom: 4px;
+}
+.preset-card-head strong { font-size: 13px; color: #f3f6fd; }
+.preset-card-sub {
+  margin: 0 0 8px;
+  font-size: 11px;
+  line-height: 1.5;
+  color: var(--muted);
+}

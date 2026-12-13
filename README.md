@@ -41,7 +41,8 @@ On first launch the welcome screen offers three starting points:
 * **Common Events** – shared command lists with autorun/parallel triggers.
 * **Database** – actors, classes, skills, items, weapons, armors, enemies,
   troops, states, system terms and battle options (rounds, timer, difficulty,
-  gauntlet behaviour, game-over rule).
+  gauntlet behaviour, game-over rule). Classes carry **mechanics** – see
+  [Classes and mechanics](#classes-and-mechanics).
 * **Assets** – import images/audio, inspect generated sprite sheets and tilesets.
 * **Fight Lab** – fighter and stage creator, versus test runner, and MUGEN
   import (DEF, SFF v1/v2, AIR, CNS, CMD, ACT). *Import MUGEN → Bundled samples*
@@ -54,6 +55,56 @@ On first launch the welcome screen offers three starting points:
 
 **Playtest:** `F5` (from the title screen) or `F6` (from the current map),
 `Shift+F5` or *Game → Stop* to return to the editor. Saves are autosaved.
+
+## Classes and mechanics
+
+A class in this maker is a fighting-game *language*, not just a stat block. It
+owns **how** a move is performed; the character owns **which** move comes out.
+
+That split is the whole design, and it is visible in the Database:
+
+| | Owned by the class | Owned by the character |
+| --- | --- | --- |
+| Quarter circle forward + punch | ✔ the input | |
+| "Ember Palm", state 1000, fires a projectile | | ✔ the move |
+| Full circle + kick | ✔ the input | |
+| "Hip Throw", state 1200, ends in a grab | | ✔ the move |
+
+So two characters can inherit the same Brawler class and throw completely
+different fireballs, and a Caster can answer a quarter circle with an ice ball
+while its charged input throws a fireball. Nothing about the class has to change.
+
+### Mechanics
+Each mechanic is a named **socket** on the class:
+
+* **Motion** – picked from a library rather than typed: quarter circle forward
+  or back, forward + quarter circle forward (dragon punch), half circles, full
+  circles, charge back-then-forward, charge down-then-up, double quarter
+  circles, dashes and holds. The editor shows each as notation
+  (`↓ ↘ →`, `← →`) and writes the MUGEN tokens the input matcher already
+  understands.
+* **Buttons** – punches (x/y/z), kicks (a/b/c), or none for a hold motion.
+* **Variants** – one per strength, or a single move for a super.
+
+The socket key is derived from the motion and button, never hand-written, so
+editing a class can never silently orphan the moves fitted to it.
+
+### Moves fitted by character
+The right-hand panel of the class editor is per character, because that is where
+the state lives. Each strength of each socket takes a name and a fighter state;
+anything left unfitted simply does not fire, and says so in the editor.
+
+Fitting happens per duel too: `applyClass` builds a new fighter record whose
+command list and state -1 gain the class's moves, leaving the character's own
+movelist untouched. A MUGEN character's `QCF_x` keeps working, and a native
+fighter keeps its punches. Class commands are namespaced (`class_qcf_punch_x`)
+and prepended to state -1, so a completed motion outranks the plain button press
+that shares its key – the same ordering MUGEN characters use.
+
+**Try it:** the demo project's Ari (Vanguard) fires on `↓ ↘ → + X`, leaps on
+`→ ↓ ↘ → + X` and travels on `↓ ↙ ← + A`; Mira (Arcanist) answers the same
+quarter circle with her own spell and adds a charge move. Both are visible in
+*Database → Classes* and on the Fight Lab's versus panel.
 
 ### Playtest controls
 

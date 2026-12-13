@@ -382,6 +382,19 @@ export interface ClassDef {
   expBase: number;
   expGrowth: number;
   skills: { level: number; skillId: number }[];
+  /**
+   * The class's fighting mechanics: the inputs it teaches.
+   *
+   * A class owns *how* a move is activated (quarter circle + punch, charge back
+   * then forward, 360 + kick) but never which move comes out. Each mechanic is a
+   * named socket, and a character that inherits the class fills the socket with
+   * one of its own states - see {@link Fighter.moves} and `data/mechanics`.
+   *
+   * Optional so projects and MUGEN imports from before classes had mechanics
+   * load unchanged: an absent list means "stat block only", and the editor
+   * treats a class with no mechanics as one that grants no special inputs.
+   */
+  mechanics?: import('./mechanics').ClassMechanic[];
 }
 
 export interface Skill {
@@ -748,6 +761,20 @@ export interface Fighter {
    */
   sounds?: Record<string, FighterSound>;
   ai: FighterAI;
+  /**
+   * Moves fitted to the sockets of this fighter's class.
+   *
+   * The class supplies the motion (say "quarter circle forward + punch"); these
+   * entries say which of this character's states answers it, per strength
+   * button. Stored on the fighter rather than the class so two characters can
+   * inherit the same class and throw entirely different fireballs, and so a
+   * MUGEN import keeps its own movelist untouched.
+   *
+   * A move whose `mechanicKey` is no longer on the class stays here - switching
+   * class must not destroy authoring - and is reported as orphaned in the
+   * editor instead of firing.
+   */
+  moves?: import('./mechanics').CharacterMove[];
   /** MUGEN constants (data section and constants) used by expressions. */
   constants: Record<string, number>;
   warnings: string[];

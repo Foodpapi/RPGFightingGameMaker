@@ -17,6 +17,7 @@ import { button, h, icon, iconButton } from '../ui';
 import { GameAudio } from './audio';
 import { BattleOutcome } from './interpreter';
 import { GameSession } from './state';
+import { applyClass } from '../data/classMoves';
 
 export interface BattleHost {
   project: Project;
@@ -388,9 +389,25 @@ export class BattleSession {
   /* ---------------------------------- duels ------------------------------- */
 
   private fighterFor(fighterId: string | undefined): Fighter {
-    return this.project.fighters.find((fighter) => fighter.id === fighterId)
+    const base = this.project.fighters.find((fighter) => fighter.id === fighterId)
       ?? this.project.fighters[0]
       ?? createNativeFighter({ id: 'battle_fallback', name: 'Fighter', displayName: 'Fighter', palette: 'azure', archetype: 'brawler' });
+    return this.withActorClass(base);
+  }
+
+  /**
+   * Give a fighter the mechanics of the class whose actor uses it.
+   *
+   * A class owns the inputs and the character owns the states, so the join has
+   * to happen per duel: the same fighter record can be shared by two actors in
+   * different classes, and `applyClass` returns a new record rather than
+   * mutating that shared one. Enemy sides are left alone - an enemy's movelist
+   * is its own, and there is no actor class to inherit there.
+   */
+  private withActorClass(fighter: Fighter): Fighter {
+    const actor = this.project.actors.find((candidate) => candidate.fighterId === fighter.id);
+    const cls = actor ? this.project.classes.find((candidate) => candidate.id === actor.classId) : undefined;
+    return applyClass(fighter, cls);
   }
 
   private runDuel(): Promise<'win' | 'lose' | 'escape'> {

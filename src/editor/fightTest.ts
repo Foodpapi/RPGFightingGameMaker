@@ -9,6 +9,20 @@ import { FightRenderer, preloadFighterImages } from '../fight/render';
 import { FightKeyboard, P1_CONTROLS, P2_CONTROLS } from '../fight/input';
 import { FightAudio } from '../fight/audio';
 import { button, h, iconButton } from '../ui';
+import { applyClass } from '../data/classMoves';
+
+/**
+ * Give a lab side the mechanics of the class its actor owns.
+ *
+ * Matches `BattleSession`, which does the same join per duel: the class owns the
+ * inputs and the character owns the states, so the merge is a per-fight step and
+ * never written back into the project's fighter record.
+ */
+function withClass(project: Project, fighter: Fighter): Fighter {
+  const actor = project.actors.find((candidate) => candidate.fighterId === fighter.id);
+  const cls = actor ? project.classes.find((candidate) => candidate.id === actor.classId) : undefined;
+  return applyClass(fighter, cls);
+}
 
 export interface FightTestHandle {
   close(): void;
@@ -47,11 +61,16 @@ export function launchFightTest(
   const canvas = h('canvas');
   const renderer = new FightRenderer(canvas);
   preloadFighterImages([p1, p2]);
+  /* The lab is where a maker tests what they authored, so the duel has to run
+     with exactly the moves a real battle installs - otherwise a class move that
+     works in the Database appears broken here, or the reverse. */
+  const sideOne = withClass(project, p1);
+  const sideTwo = withClass(project, p2);
   let engine = new FightEngine({
     stage,
     sides: [
-      { fighter: p1, ai: false, name: p1.displayName },
-      { fighter: p2, ai: true, name: p2.displayName },
+      { fighter: sideOne, ai: false, name: sideOne.displayName },
+      { fighter: sideTwo, ai: true, name: sideTwo.displayName },
     ],
     rounds: 1,
     timerSeconds: Math.max(30, project.system.battleTimer || 99),
@@ -79,8 +98,8 @@ export function launchFightTest(
     engine = new FightEngine({
       stage,
       sides: [
-        { fighter: p1, ai: false, name: p1.displayName },
-        { fighter: p2, ai: cpu, name: p2.displayName },
+        { fighter: sideOne, ai: false, name: sideOne.displayName },
+        { fighter: sideTwo, ai: cpu, name: sideTwo.displayName },
       ],
       rounds: 1,
       timerSeconds: Math.max(30, project.system.battleTimer || 99),
