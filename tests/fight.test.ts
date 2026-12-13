@@ -150,3 +150,95 @@ attr = S, NA
     expect(cns.states[0].controllers[0].triggers).toEqual(['time = 2']);
   });
 });
+
+/* --------------------------- controller semantics ------------------------- */
+
+/**
+ * MUGEN authors horizontal motion relative to the way the fighter faces: +x is
+ * "towards the opponent". Reading `PosAdd x = 20` as a screen-space delta threw
+ * a fighter *away* from his target whenever he attacked while facing left, so
+ * KFM's Kung Fu Palm appeared to stand still and get shoved backwards instead of
+ * lunging. These tests pin the conversion in both directions.
+ */
+describe('facing-relative movement controllers', () => {
+  const stageAt = (): FightStage => nativeStage();
+
+  /** A fighter whose own states use the movement controllers under test. */
+  const mover = () => {
+    const fighter = createNativeFighter({ name: 'Mover', palette: 'azure' });
+    const cns = parseCns([
+      `[Statedef 1000]
+type = S
+movetype = A
+physics = S
+anim = 0
+ctrl = 0
+[State 1000, Step]
+type = PosAdd
+trigger1 = AnimElem = 1
+x = 20
+[State 1000, Dash]
+type = VelSet
+trigger1 = Time = 0
+x = 4
+`,
+    ]);
+    const extra = cns.states.find((state) => state.id === 1000)!;
+    fighter.states = [...fighter.states.filter((state) => state.id !== 1000), extra];
+    return fighter;
+  };
+
+  const build = () => {
+    const engine = new FightEngine({
+      stage: stageAt(),
+      sides: [{ fighter: mover(), ai: false }, { fighter: createNativeFighter({ name: 'Target', palette: 'crimson' }), ai: false }],
+      rounds: 1,
+      timerSeconds: 30,
+      autoStart: true,
+    });
+    for (let i = 0; i < 130; i++) engine.update(neutral(), neutral());
+    return engine;
+  };
+
+  it('steps towards the opponent whichever way the fighter faces', () => {
+    const measure = (facingRight: boolean): number => {
+      const engine = build();
+      const attacker = engine.fighters[0];
+      const target = engine.fighters[1];
+      // Place the opponent on the side that makes the attacker face that way.
+      attacker.x = facingRight ? 300 : 500;
+      target.x = facingRight ? 600 : 200;
+      engine.update(neutral(), neutral());
+      expect(attacker.facing).toBe(facingRight ? 1 : -1);
+      const before = attacker.x;
+      attacker.setState(1000, true);
+      engine.update(neutral(), neutral());
+      // A 20-unit step converted into screen space: forwards is +x when facing
+      // right and -x when facing left.
+      return attacker.x - before;
+    };
+    expect(measure(true)).toBeGreaterThan(0);
+    expect(measure(false)).toBeLessThan(0);
+    // The two directions are the same distance in world units.
+    expect(Math.abs(measure(true))).toBeCloseTo(Math.abs(measure(false)), 6);
+  });
+
+  it('dashes forwards, not backwards, when facing left', () => {
+    const direction = (facingRight: boolean): number => {
+      const engine = build();
+      const attacker = engine.fighters[0];
+      const target = engine.fighters[1];
+      attacker.x = facingRight ? 300 : 500;
+      target.x = facingRight ? 600 : 200;
+      engine.update(neutral(), neutral());
+      expect(attacker.facing).toBe(facingRight ? 1 : -1);
+      attacker.setState(1000, true);
+      engine.update(neutral(), neutral());
+      // `VelSet x = 4` is "four units forwards", so the velocity is signed by
+      // the way the fighter faces: +4 facing right, -4 facing left.
+      return attacker.vx;
+    };
+    expect(direction(true)).toBeGreaterThan(0);
+    expect(direction(false)).toBeLessThan(0);
+  });
+});

@@ -682,6 +682,118 @@ describe.skipIf(!existsSync(KFM_DIR))('Kung Fu Man 720 sample', () => {
 
   /* ----------------------------------------------------------------- throw */
 
+  /* ----------------------------------------------------------- crouch cycle */
+
+  // KFM's crouching punch ends with `ChangeState -> 11` (the held crouch in
+  // common1.cns), so the fighter hands himself to a state the engine's own
+  // locomotion has to own. It only drove 0/10/20/21, which made 11 a dead end:
+  // after any crouching attack he stayed crouched for the rest of the round,
+  // whatever the stick was doing.
+  it('stands back up after a crouching punch', () => {
+    const kfm = importFile().value;
+    const engine = new FightEngine({
+      stage: stage(),
+      sides: [{ fighter: kfm, ai: false }, { fighter: createNativeFighter({ name: 'Dummy', palette: 'crimson' }), ai: false }],
+      rounds: 1,
+      timerSeconds: 90,
+      autoStart: true,
+    });
+    for (let i = 0; i < 130; i++) engine.update(neutral(), neutral());
+    const fighter = engine.fighters[0];
+    fighter.x = 250;
+    engine.fighters[1].x = 600;
+    const crouch = { ...neutral(), down: true };
+
+    // Crouch, throw the crouching light punch, and keep holding down.
+    for (let i = 0; i < 4; i++) engine.update(crouch, neutral());
+    engine.update({ ...crouch, buttons: ['x'] }, neutral());
+    let sawCrouchState = false;
+    for (let i = 0; i < 90; i++) {
+      engine.update(crouch, neutral());
+      // 400 is the punch, 11 the held crouch it hands over to.
+      if (fighter.stateNo === 11) sawCrouchState = true;
+    }
+    expect(sawCrouchState, 'the punch should hand over to the held crouch').toBe(true);
+    // Still crouched while down is held: that part is correct.
+    expect(fighter.stateNo).toBe(11);
+    expect(fighter.statetype).toBe('C');
+
+    // Let go: he has to stand up, through 12 and back to 0.
+    let stood = false;
+    for (let i = 0; i < 30 && !stood; i++) {
+      engine.update(neutral(), neutral());
+      if (fighter.stateNo === 0 && fighter.statetype === 'S') stood = true;
+    }
+    expect(stood, 'releasing down should stand him back up').toBe(true);
+  });
+
+  it('crouches through the common 10 -> 11 -> 12 cycle', () => {
+    const engine = new FightEngine({
+      stage: stage(),
+      sides: [{ fighter: importFile().value, ai: false }, { fighter: createNativeFighter({ name: 'Dummy', palette: 'crimson' }), ai: false }],
+      rounds: 1,
+      timerSeconds: 90,
+      autoStart: true,
+    });
+    for (let i = 0; i < 130; i++) engine.update(neutral(), neutral());
+    const fighter = engine.fighters[0];
+    const seen: number[] = [];
+    for (let i = 0; i < 6; i++) {
+      engine.update({ ...neutral(), down: true }, neutral());
+      seen.push(fighter.stateNo);
+    }
+    // 10 is the way down (KFM's is a single frame), then the held crouch.
+    expect(seen[0]).toBe(10);
+    expect(seen[seen.length - 1]).toBe(11);
+    for (let i = 0; i < 10; i++) {
+      engine.update(neutral(), neutral());
+      seen.push(fighter.stateNo);
+    }
+    // Releasing down plays the rise (12) before standing.
+    expect(seen).toContain(12);
+    expect(fighter.stateNo).toBe(0);
+    // And the cycle is ordered: crouch down, hold, rise, stand.
+    expect(seen.indexOf(10)).toBeLessThan(seen.indexOf(11));
+    expect(seen.indexOf(11)).toBeLessThan(seen.indexOf(12));
+    expect(seen.lastIndexOf(12)).toBeLessThan(seen.length - 1);
+  });
+
+  /* ------------------------------------------------------ facing-relative -- */
+
+  // MUGEN authors `PosAdd`/`VelSet` x as *forward*, so KFM's Kung Fu Palm
+  // (state 1000) has to lunge towards his opponent whichever way he faces. Read
+  // as a raw screen delta it threw him backwards whenever he faced left, which
+  // looked exactly like the move standing still and then drifting away.
+  it("lunges towards the opponent with the Kung Fu Palm, in both directions", () => {
+    const travel = (facingRight: boolean): number => {
+      const engine = new FightEngine({
+        stage: stage(),
+        sides: [{ fighter: importFile().value, ai: false }, { fighter: createNativeFighter({ name: 'Dummy', palette: 'crimson' }), ai: false }],
+        rounds: 1,
+        timerSeconds: 90,
+        autoStart: true,
+      });
+      for (let i = 0; i < 130; i++) engine.update(neutral(), neutral());
+      const fighter = engine.fighters[0];
+      const dummy = engine.fighters[1];
+      fighter.x = facingRight ? 280 : 560;
+      dummy.x = facingRight ? 700 : 140;
+      engine.update(neutral(), neutral());
+      expect(fighter.facing).toBe(facingRight ? 1 : -1);
+      const before = fighter.x;
+      fighter.setState(1000, true);
+      // The whole palm: the PosAdds all fire inside its animation.
+      for (let i = 0; i < 40; i++) engine.update(neutral(), neutral());
+      return fighter.x - before;
+    };
+    const right = travel(true);
+    const left = travel(false);
+    expect(right, 'facing right, the palm moves him towards +x').toBeGreaterThan(20);
+    expect(left, 'facing left, the palm moves him towards -x').toBeLessThan(-20);
+    // Symmetric: the same move covers the same distance either way.
+    expect(Math.abs(right + left)).toBeLessThan(1);
+  });
+
   it('runs KFM\'s throw: close-range y grabs and the victim runs his state 820', () => {
     const kfm = importFile().value;
     const engine = new FightEngine({

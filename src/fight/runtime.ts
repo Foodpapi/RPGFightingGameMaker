@@ -434,6 +434,16 @@ export function emptyInput(): InputSnapshot {
  */
 const GUARD_STATES = new Set([120, 130, 131, 132, 140, 150, 151, 152, 153, 154, 155]);
 
+/**
+ * The common1.cns states a fighter can walk, jump, crouch and rise out of.
+ *
+ * 0 is standing, 20/21 are the walks. 10 is crouching down, 11 is held crouch
+ * and 12 is standing back up: a character's own states can hand the fighter to
+ * any of them (KFM's crouching punch ends in 11), so leaving 11 out left the
+ * fighter stuck crouched with no way to stand.
+ */
+const STANDING_STATES = new Set([0, 10, 11, 12, 20, 21]);
+
 const ENGINE_STATES: Record<number, Omit<FighterState, 'id'>> = {
   0: { name: 'Stand', type: 'S', moveType: 'I', physics: 'S', anim: 0, ctrl: true, controllers: [] },
   10: { name: 'Crouch', type: 'C', moveType: 'I', physics: 'S', anim: 10, ctrl: true, controllers: [] },
@@ -2249,6 +2259,15 @@ export class FighterRuntime {
     }
   }
 
+  /**
+   * A character's X deltas and velocities are authored relative to the way it
+   * faces: +x is towards the opponent. The world itself is screen-space, so
+   * every controller that moves the fighter horizontally converts on the way in.
+   */
+  private forward(value: number): number {
+    return value * this.facing;
+  }
+
   private executeController(
     controller: StateController,
     context: TriggerContext,
@@ -2348,29 +2367,37 @@ export class FighterRuntime {
         this.sprPriority = Math.round(number('value', this.sprPriority));
         return false;
       }
+      /* Position and velocity X are *forward* in MUGEN, not screen-right. A
+         character authors `x = 20` on a lunge meaning "20 towards the opponent",
+         so the value is mirrored by `facing` on the way in. Reading it as a
+         screen delta threw a fighter backwards every time he attacked while
+         facing left: KFM's Kung Fu Palm shoved him away from his target by
+         exactly the distance it should have carried him towards it. */
       case 'velset':
-        if (get('x') !== undefined) this.vx = length('x');
+        if (get('x') !== undefined) this.vx = this.forward(length('x'));
         if (get('y') !== undefined) this.vy = length('y');
         if (get('value') !== undefined) {
           const values = lengths('value');
-          this.vx = values[0] ?? 0;
+          this.vx = this.forward(values[0] ?? 0);
           this.vy = values[1] ?? 0;
         }
         return false;
       case 'veladd':
-        this.vx += length('x');
+        this.vx += this.forward(length('x'));
         this.vy += length('y');
         return false;
       case 'velmul':
+        // Multiplication is direction-agnostic: scaling both components is the
+        // same whichever way the fighter faces.
         this.vx *= number('x', 1);
         this.vy *= number('y', 1);
         return false;
       case 'posset':
-        if (get('x') !== undefined) this.x = length('x');
+        if (get('x') !== undefined) this.x = this.forward(length('x'));
         if (get('y') !== undefined) this.y = length('y');
         return false;
       case 'posadd':
-        this.x += length('x');
+        this.x += this.forward(length('x'));
         this.y += length('y');
         return false;
       case 'posfreeze':
@@ -3178,7 +3205,14 @@ export class FighterRuntime {
       return;
     }
     if (!this.ctrl || this.movetype !== 'I' || this.statetype === 'A' || !this.grounded) return;
-    if (this.stateNo !== 0 && this.stateNo !== 10 && this.stateNo !== 20 && this.stateNo !== 21) return;
+    /* States 11 (crouch) and 12 (crouch to stand) are part of common1.cns and a
+       character can hand itself over to them: KFM's crouching punch ends with
+       `ChangeState -> 11`, which used to be a dead end because only 0/10/20/21
+       were drivable. The fighter then sat in the crouch forever, whatever the
+       player did with the stick. Both are "holding a stance" states, so they
+       get the same down/forward/back handling, and releasing down walks 11 back
+       out through 12 to standing. */
+    if (!STANDING_STATES.has(this.stateNo)) return;
 
     /* Guarding is a state, not a flag. MUGEN's system logic enters the guard
        start (120) when the player holds back with an attack coming in
@@ -3209,14 +3243,38 @@ export class FighterRuntime {
       return;
     }
 
+    /* Crouching is a three-state cycle in common1.cns: 10 is the way down, 11
+       is the held crouch and 12 the way back up. Playing them through instead of
+       jumping straight to 10 means a crouch is actually animated, and a fighter
+       who arrives in 11 (crouch punch, command normals) can leave it again. */
     if (down) {
-      if (this.stateNo !== 10) this.setState(10, true);
+      /* 10 is the way down and 11 is the held crouch. A character can give
+         itself a one-frame crouch animation (KFM's is a single frame), so 10
+         only hands over once it has actually played: changing it immediately
+         would restart the animation on every tick. */
+      if (this.stateNo === 10) {
+        if (this.animEnded) this.setState(11, true);
+      } else if (this.stateNo !== 11) {
+        this.setState(10, true);
+      }
       this.vx = 0;
       return;
     }
 
-    if (this.stateNo === 10 && !down) {
-      this.setState(0, true);
+    if (this.stateNo === 10 || this.stateNo === 11) {
+      /* Releasing down stands the fighter back up: from the held crouch that is
+         state 12, and from the way down it is simply the state it came from. */
+      this.setState(this.stateNo === 11 ? 12 : 0, true);
+      this.vx = 0;
+      return;
+    }
+
+    /* State 12 plays the rise, then drops back into the neutral handling so the
+       player can already walk, jump or block out of it exactly as MUGEN does. */
+    if (this.stateNo === 12) {
+      if (this.animEnded) this.setState(0, true);
+      this.vx = 0;
+      return;
     }
 
     if (forward && !back) {
@@ -3227,7 +3285,7 @@ export class FighterRuntime {
       this.vx = -this.fighter.stats.walkBack * this.facing;
     } else {
       if (this.stateNo === 20 || this.stateNo === 21) this.setState(0, true);
-      if (this.stateNo === 0 || this.stateNo === 10) this.vx = 0;
+      if (this.stateNo === 0) this.vx = 0;
     }
   }
 

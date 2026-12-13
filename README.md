@@ -154,6 +154,14 @@ left exactly where it was.
   velocities, gravity, projectile and spark offsets, and the distance triggers
   such as `p2bodydist`). Kung Fu Man 720 declares 1280x720, so he is imported at
   one third scale and plays at the same reach and jump arc as a native fighter.
+* Horizontal motion is authored *forwards*. `PosAdd`, `VelSet`, `VelAdd` and
+  `PosSet` take an x that means "towards the opponent", so the value is signed
+  by the fighter's facing on the way in. Reading it as a raw screen delta made
+  every lunge push a left-facing fighter away from his target - the engine's
+  logs looked correct while the move visibly stood still.
+* The common crouch cycle (10 down, 11 held, 12 up) is engine-driven, so a
+  character can hand itself to state 11 from its own attack (KFM's crouching
+  punch does) and still stand back up when the stick is released.
 * Command parsing follows MUGEN: lower-case `b`/`z` are buttons while `B` is
   back, a simultaneous press such as `x+y` is one step, `F, F` is a double tap
   (holding forward walks, it does not run), and repeated `trigger1` lines are
@@ -372,6 +380,11 @@ Visual evidence:
   order the renderer uses, one real sprite per layer, with the `sprpriority < 0`
   layers on a distinctly tinted band. "Effects draw behind the fighter" is a
   claim about a picture, so the sheet has to contain the picture.
+* `npm run evidence:movement` writes `docs/palm-lunge.png` - KFM's Kung Fu Palm
+  played towards the left and towards the right, plotted as position over time
+  with "towards the opponent" always up. A move that stood still would draw a
+  flat line and a facing-relative delta applied backwards would slope the wrong
+  way; the two panels are identical because the lunge is symmetric.
 * `npm run evidence:framing` writes `docs/fight-framing.png` and prints the
   screen rectangle each fighter occupies. The camera's numbers were all healthy
   while the sample character was drawn 1272px tall on a 540px canvas with his

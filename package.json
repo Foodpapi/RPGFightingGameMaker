@@ -21,6 +21,7 @@
     "evidence:afterimage": "node scripts/render-afterimage-evidence.mjs",
     "evidence:explod": "node scripts/render-explod-order-evidence.mjs",
     "evidence:framing": "node scripts/fight-framing.mjs --png docs/fight-framing.png",
+    "evidence:movement": "node scripts/movement-evidence.mjs --png docs/palm-lunge.png",
     "gen:samples": "node scripts/gen-sample-assets.mjs",
     "package:desktop": "node scripts/package-desktop.mjs",
     "package:desktop:all": "node scripts/package-desktop.mjs --all"
