@@ -9,10 +9,29 @@ export interface DesktopBridge {
   deleteProject(id: string): Promise<{ ok: boolean }>;
   exportProject(project: Project): Promise<{ ok: boolean; path?: string }>;
   importProject(): Promise<{ ok: boolean; project?: Project }>;
+  /** Package the playable HTML export as a Windows or Linux desktop build. */
+  exportGame?(request: GameExportRequest): Promise<GameExportResult>;
+  /** Progress lines while a desktop build is being packaged. */
+  onGameExportProgress?(callback: (message: string) => void): () => void;
   openExternal(url: string): Promise<boolean>;
   /** Ask the project browser to open its New Project dialog. */
   openNewProject?(): void;
   onMenu(channel: string, callback: () => void): () => void;
+}
+
+export interface GameExportRequest {
+  /** The standalone HTML export, with the project already inlined. */
+  html: string;
+  name: string;
+  platform: 'win32' | 'linux';
+}
+
+export interface GameExportResult {
+  ok: boolean;
+  /** Where the zipped build was written. */
+  path?: string;
+  error?: string;
+  canceled?: boolean;
 }
 
 export interface ProjectSummary {

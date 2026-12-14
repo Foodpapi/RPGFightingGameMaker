@@ -1,5 +1,5 @@
 import { zlibSync } from 'fflate';
-import { bytesToDataUrl, clamp } from '../util';
+import { bytesToDataUrl, clamp } from '../util.ts';
 
 /* ------------------------------------------------------------------ *
  * Tiny dependency-free raster canvas + PNG encoder.
@@ -47,7 +47,7 @@ function concat(chunks: Uint8Array[]): Uint8Array {
 }
 
 /** Encode straight (non-premultiplied) RGBA pixels as a PNG. */
-export function encodePng(width: number, height: number, rgba: Uint8Array): Uint8Array {
+export function encodePng(width: number, height: number, rgba: Uint8Array, options?: { level?: 0 | 1 | 2 | 3 | 4 | 5 | 6 | 7 | 8 | 9 }): Uint8Array {
   const signature = new Uint8Array([137, 80, 78, 71, 13, 10, 26, 10]);
   const ihdr = new Uint8Array(13);
   const dv = new DataView(ihdr.buffer);
@@ -61,14 +61,51 @@ export function encodePng(width: number, height: number, rgba: Uint8Array): Uint
 
   const stride = width * 4;
   const scanlines = new Uint8Array((stride + 1) * height);
+  const candidate = new Uint8Array(stride);
+  const bestLine = new Uint8Array(stride);
+  const filterRow = (filter: number, row: number): void => {
+    const y = row * stride;
+    const up = y >= stride ? y - stride : -1;
+    for (let x = 0; x < stride; x++) {
+      const a = x >= 4 ? rgba[y + x - 4] : 0;
+      const b = up >= 0 ? rgba[up + x] : 0;
+      const c = up >= 0 && x >= 4 ? rgba[up + x - 4] : 0;
+      const value = rgba[y + x];
+      if (filter === 0) candidate[x] = value;
+      else if (filter === 1) candidate[x] = (value - a) & 0xff;
+      else if (filter === 2) candidate[x] = (value - b) & 0xff;
+      else if (filter === 3) candidate[x] = (value - ((a + b) >> 1)) & 0xff;
+      else {
+        const p = a + b - c;
+        const pa = Math.abs(p - a);
+        const pb = Math.abs(p - b);
+        const pc = Math.abs(p - c);
+        candidate[x] = (value - (pa <= pb && pa <= pc ? a : pb <= pc ? b : c)) & 0xff;
+      }
+    }
+  };
   for (let y = 0; y < height; y++) {
-    scanlines[y * (stride + 1)] = 0;
-    scanlines.set(rgba.subarray(y * stride, y * stride + stride), y * (stride + 1) + 1);
+    // Standard heuristic: keep the filter with the smallest sum of absolute
+    // signed residuals. Up and Paeth dominate on sprite art.
+    let bestFilter = 0;
+    let bestScore = Infinity;
+    for (const filter of [0, 1, 2, 4]) {
+      filterRow(filter, y);
+      let score = 0;
+      for (let i = 0; i < stride; i++) score += candidate[i] < 128 ? candidate[i] : 256 - candidate[i];
+      if (score < bestScore) {
+        bestScore = score;
+        bestFilter = filter;
+        bestLine.set(candidate);
+      }
+    }
+    scanlines[y * (stride + 1)] = bestFilter;
+    scanlines.set(bestLine, y * (stride + 1) + 1);
   }
   // Sprites are imported hundreds at a time (a full MUGEN character sheet is
   // ~25M pixels), where level 9 costs seconds for a few percent of size.
   // Level 6 keeps the payload compact while making imports feel instant.
-  const compressed = zlibSync(scanlines, { level: 6 });
+  const compressed = zlibSync(scanlines, { level: options?.level ?? 6 });
   return concat([
     signature,
     pngChunk('IHDR', ihdr),

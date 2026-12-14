@@ -191,6 +191,8 @@ export interface CharacterMove {
   state: number;
   /** Disabled moves keep their authoring but stop firing. */
   enabled: boolean;
+  /** The installed command only works while this game switch is on. */
+  requiredSwitch?: number;
 }
 
 /** A mechanic and the moves fitted to it, resolved for display or for play. */
@@ -250,6 +252,7 @@ export function commandFor(move: CharacterMove, mechanic: ClassMechanic): import
     motion: motionFor(mechanic, move.button),
     time: spec.time,
     bufferTime: spec.bufferTime,
+    ...(move.requiredSwitch ? { requiredSwitch: move.requiredSwitch } : {}),
   };
 }
 

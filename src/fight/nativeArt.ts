@@ -1,6 +1,6 @@
 import {
   AnimFrame, Box, Fighter, FighterAI, FighterAnimation, FighterCommand, FighterSprite,
-  FighterState, StateController, FighterStats,
+  FighterState, StateController, FighterStats, AnimalSpecies,
 } from '../data/types';
 import { Pix, RGBA, hex, darken, lighten, withAlpha } from '../data/png';
 import { getFighterPortrait } from '../data/art';
@@ -77,6 +77,24 @@ export const FIGHTER_STYLES = [
   { id: 'duelist', name: 'Duelist' },
 ];
 
+/* Animal fighters share the humanoid move set but get their own body plan:
+   a quadruped for beasts, a bird for winged monsters. The pose skeleton is
+   the same (it drives timing and the attack windows); only the drawing and
+   the hurt boxes differ. */
+export type { AnimalSpecies };
+export type FighterBodyPlan = 'humanoid' | 'quadruped' | 'bird';
+
+export const ANIMAL_SPECIES: { id: AnimalSpecies; name: string; plan: FighterBodyPlan }[] = [
+  { id: 'wolf', name: 'Wolf', plan: 'quadruped' },
+  { id: 'bear', name: 'Bear', plan: 'quadruped' },
+  { id: 'crow', name: 'Crow', plan: 'bird' },
+  { id: 'harpy', name: 'Harpy', plan: 'bird' },
+];
+
+export function speciesBodyPlan(species: AnimalSpecies): FighterBodyPlan {
+  return ANIMAL_SPECIES.find((entry) => entry.id === species)?.plan ?? 'humanoid';
+}
+
 export interface NativeFighterOptions {
   id?: string;
   name: string;
@@ -87,6 +105,8 @@ export interface NativeFighterOptions {
   description?: string;
   ai?: Partial<FighterAI>;
   stats?: Partial<FighterStats>;
+  /** Draw this fighter as a beast or bird instead of a humanoid. */
+  species?: AnimalSpecies;
 }
 
 type PoseBox = [number, number, number, number];
@@ -240,7 +260,22 @@ function victoryPose(phase: 0 | 1): Pose {
   });
 }
 
-function drawFighter(canvas: Pix, p: FighterPaletteColors, pose: Pose) {
+interface DrawnBoxes {
+  hurt: PoseBox;
+  attack: PoseBox[];
+}
+
+function drawFighter(canvas: Pix, p: FighterPaletteColors, pose: Pose, species?: AnimalSpecies): DrawnBoxes {
+  if (species) {
+    return speciesBodyPlan(species) === 'quadruped'
+      ? drawQuadruped(canvas, p, pose, species as 'wolf' | 'bear')
+      : drawBird(canvas, p, pose, species as 'crow' | 'harpy');
+  }
+  drawHumanoid(canvas, p, pose);
+  return { hurt: pose.hurt, attack: pose.attack ?? [] };
+}
+
+function drawHumanoid(canvas: Pix, p: FighterPaletteColors, pose: Pose): void {
   const AX = 56;
   const AY = 132;
   const skin = hex(p.skin);
@@ -448,6 +483,461 @@ function drawFighter(canvas: Pix, p: FighterPaletteColors, pose: Pose) {
   }
 }
 
+/* ------------------------------ animal bodies --------------------------- */
+
+interface QuadrupedStyle {
+  bulk: number;
+  leg: number;
+  headR: number;
+  snout: number;
+  ears: 'pointed' | 'round';
+  tail: 'bushy' | 'stub';
+}
+
+const QUADRUPED_STYLE: Record<'wolf' | 'bear', QuadrupedStyle> = {
+  wolf: { bulk: 18, leg: 5, headR: 9.5, snout: 10, ears: 'pointed', tail: 'bushy' },
+  bear: { bulk: 27, leg: 8, headR: 12, snout: 7, ears: 'round', tail: 'stub' },
+};
+
+interface BirdStyle {
+  bodyR: number;
+  headR: number;
+  tail: number;
+  crest: boolean;
+}
+
+const BIRD_STYLE: Record<'crow' | 'harpy', BirdStyle> = {
+  crow: { bodyR: 11, headR: 7.5, tail: 14, crest: false },
+  harpy: { bodyR: 15, headR: 9.5, tail: 20, crest: true },
+};
+
+const BEAST_OUT: RGBA = [18, 16, 22, 255];
+
+function bendJoint(a: [number, number], b: [number, number], amount: number): [number, number] {
+  const mid: [number, number] = [(a[0] + b[0]) / 2, (a[1] + b[1]) / 2];
+  const dx = b[0] - a[0];
+  const dy = b[1] - a[1];
+  const len = Math.hypot(dx, dy) || 1;
+  let nx = -dy / len;
+  let ny = dx / len;
+  if (nx < 0) { nx = -nx; ny = -ny; }
+  return [mid[0] + nx * amount, mid[1] + ny * amount];
+}
+
+/** Shrink a polygon toward its centroid, for a 2px outline under the fill. */
+function insetPolygon(points: [number, number][], amount = 2): [number, number][] {
+  const cx = points.reduce((sum, point) => sum + point[0], 0) / points.length;
+  const cy = points.reduce((sum, point) => sum + point[1], 0) / points.length;
+  return points.map(([x, y]) => {
+    const dx = x - cx;
+    const dy = y - cy;
+    const len = Math.hypot(dx, dy) || 1;
+    return [x - (dx / len) * amount, y - (dy / len) * amount] as [number, number];
+  });
+}
+
+/**
+ * A four-legged beast (wolf, bear). The humanoid pose skeleton is reused but
+ * read differently: the torso is the spine, hands are the front paws, feet are
+ * the hind paws. Attacks become bites and claw swipes, so the animals keep the
+ * fighting-game move list.
+ */
+function drawQuadruped(canvas: Pix, p: FighterPaletteColors, pose: Pose, species: 'wolf' | 'bear'): DrawnBoxes {
+  const AX = 56;
+  const AY = 132;
+  const style = QUADRUPED_STYLE[species];
+  const fur = hex(p.primary);
+  const furDark = hex(p.primaryDark);
+  const furLight = hex(p.secondary);
+  const claw = hex(p.accent);
+  const nose = hex(p.eyes);
+  const out = BEAST_OUT;
+  const P = (v: [number, number]): [number, number] => [AX + v[0], AY + v[1]];
+
+  const hip = pose.hip;
+  const angle = ((-12 - pose.lean * 0.45) * Math.PI) / 180;
+  const dir: [number, number] = [Math.cos(angle), Math.sin(angle)];
+  const front: [number, number] = [hip[0] + dir[0] * 34, hip[1] + dir[1] * 34];
+  const rear: [number, number] = [hip[0] - dir[0] * 30, hip[1] - dir[1] * 30];
+  const head: [number, number] = [front[0] + 13, front[1] - 9 + pose.headTilt * 0.5];
+
+  const pawF: [number, number] = [pose.handF[0] * 0.9, Math.min(2, pose.handF[1] + 71)];
+  const pawB: [number, number] = [pose.handB[0] * 0.85 - 5, Math.min(2, pose.handB[1] + 69)];
+  const rearF: [number, number] = [pose.footF[0] - 9, pose.footF[1]];
+  const rearB: [number, number] = [pose.footB[0] - 3, pose.footB[1]];
+
+  const shoulderF: [number, number] = [front[0] - 4, front[1] + 3];
+  const shoulderB: [number, number] = [front[0] - 11, front[1] + 5];
+  const hipF: [number, number] = [rear[0] + 5, rear[1] + 2];
+  const hipB: [number, number] = [rear[0] - 2, rear[1] + 4];
+
+  const visible = species === 'wolf' ? fur : darken(fur, 6);
+
+  const limb = (a: [number, number], mid: [number, number], b: [number, number], width: number, color: RGBA): void => {
+    const A = P(a);
+    const B = P(mid);
+    const C = P(b);
+    canvas.capsule(A[0], A[1], B[0], B[1], width + 3, out);
+    canvas.capsule(B[0], B[1], C[0], C[1], width + 3, out);
+    canvas.capsule(A[0], A[1], B[0], B[1], width, color);
+    canvas.capsule(B[0], B[1], C[0], C[1], width, color);
+    canvas.circle(C[0], C[1], width * 0.75, darken(color, 14));
+    canvas.circle(C[0] + 2, C[1] + 1, width * 0.38, darken(color, 36));
+    // claws
+    for (let i = -1; i <= 1; i++) {
+      canvas.line(C[0] + 2, C[1] + 1, C[0] + 5 + i * 2, C[1] + 2 + i * 2, withAlpha(claw, 200), 1);
+    }
+  };
+
+  // Tail, behind everything.
+  const tailBase = P([rear[0] - style.bulk * 0.4, rear[1]]);
+  const sway = Math.sin(pose.lean * 0.22) * 5;
+  if (style.tail === 'bushy') {
+    const t1: [number, number] = [tailBase[0] - 10, tailBase[1] - 9 + sway];
+    const t2: [number, number] = [tailBase[0] - 20, tailBase[1] - 20 + sway];
+    canvas.capsule(tailBase[0], tailBase[1], t1[0], t1[1], 8, out);
+    canvas.capsule(t1[0], t1[1], t2[0], t2[1], 10, out);
+    canvas.capsule(tailBase[0], tailBase[1], t1[0], t1[1], 5.5, furDark);
+    canvas.capsule(t1[0], t1[1], t2[0], t2[1], 7, furDark);
+    canvas.circle(t2[0], t2[1], 4.5, furLight);
+  } else {
+    canvas.circle(tailBase[0] - 3, tailBase[1] - 3, 5.5, out);
+    canvas.circle(tailBase[0] - 3, tailBase[1] - 3, 3.8, furDark);
+  }
+
+  // Far-side legs first so the body overlaps them.
+  limb(hipB, bendJoint(hipB, rearB, 5), rearB, style.leg, darken(fur, 42));
+  limb(shoulderB, bendJoint(shoulderB, pawB, 4), pawB, style.leg, darken(fur, 38));
+
+  // Spine.
+  const F = P(front);
+  const R = P(rear);
+  canvas.capsule(R[0], R[1], F[0], F[1], style.bulk + 4, out);
+  canvas.capsule(R[0], R[1], F[0], F[1], style.bulk, visible);
+  canvas.circle(F[0], F[1], style.bulk * 0.6, visible);
+  canvas.circle(R[0], R[1], style.bulk * 0.55, visible);
+  const mid = P([(front[0] + rear[0]) / 2, (front[1] + rear[1]) / 2 + style.bulk * 0.42]);
+  canvas.ellipse(mid[0], mid[1], 25, style.bulk * 0.42, withAlpha(furLight, species === 'bear' ? 90 : 55));
+
+  // Fur along the back.
+  const spineCount = species === 'wolf' ? 6 : 4;
+  for (let i = 0; i < spineCount; i++) {
+    const t = (i + 0.5) / spineCount;
+    const bx = rear[0] + (front[0] - rear[0]) * t;
+    const by = rear[1] + (front[1] - rear[1]) * t - style.bulk * 0.45;
+    const height = (species === 'wolf' ? 5 : 4) + (i % 2);
+    canvas.polygon([[bx - 4, by + 2], [bx - 1, by - height], [bx + 4, by + 1]], furDark);
+  }
+
+  // Near-side legs.
+  limb(hipF, bendJoint(hipF, rearF, 5), rearF, style.leg, furDark);
+  limb(shoulderF, bendJoint(shoulderF, pawF, 4), pawF, style.leg, visible);
+
+  // Neck and head.
+  const H = P(head);
+  canvas.capsule(F[0], F[1], H[0], H[1], style.headR * 1.25 + 3, out);
+  canvas.capsule(F[0], F[1], H[0], H[1], style.headR * 1.25, visible);
+  canvas.circle(H[0], H[1], style.headR + 2, out);
+  canvas.circle(H[0], H[1], style.headR, visible);
+
+  if (style.ears === 'pointed') {
+    canvas.polygon([[H[0] - 8, H[1] - 5], [H[0] - 11, H[1] - 22], [H[0] - 1, H[1] - 8]], out);
+    canvas.polygon([[H[0] - 6, H[1] - 7], [H[0] - 8, H[1] - 18], [H[0] - 3, H[1] - 9]], furDark);
+    canvas.polygon([[H[0], H[1] - 8], [H[0] + 3, H[1] - 19], [H[0] + 6, H[1] - 6]], out);
+    canvas.polygon([[H[0] + 1, H[1] - 8], [H[0] + 3, H[1] - 16], [H[0] + 5, H[1] - 7]], fur);
+  } else {
+    canvas.circle(H[0] - 7, H[1] - 10, 6.5, out);
+    canvas.circle(H[0] - 7, H[1] - 10, 5, furDark);
+    canvas.circle(H[0] + 5, H[1] - 11, 6.5, out);
+    canvas.circle(H[0] + 5, H[1] - 11, 5, visible);
+  }
+
+  // Snout.
+  const S: [number, number] = [H[0] + style.snout + 2, H[1] + 4];
+  canvas.capsule(H[0] + 1, H[1] + 2, S[0], S[1], style.headR * 0.66 + 2, out);
+  canvas.capsule(H[0] + 1, H[1] + 2, S[0], S[1], style.headR * 0.66, species === 'wolf' ? furLight : visible);
+  canvas.circle(S[0], S[1], 3.6, out);
+  canvas.circle(S[0] - 0.5, S[1], 2.6, nose);
+  // Jaw and fangs.
+  canvas.line(H[0] + 4, H[1] + 8, S[0] - 1, S[1] + 3, darken(visible, 40), 1.5);
+  if (species === 'wolf') {
+    canvas.polygon([[S[0] - 4, S[1] + 2], [S[0] - 2, S[1] + 7], [S[0], S[1] + 2]], [244, 240, 228, 255]);
+  }
+  // Eye.
+  canvas.ellipse(H[0] + 4, H[1] - 2, 2.8, 3.4, [248, 246, 240, 255]);
+  canvas.circle(H[0] + 5, H[1] - 2, 1.8, nose);
+  // Brow.
+  canvas.rect(H[0] - 1, H[1] - 6, 8, 1.6, furDark);
+
+  // Boxes from what was actually drawn.
+  const xs = [
+    rear[0] - style.bulk * 0.6, front[0] + style.bulk * 0.6,
+    head[0] - style.headR, head[0] + style.snout + 6,
+    pawF[0] + 6, pawB[0] + 4, rearF[0] + 4, rearB[0] + 2,
+  ];
+  const ys = [
+    head[1] - style.headR - 2, front[1] - style.bulk * 0.55, rear[1] - style.bulk * 0.5,
+    pawF[1] - 5, pawB[1] - 5, rearF[1] - 4, rearB[1] - 4,
+  ];
+  const hurt: PoseBox = [
+    Math.max(-54, Math.min(...xs) - 2),
+    Math.max(-130, Math.min(...ys) - 2),
+    Math.min(54, Math.max(...xs)),
+    Math.min(0, Math.max(pose.footF[1], pose.footB[1])),
+  ];
+  const attack: PoseBox[] = [];
+  if (pose.attack) {
+    attack.push([head[0] - 4, head[1] - 10, head[0] + style.snout + 16, head[1] + 10]);
+    if (pawF[1] < -6) attack.push([pawF[0] - 6, pawF[1] - 10, pawF[0] + 22, pawF[1] + 6]);
+    if (rearF[1] < -6) attack.push([rearF[0] - 6, rearF[1] - 10, rearF[0] + 22, rearF[1] + 6]);
+  }
+  return { hurt, attack };
+}
+
+/**
+ * A bird monster (crow, harpy). Wings come from the arm poses, the legs from
+ * the feet, and the beak carries the attacks - so a jab becomes a peck and a
+ * roundhouse becomes a talon rake.
+ */
+function drawBird(canvas: Pix, p: FighterPaletteColors, pose: Pose, species: 'crow' | 'harpy'): DrawnBoxes {
+  const AX = 56;
+  const AY = 132;
+  const style = BIRD_STYLE[species];
+  const feather = hex(p.primary);
+  const featherDark = hex(p.primaryDark);
+  const featherLight = hex(p.secondary);
+  const beak = hex(p.accent);
+  const out = BEAST_OUT;
+  const P = (v: [number, number]): [number, number] => [AX + v[0], AY + v[1]];
+
+  const hip = pose.hip;
+  const body: [number, number] = [hip[0] + 1, hip[1] - 8];
+  const head: [number, number] = [
+    body[0] + 7 + pose.lean * 0.22,
+    body[1] - 21 - Math.max(0, pose.lean) * 0.08 + pose.headTilt * 0.3,
+  ];
+  const shoulder: [number, number] = [body[0] - 2, body[1] - 8];
+  const hipJoint: [number, number] = [body[0] - 2, body[1] + style.bodyR * 0.7];
+
+  const outlined = (points: [number, number][], color: RGBA): void => {
+    canvas.polygon(points, out);
+    canvas.polygon(insetPolygon(points), color);
+  };
+
+  const wing = (from: [number, number], tip: [number, number], color: RGBA): void => {
+    const dx = tip[0] - from[0];
+    const dy = tip[1] - from[1];
+    const len = Math.hypot(dx, dy) || 1;
+    const ux = dx / len;
+    const uy = dy / len;
+    const nx = -uy;
+    const ny = ux;
+    const A = P(from);
+    const B = P([from[0] + dx * 0.5 + nx * 6, from[1] + dy * 0.5 + ny * 6]);
+    const C = P(tip);
+    const D = P([from[0] + dx * 0.42 - nx * 6, from[1] + dy * 0.42 - ny * 6]);
+    outlined([A, B, C, D], color);
+    for (let i = 0; i < 3; i++) {
+      const t = 0.5 + i * 0.2;
+      const bx = from[0] + dx * t;
+      const by = from[1] + dy * t;
+      const tipLen = 11 - i * 2.5;
+      outlined([
+        P([bx, by]),
+        P([bx + ux * tipLen + nx * 2, by + uy * tipLen + ny * 2]),
+        P([bx + ux * tipLen * 0.55 - nx * 3, by + uy * tipLen * 0.55 - ny * 3]),
+      ], darken(color, 14));
+    }
+  };
+
+  const leg = (joint: [number, number], foot: [number, number], color: RGBA): void => {
+    const knee = bendJoint(joint, foot, 3);
+    const J = P(joint);
+    const K = P(knee);
+    const Fp = P(foot);
+    canvas.capsule(J[0], J[1], K[0], K[1], 5, out);
+    canvas.capsule(K[0], K[1], Fp[0], Fp[1], 5, out);
+    canvas.capsule(J[0], J[1], K[0], K[1], 3, color);
+    canvas.capsule(K[0], K[1], Fp[0], Fp[1], 3, color);
+    for (let i = -1; i <= 1; i++) {
+      canvas.line(Fp[0], Fp[1], Fp[0] + 9 + i * 2, Fp[1] + 1 + i * 3, out, 3);
+      canvas.line(Fp[0], Fp[1], Fp[0] + 9 + i * 2, Fp[1] + 1 + i * 3, beak, 1.4);
+    }
+  };
+
+  // Tail fan, behind.
+  const tailBase: [number, number] = [body[0] - style.bodyR * 0.7, body[1] + 3];
+  for (let i = 0; i < 5; i++) {
+    const spread = (i - 2) * 4;
+    const tip: [number, number] = [
+      tailBase[0] - style.tail,
+      tailBase[1] + 4 + spread + Math.sin(pose.lean * 0.2 + i) * 2,
+    ];
+    const A = P(tailBase);
+    const B = P(tip);
+    canvas.capsule(A[0], A[1], B[0], B[1], 4, out);
+    canvas.capsule(A[0], A[1], B[0], B[1], 2, i % 2 === 0 ? featherDark : feather);
+  }
+
+  // Far wing behind the body.
+  wing(shoulder, pose.handB, darken(feather, 34));
+
+  // Far leg.
+  leg([hipJoint[0] - 2, hipJoint[1]], [pose.footB[0] - 4, pose.footB[1]], darken(feather, 30));
+
+  // Body.
+  const Bp = P(body);
+  canvas.ellipse(Bp[0], Bp[1], style.bodyR + 2.5, style.bodyR + 4, out);
+  canvas.ellipse(Bp[0], Bp[1], style.bodyR, style.bodyR + 1.5, feather);
+  canvas.ellipse(Bp[0] + 2, Bp[1] + style.bodyR * 0.35, style.bodyR * 0.6, style.bodyR * 0.55, withAlpha(featherLight, 150));
+  // Chest feathers.
+  for (let i = 0; i < 3; i++) {
+    canvas.ellipse(Bp[0] + 5, Bp[1] + 2 + i * 4, 3, 2, withAlpha(featherLight, 120 - i * 25));
+  }
+
+  // Near leg.
+  leg(hipJoint, pose.footF, featherDark);
+
+  // Near wing in front.
+  wing(shoulder, pose.handF, feather);
+
+  // Head.
+  const H = P(head);
+  canvas.circle(H[0], H[1], style.headR + 2.2, out);
+  canvas.circle(H[0], H[1], style.headR, feather);
+  if (style.crest) {
+    const crest: [number, number][] = [
+      [H[0] - 8, H[1] - 6],
+      [H[0] - 14, H[1] - 22],
+      [H[0] - 3, H[1] - 12],
+    ];
+    const crest2: [number, number][] = [
+      [H[0] - 2, H[1] - 8],
+      [H[0] - 2, H[1] - 24],
+      [H[0] + 5, H[1] - 9],
+    ];
+    outlined(crest, featherDark);
+    outlined(crest2, featherLight);
+  } else {
+    canvas.polygon([[H[0] - 3, H[1] - 6], [H[0] + 2, H[1] - 16], [H[0] + 6, H[1] - 5]], featherDark);
+  }
+  // Beak.
+  const beakPoints: [number, number][] = [
+    [H[0] + style.headR - 1, H[1] - 3],
+    [H[0] + style.headR + 13, H[1] + 2],
+    [H[0] + style.headR - 1, H[1] + 6],
+  ];
+  outlined(beakPoints, beak);
+  canvas.line(H[0] + style.headR, H[1] + 1, H[0] + style.headR + 10, H[1] + 2, darken(beak, 50), 1);
+  // Eye.
+  canvas.ellipse(H[0] + 3, H[1] - 3, 2.6, 3.2, [248, 246, 240, 255]);
+  canvas.circle(H[0] + 4, H[1] - 3, 1.7, hex(p.eyes));
+
+  const xs = [
+    body[0] - style.bodyR - 2, head[0] - style.headR,
+    head[0] + style.headR + 13, pose.handF[0] + 8, pose.handB[0] + 6,
+    pose.footF[0] + 10, pose.footB[0] + 6,
+  ];
+  const ys = [
+    head[1] - style.headR - 4, pose.handF[1] - 8, pose.handB[1] - 6,
+    pose.footF[1] - 4, pose.footB[1] - 4,
+  ];
+  const hurt: PoseBox = [
+    Math.max(-54, Math.min(...xs) - 2),
+    Math.max(-130, Math.min(...ys) - 2),
+    Math.min(54, Math.max(...xs)),
+    Math.min(0, Math.max(pose.footF[1], pose.footB[1])),
+  ];
+  const attack: PoseBox[] = [];
+  if (pose.attack) {
+    attack.push([head[0] + 2, head[1] - 6, head[0] + style.headR + 18, head[1] + 9]);
+    if (pose.footF[1] < -6) attack.push([pose.footF[0] - 6, pose.footF[1] - 8, pose.footF[0] + 22, pose.footF[1] + 8]);
+    if (pose.handF[1] < -40) attack.push([pose.handF[0] - 4, pose.handF[1] - 8, pose.handF[0] + 20, pose.handF[1] + 8]);
+  }
+  return { hurt, attack };
+}
+
+/* --------------------------- animal portraits --------------------------- */
+
+function animalPortrait(species: AnimalSpecies, p: FighterPaletteColors): string {
+  const canvas = new Pix(96, 96);
+  const primary = hex(p.primary);
+  const dark = hex(p.primaryDark);
+  const accent = hex(p.accent);
+  const light = hex(p.secondary);
+  const eye = hex(p.eyes);
+  const out = BEAST_OUT;
+  canvas.vgradient(0, 0, 96, 96, darken(primary, 62), darken(primary, 88));
+  for (let i = 0; i < 96; i += 4) {
+    canvas.line(0, i, i, 0, withAlpha(accent, 34), 1);
+    canvas.line(96 - i, 96, 96, 96 - i, withAlpha(accent, 16), 1);
+  }
+  if (species === 'wolf' || species === 'bear') {
+    canvas.ellipse(48, 100, 38, 26, darken(primary, 18));
+    canvas.ellipse(48, 102, 30, 17, light);
+    canvas.rect(16, 82, 64, 5, darken(primary, 32));
+    if (species === 'wolf') {
+      // pointed ears
+      canvas.polygon([[24, 40], [12, 4], [40, 26]], out);
+      canvas.polygon([[26, 38], [17, 10], [38, 27]], dark);
+      canvas.polygon([[72, 40], [84, 4], [56, 26]], out);
+      canvas.polygon([[70, 38], [79, 10], [58, 27]], primary);
+    } else {
+      canvas.circle(26, 24, 11, out);
+      canvas.circle(26, 24, 8, dark);
+      canvas.circle(70, 24, 11, out);
+      canvas.circle(70, 24, 8, primary);
+    }
+    canvas.circle(48, 46, 27, out);
+    canvas.circle(48, 46, 24, primary);
+    // muzzle
+    canvas.ellipse(48, 62, 17, 13, light);
+    canvas.ellipse(48, 66, 12, 8, darken(light, 18));
+    canvas.ellipse(48, 55, 6, 4.5, out);
+    canvas.ellipse(47, 54, 3, 2, [70, 60, 66, 255]);
+    // eyes
+    for (const side of [-1, 1]) {
+      canvas.ellipse(48 + side * 10, 42, 5, 5.5, [250, 249, 245, 255]);
+      canvas.circle(48 + side * 10 + (side > 0 ? 1 : -1), 43, 3, eye);
+      canvas.circle(48 + side * 10 + (side > 0 ? 0 : -2), 41.5, 1, [255, 255, 255, 255]);
+      canvas.polygon([
+        [48 + side * 4, 34], [48 + side * 16, 32], [48 + side * 15, 37],
+      ], dark);
+    }
+    // brow fur
+    canvas.polygon([[26, 30], [36, 22], [46, 30]], darken(primary, 12));
+    canvas.polygon([[70, 30], [60, 22], [50, 30]], darken(primary, 12));
+  } else {
+    // Bird bust.
+    canvas.ellipse(48, 104, 34, 20, primary);
+    canvas.ellipse(48, 106, 26, 13, light);
+    // tail hint
+    canvas.polygon([[40, 92], [18, 96], [36, 84]], dark);
+    // head
+    canvas.circle(46, 42, 26, out);
+    canvas.circle(46, 42, 23, primary);
+    if (species === 'harpy') {
+      canvas.polygon([[32, 24], [22, 2], [42, 16]], out);
+      canvas.polygon([[34, 23], [26, 7], [42, 17]], dark);
+      canvas.polygon([[44, 20], [46, 0], [54, 18]], out);
+      canvas.polygon([[45, 19], [47, 5], [52, 18]], accent);
+    } else {
+      canvas.polygon([[36, 22], [30, 8], [44, 16]], dark);
+    }
+    // beak
+    canvas.polygon([[66, 36], [92, 44], [66, 54]], out);
+    canvas.polygon([[66, 39], [87, 44], [66, 50]], accent);
+    canvas.line(66, 45, 84, 44, darken(accent, 60), 1);
+    // eye
+    canvas.ellipse(54, 34, 5, 5.5, [250, 249, 245, 255]);
+    canvas.circle(55, 35, 3, eye);
+    canvas.circle(54, 33.5, 1, [255, 255, 255, 255]);
+    // cheek feathers
+    canvas.polygon([[28, 46], [16, 54], [32, 58]], dark);
+  }
+  return canvas.toDataUrl();
+}
+
 /* ----------------------------- animation specs -------------------------- */
 
 interface FrameSpec {
@@ -464,7 +954,7 @@ function frameSet(prefix: string, poses: Pose[], ticks: number | number[]): Fram
   }));
 }
 
-function buildSpritesAndAnimations(p: FighterPaletteColors): { sprites: Record<string, FighterSprite>; animations: FighterAnimation[] } {
+function buildSpritesAndAnimations(p: FighterPaletteColors, species?: AnimalSpecies): { sprites: Record<string, FighterSprite>; animations: FighterAnimation[] } {
   const sprites: Record<string, FighterSprite> = {};
   const animations: FighterAnimation[] = [];
   let spriteIndex = 0;
@@ -474,7 +964,7 @@ function buildSpritesAndAnimations(p: FighterPaletteColors): { sprites: Record<s
     for (const pose of poses) {
       const key = `0,${spriteIndex++}`;
       const canvas = new Pix(112, 144);
-      drawFighter(canvas, p, pose);
+      const boxes = drawFighter(canvas, p, pose, species);
       sprites[key] = { src: canvas.toDataUrl(), w: 112, h: 144, ax: 56, ay: 132 };
       frames.push({
         sprite: key,
@@ -487,8 +977,8 @@ function buildSpritesAndAnimations(p: FighterPaletteColors): { sprites: Record<s
         scaleX: 1,
         scaleY: 1,
         alpha: 255,
-        clsn1: pose.attack ? pose.attack.map(toBox) : [],
-        clsn2: [toBox(pose.hurt)],
+        clsn1: boxes.attack.map(toBox),
+        clsn2: [toBox(boxes.hurt)],
       });
     }
     animations.push({ id, name, frames, loopStart });
@@ -797,10 +1287,11 @@ export function createNativeFighter(options: NativeFighterOptions): Fighter {
   const paletteColors = typeof options.palette === 'string'
     ? FIGHTER_PALETTES[options.palette] ?? FIGHTER_PALETTES.azure
     : options.palette ?? FIGHTER_PALETTES.azure;
-  const artKey = Object.values(paletteColors).join('|');
+  const species = options.species;
+  const artKey = `${Object.values(paletteColors).join('|')}|${species ?? 'humanoid'}`;
   let cachedArt = spriteCache.get(artKey);
   if (!cachedArt) {
-    cachedArt = buildSpritesAndAnimations(paletteColors);
+    cachedArt = buildSpritesAndAnimations(paletteColors, species);
     spriteCache.set(artKey, cachedArt);
   }
   const { sprites, animations } = cachedArt;
@@ -808,13 +1299,15 @@ export function createNativeFighter(options: NativeFighterOptions): Fighter {
   const portraitKey = `${artKey}|${options.name}`;
   let portrait = portraitCache.get(portraitKey);
   if (!portrait) {
-    portrait = getFighterPortrait({
-      primary: paletteColors.primary,
-      skin: paletteColors.skin,
-      hair: paletteColors.hair,
-      accent: paletteColors.accent,
-      name: options.name,
-    });
+    portrait = species
+      ? animalPortrait(species, paletteColors)
+      : getFighterPortrait({
+        primary: paletteColors.primary,
+        skin: paletteColors.skin,
+        hair: paletteColors.hair,
+        accent: paletteColors.accent,
+        name: options.name,
+      });
     portraitCache.set(portraitKey, portrait);
   }
   const now = new Date().toISOString();
@@ -825,6 +1318,7 @@ export function createNativeFighter(options: NativeFighterOptions): Fighter {
     author: options.author ?? 'RPG Fighting Game Maker',
     description: options.description ?? 'A native fighter built in the Fighter Workshop.',
     source: 'native',
+    species,
     sprites,
     animations,
     states: buildNativeStates(options.archetype),

@@ -24,7 +24,8 @@
     "evidence:movement": "node scripts/movement-evidence.mjs --png docs/palm-lunge.png",
     "gen:samples": "node scripts/gen-sample-assets.mjs",
     "package:desktop": "node scripts/package-desktop.mjs",
-    "package:desktop:all": "node scripts/package-desktop.mjs --all"
+    "package:desktop:all": "node scripts/package-desktop.mjs --all",
+    "package:game": "node scripts/package-game.mjs"
   },
   "dependencies": {
     "fflate": "^0.8.2"

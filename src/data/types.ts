@@ -273,6 +273,7 @@ export type Command =
     }
   | { type: 'shop'; goods: ShopGood[]; purchaseOnly: boolean }
   | { type: 'changeGold'; operation: 'add' | 'sub'; amount: number }
+  | { type: 'partyMember'; actorId: number; operation: 'add' | 'remove' }
   | {
       type: 'changeItem';
       kind: 'item' | 'weapon' | 'armor';
@@ -624,6 +625,13 @@ export interface FighterCommand {
   motion: string;
   time: number;
   bufferTime: number;
+  /**
+   * Only usable while this game switch is on. The fight engine itself has no
+   * switches; the game layer filters the command list before a duel, so a
+   * fighter can learn a move through the story without losing it from the
+   * Fight Lab, where everything is testable.
+   */
+  requiredSwitch?: number;
 }
 
 export interface FighterStats {
@@ -722,6 +730,8 @@ export interface Fighter {
   description: string;
   source: 'native' | 'mugen';
   sourceInfo?: string;
+  /** Native body plan override: beasts and birds draw differently. */
+  species?: AnimalSpecies;
   sprites: Record<string, FighterSprite>;
   /**
    * Alternate sprite sets from the DEF's `pal2`..`pal12` .act files, keyed by
@@ -790,6 +800,9 @@ export interface FighterAI {
   preferredRange: number;
   reactionFrames: number;
 }
+
+/** Non-humanoid native fighter body plans. */
+export type AnimalSpecies = 'wolf' | 'bear' | 'crow' | 'harpy';
 
 /* -------------------------------- Stages -------------------------------- */
 

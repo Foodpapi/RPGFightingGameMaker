@@ -25,7 +25,7 @@ On first launch the welcome screen offers three starting points:
 
 | Template | What you get |
 | --- | --- |
-| **Full Demo Adventure** | *Emberfall Chronicle*: 4 maps, NPCs, shops, an inn, random encounters, a mid-boss and a final boss |
+| **Full Demo Adventure** | *Cadence of the Chosen*: 7 maps, a town hub, dojo tutorial, four teaching keepers, a final boss, shops, an inn and random encounters |
 | **Blank RPG** | One starter map, hero, fighter and stage |
 | **Fight Lab Only** | Just the fighting-game tooling for standalone character work |
 
@@ -334,16 +334,33 @@ Implemented and covered by tests:
 
 Playable export:
 
-* **Export a game as one HTML file.** Editor → Project menu → *Export Playable
-  Game (.html)* writes a single self-contained document: the player bundle, the
-  styles and the whole project are inlined, so it opens in any browser from a
-  local folder, a USB stick or a web server, with nothing else alongside it.
-  There is no server, no build step and no installation for the person playing.
-  (`.rfgm` is the editor's own format - a backup, not a build.)
+* **Export a game as one HTML file.** Editor → Project menu → *Export HTML*
+  writes a single self-contained document: the player bundle, the styles and the
+  whole project are inlined, so it opens in any browser from a local folder, a
+  USB stick or a web server, with nothing else alongside it. There is no server,
+  no build step and no installation for the person playing. (`.rfgm` is the
+  editor's own format - a backup, not a build.)
+* **Export a desktop build: Windows `.exe` or Linux `.sh`.** The same project
+  menu offers *Windows .exe* and *Linux .sh*. These wrap the HTML export in a
+  tiny Electron shell (`player/main.cjs`) and write a zip containing the game
+  folder: on Windows `<name>.exe` (double-click to play), on Linux the
+  executable plus a `<name>.sh` launcher. Electron games are always a folder of
+  runtime files, so the export is zipped rather than pretending to be one file.
+  Exporting for the machine you are on reuses the installed Electron runtime and
+  works offline; exporting for the other platform goes through
+  `@electron/packager` and downloads that runtime once. macOS is not wired up
+  yet.
+* **Packaging from the command line.** Builds the same desktop app from an
+  already exported HTML file, without the editor:
+
+  ```
+  npm run package:game -- --html=MyGame.html [--platform=win32|linux]
+      [--arch=x64] [--out=release/games] [--no-zip]
+  ```
 * The player bundle is generated from `src/game/standaloneEntry.ts` by
   `npm run build:standalone`. Re-run it after changing the game runtime or the
   styles; `tests/standalone.test.ts` boots the real bundle to prove the export
-  still runs.
+  still runs, and `tests/gamePackaging.test.ts` covers the desktop wrapper.
 
 ### How close is the MUGEN import to Ikemen GO?
 

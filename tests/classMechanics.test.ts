@@ -228,18 +228,18 @@ describe('class mechanics', () => {
 
   it('ships the demo roster with moves fitted, and adds to its movelist', () => {
     const project = normalizeProject(createDemoProject('Class Demo Test'));
-    const ari = project.fighters.find((fighter) => fighter.id === 'fighter_ari')!;
-    const cls = project.classes.find((candidate) => candidate.id === project.actors.find((actor) => actor.fighterId === 'fighter_ari')!.classId)!;
+    const ari = project.fighters.find((fighter) => fighter.id === 'fighter_rook')!;
+    const cls = project.classes.find((candidate) => candidate.id === project.actors.find((actor) => actor.fighterId === 'fighter_rook')!.classId)!;
     // A fresh project should demonstrate the system rather than an empty socket.
     expect((ari.moves ?? []).length).toBeGreaterThan(0);
-    expect(classMovelist(cls, ari.moves)).toContain('Ember Palm: ↓ ↘ → X');
+    expect(classMovelist(cls, ari.moves)).toContain('Cadence Palm: ↓ ↘ → X');
     const applied = applyClass(ari, cls);
     // The character's own eight commands survive: a class adds a layer.
     expect(applied.commands.length).toBe(ari.commands.length + (ari.moves ?? []).length);
     expect(applied.commands.filter((command) => command.name === 'Fireball').length).toBe(ari.commands.filter((command) => command.name === 'Fireball').length);
     // Two characters in the same class can answer one socket differently.
     const mira = project.fighters.find((fighter) => fighter.id === 'fighter_mira')!;
-    const cinder = (mira.moves ?? []).find((move) => move.name === 'Cinder Bolt');
+    const cinder = (mira.moves ?? []).find((move) => move.name === 'Moonlit Bolt');
     expect(cinder).toBeDefined();
     expect(cinder!.state).toBe(1000);
   });

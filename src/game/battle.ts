@@ -410,10 +410,26 @@ export class BattleSession {
     return applyClass(fighter, cls);
   }
 
+  /**
+   * Hide commands whose unlock switch is off.
+   *
+   * A command is the only way into its state, so dropping it from the list is
+   * a complete lock: the state -1 router stays but can never match. Used for
+   * story-gated moves such as Rook's fireball; the Fight Lab ignores switches
+   * on purpose, so a move can always be tested there.
+   */
+  private unlockedFighter(fighter: Fighter): Fighter {
+    const commands = fighter.commands.filter(
+      (command) => !command.requiredSwitch || this.session.switchValue(command.requiredSwitch),
+    );
+    if (commands.length === fighter.commands.length) return fighter;
+    return { ...fighter, commands };
+  }
+
   private runDuel(): Promise<'win' | 'lose' | 'escape'> {
     const enemy = this.opponents[this.opponentIndex];
     const actor = this.session.actorOf(this.actorId);
-    const playerFighter = this.fighterFor(actor?.fighterId);
+    const playerFighter = this.unlockedFighter(this.fighterFor(actor?.fighterId));
     const enemyFighter = this.fighterFor(enemy?.fighterId);
     const playerScales = this.session.fighterScales(this.actorId);
     const enemyScales = this.session.enemyScales(enemy.id, enemy.aiDifficulty);

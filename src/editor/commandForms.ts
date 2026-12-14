@@ -54,6 +54,7 @@ export const COMMAND_GROUPS: { name: string; items: { type: Command['type']; lab
     items: [
       { type: 'changeGold', label: 'Change Gold', icon: 'database' },
       { type: 'changeItem', label: 'Change Items', icon: 'database' },
+      { type: 'partyMember', label: 'Change Party', icon: 'user' },
       { type: 'changeActorStat', label: 'Change Actor', icon: 'user' },
       { type: 'recoverAll', label: 'Recover All', icon: 'user' },
       { type: 'changeState', label: 'Change State', icon: 'user' },
@@ -127,6 +128,8 @@ export function defaultCommand(type: Command['type']): Command {
       return { type: 'shop', purchaseOnly: false, goods: [] };
     case 'changeGold':
       return { type: 'changeGold', operation: 'add', amount: 100 };
+    case 'partyMember':
+      return { type: 'partyMember', actorId: 1, operation: 'add' };
     case 'changeItem':
       return { type: 'changeItem', kind: 'item', id: 1, operation: 'add', amount: 1 };
     case 'changeActorStat':
@@ -198,6 +201,7 @@ export function commandSummary(command: Command, ctx: EditorContext): string {
     case 'battle': return `Fight ${troopName(command.troopId)}`;
     case 'shop': return `${command.goods.length} goods`;
     case 'changeGold': return `${command.operation === 'add' ? '+' : '−'}${command.amount} gold`;
+    case 'partyMember': return `${command.operation === 'add' ? 'Recruit' : 'Remove'} ${actorName(command.actorId)}`;
     case 'changeItem': return `${command.operation === 'add' ? '+' : '−'}${command.amount} ${command.kind} #${command.id}`;
     case 'changeActorStat': return `${actorName(command.actorId)} ${command.stat} ${command.operation} ${command.amount}`;
     case 'recoverAll': return `${actorName(command.actorId)} fully recovered`;
@@ -502,6 +506,13 @@ export async function editCommandDialog(services: CommandServices, command: Comm
         const amount = numberInput(command.amount, { min: 0 });
         body.append(h('div', { class: 'form-grid' }, field('Operation', operation), field('Amount', amount)));
         apply = () => ({ type: 'changeGold', operation: operation.value as 'add' | 'sub', amount: Number(amount.value) });
+        break;
+      }
+      case 'partyMember': {
+        const actorId = selectInput(command.actorId, ctx.project.actors.map((entry) => ({ value: entry.id, label: entry.name })));
+        const operation = selectInput(command.operation, [{ value: 'add', label: 'Add to party' }, { value: 'remove', label: 'Remove from party' }]);
+        body.append(h('div', { class: 'form-grid' }, field('Actor', actorId), field('Operation', operation)));
+        apply = () => ({ type: 'partyMember', actorId: Number(actorId.value), operation: operation.value as 'add' | 'remove' });
         break;
       }
       case 'changeItem': {

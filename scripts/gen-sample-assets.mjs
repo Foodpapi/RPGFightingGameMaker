@@ -45,6 +45,10 @@ function walk(dir, out = []) {
    folder (a readme, a stray .txt) would add bytes to every desktop build for no
    benefit. */
 const KINDS = /\.(def|air|cns|cmd|st|sff|snd|pal|act|zss|txt)$/i;
+/* Text definitions are embedded as text. Normalizing their line endings keeps
+   the generated base64 identical on Windows checkouts (core.autocrlf), where
+   the same file would otherwise hash to different bytes. */
+const TEXT_KIND = /\.(def|air|cns|cmd|st|txt)$/i;
 
 const files = walk(SAMPLES_ROOT)
   .filter((path) => KINDS.test(path))
@@ -56,7 +60,10 @@ if (files.length === 0) {
 }
 
 const entries = files.map((path) => {
-  const bytes = readFileSync(join(SAMPLES_ROOT, path));
+  const raw = readFileSync(join(SAMPLES_ROOT, path));
+  const bytes = TEXT_KIND.test(path)
+    ? Buffer.from(raw.toString('utf8').replace(/\r\n/g, '\n'), 'utf8')
+    : raw;
   return { path, base64: bytes.toString('base64'), size: bytes.length };
 });
 
@@ -91,7 +98,11 @@ try {
 }
 
 if (check) {
-  if (previous !== generated) {
+  /* Compare with normalized line endings: the generator writes LF, but a
+     Windows checkout (core.autocrlf) stores CRLF, and the file would look
+     stale even when it is not. */
+  const normalize = (text) => text.replace(/\r\n/g, '\n');
+  if (previous === null || normalize(previous) !== normalize(generated)) {
     console.error(
       `${OUT} is stale. Run: node scripts/gen-sample-assets.mjs\n`
       + 'The bundled samples are inlined so a packaged desktop build can import them\n'

@@ -199,6 +199,9 @@ export class EventInterpreter {
         this.session.gold = Math.max(0, this.session.gold + delta);
         break;
       }
+      case 'partyMember':
+        this.session.setPartyMember(command.actorId, command.operation === 'add');
+        break;
       case 'changeItem':
         this.session.addItem(command.kind, command.id, command.operation === 'add' ? command.amount : -command.amount);
         break;

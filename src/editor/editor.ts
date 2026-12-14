@@ -314,7 +314,7 @@ export class EditorApp {
        you send it to needs this editor to open it. The standalone export is one
        HTML file with the player and the project inlined, so it opens in a
        browser and plays. */
-    const playable = button('Export Playable Game (.html)', {
+    const playable = button('Export HTML', {
       icon: 'play',
       onClick: () => {
         void (async () => {
@@ -335,6 +335,54 @@ export class EditorApp {
         })();
       },
     });
+    /* Desktop builds wrap the same HTML export in a small Electron shell. The
+       heavy lifting happens in the main process (`game:export`), which copies
+       the installed runtime for this platform or asks the packager for another
+       one. The bridge only exists in the desktop app. */
+    const exportDesktop = (platform: 'win32' | 'linux'): void => {
+      void (async () => {
+        closeAll();
+        await this.saveNow();
+        const bridge = window.rfgm;
+        if (!bridge?.exportGame) {
+          toast('Desktop export is only available in the desktop app.', 'error');
+          return;
+        }
+        const statusLine = h('p', { class: 'modal-text', text: 'Preparing the game…' });
+        const statusModal = openModal({
+          title: 'Export Playable Game',
+          subtitle: platform === 'win32' ? 'Windows build (.exe)' : 'Linux build (.sh launcher)',
+          body: h('div', { class: 'form-stack' },
+            statusLine,
+            h('p', { class: 'field-hint', text: 'This can take a minute: the game runtime is copied and compressed.' }),
+          ),
+          dismissible: false,
+        });
+        const unsubscribe = bridge.onGameExportProgress?.((message) => {
+          statusLine.textContent = message;
+        });
+        try {
+          const { buildStandaloneHtml } = await import('../game/standalone');
+          const { STANDALONE_SCRIPT, STANDALONE_STYLES } = await import('../game/standaloneAssets');
+          const html = buildStandaloneHtml(this.project, { script: STANDALONE_SCRIPT, styles: STANDALONE_STYLES });
+          const result = await bridge.exportGame({ html, name: this.project.name, platform });
+          unsubscribe?.();
+          statusModal.close();
+          if (result.ok) toast(`Exported ${result.path}`, 'success', 5000);
+          else if (!result.canceled) toast(result.error ?? 'The export failed.', 'error', 5000);
+        } catch (error) {
+          unsubscribe?.();
+          statusModal.close();
+          toast(error instanceof Error ? error.message : 'Could not export the game.', 'error');
+        }
+      })();
+    };
+    const desktopExports = window.rfgm?.exportGame
+      ? [
+        button('Windows .exe', { icon: 'download', onClick: () => exportDesktop('win32') }),
+        button('Linux .sh', { icon: 'download', onClick: () => exportDesktop('linux') }),
+      ]
+      : [];
     const duplicate = button('Duplicate Project', {
       icon: 'plus',
       onClick: () => {
@@ -366,7 +414,7 @@ export class EditorApp {
       title: this.project.name,
       subtitle: 'Project actions',
       body: h('div', { class: 'form-stack' },
-        h('div', { class: 'inline-row', style: { gap: '8px', flexWrap: 'wrap' } }, save, exportBtn, playable, duplicate),
+        h('div', { class: 'inline-row', style: { gap: '8px', flexWrap: 'wrap' } }, save, exportBtn, playable, ...desktopExports, duplicate),
         h('div', { style: { borderTop: '1px solid var(--border-soft)', paddingTop: '12px' } },
           h('div', { style: { fontSize: '12px', color: 'var(--muted-2)', marginBottom: '8px', lineHeight: '1.5' } },
             `${this.project.maps.length} maps · ${this.project.actors.length} actors · ${this.project.fighters.length} fighters · ${this.project.stages.length} stages`,

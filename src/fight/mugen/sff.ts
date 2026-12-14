@@ -1,5 +1,5 @@
-import { Pix } from '../../data/png';
-import { bytesToDataUrl } from '../../util';
+import { Pix, encodePng } from '../../data/png.ts';
+import { bytesToDataUrl } from '../../util.ts';
 
 /* =========================================================================
    SFF v1 / v2 sprite sheet reader, ported from the documented formats and
@@ -212,7 +212,7 @@ function pngFromRgba(width: number, height: number, rgba: Uint8Array): string {
 function decodePcx(
   block: Uint8Array,
   warn: (msg: string) => void,
-): { width: number; height: number; rgba: Uint8Array; indices: Uint8Array } | null {
+): { width: number; height: number; rgba: Uint8Array; indices: Uint8Array; palette: Uint8Array | null } | null {
   if (block.length < 128) return null;
   const manufacturer = block[0];
   if (manufacturer !== 0x0a) {
@@ -258,16 +258,18 @@ function decodePcx(
     }
     for (let x = 0; x < width && pi < pixels.length; x++) pixels[pi++] = row[x];
   }
-  // find embedded 256-color palette (0x0C + 768 bytes)
+  // find embedded 256-color palette (0x0C + 768 bytes) at the end of the
+  // pixel stream. The position alone is not proof: compressed data can hold
+  // a 0x0C byte exactly 769 bytes from the end, so require it to start where
+  // the RLE rows stopped (a byte of padding is tolerated).
   let palette: Uint8Array | null = null;
-  for (let pos = block.length - 769; pos >= 128; pos--) {
-    if (block[pos] === 0x0c) {
-      palette = block.slice(pos + 1, pos + 769);
-      break;
-    }
+  const paletteStart = block.length - 769;
+  if (paletteStart >= 128 && paletteStart >= si && paletteStart - si <= 1 && block[paletteStart] === 0x0c) {
+    palette = block.slice(paletteStart + 1, paletteStart + 769);
   }
-  const paletteRgba = new Uint8Array(256 * 4);
+  let paletteRgba: Uint8Array | null = null;
   if (palette) {
+    paletteRgba = new Uint8Array(256 * 4);
     for (let i = 0; i < 256; i++) {
       paletteRgba[i * 4] = palette[i * 3];
       paletteRgba[i * 4 + 1] = palette[i * 3 + 1];
@@ -275,8 +277,8 @@ function decodePcx(
       paletteRgba[i * 4 + 3] = i === 0 ? 0 : 255;
     }
   }
-  const rgba = indexedToRgba(pixels, paletteRgba, width, height);
-  return { width, height, rgba, indices: pixels };
+  const rgba = indexedToRgba(pixels, paletteRgba ?? undefined, width, height);
+  return { width, height, rgba, indices: pixels, palette: paletteRgba };
 }
 
 interface PaletteEntry {
@@ -313,6 +315,13 @@ export function parseSff(buffer: ArrayBuffer | Uint8Array): SffFile {
     let headerOffset = u32(24);
     if (headerOffset === 0) headerOffset = 512;
     const spriteList: { group: number; image: number; src: string; width: number; height: number; axisX: number; axisY: number; rgba?: Uint8Array }[] = [];
+    /**
+     * SFF v1 stores one palette for the whole file: the first subfile that
+     * needs colours embeds a 0x0C + 768-byte table, and every later PCX
+     * carries indices only (`extra` flags = shared). Each PCX that *does*
+     * embed a palette resets it, exactly like MUGEN's palette banks. Keeping
+     * this state is what stops shared-palette sprites from decoding to black.
+     */
     let lastPalette: Uint8Array | undefined;
     for (let i = 0; i < count; i++) {
       if (headerOffset + 32 > bytes.length) break;
@@ -327,24 +336,13 @@ export function parseSff(buffer: ArrayBuffer | Uint8Array): SffFile {
       const block = bytes.subarray(dataOffset, end);
       const pcx = decodePcx(block, warn);
       if (pcx) {
-        // Update shared palette if this sprite embedded one
-        for (let pos = block.length - 769; pos >= 128; pos--) {
-          if (block[pos] === 0x0c) {
-            const pal = new Uint8Array(1024);
-            for (let k = 0; k < 256; k++) {
-              pal[k * 4] = block[pos + 1 + k * 3];
-              pal[k * 4 + 1] = block[pos + 2 + k * 3];
-              pal[k * 4 + 2] = block[pos + 3 + k * 3];
-              pal[k * 4 + 3] = k === 0 ? 0 : 255;
-            }
-            lastPalette = pal;
-            break;
-          }
-        }
+        if (pcx.palette) lastPalette = pcx.palette;
+        const palette = pcx.palette ?? lastPalette;
+        const rgba = palette ? indexedToRgba(pcx.indices, palette, pcx.width, pcx.height) : pcx.rgba;
         const sprite: SffSprite = {
           group, image, width: pcx.width, height: pcx.height, axisX, axisY,
-          src: pngFromRgba(pcx.width, pcx.height, pcx.rgba),
-          rgba: pcx.rgba,
+          src: pngFromRgba(pcx.width, pcx.height, rgba),
+          rgba,
           indices: pcx.indices,
         };
         spriteList.push(sprite);
@@ -354,11 +352,6 @@ export function parseSff(buffer: ArrayBuffer | Uint8Array): SffFile {
       }
       if (nextOffset <= headerOffset || nextOffset >= bytes.length) break;
       headerOffset = nextOffset;
-    }
-    // The PCX decoder already extracts embedded palettes. Keep the shared
-    // palette fallback note for completeness.
-    if (lastPalette && warnings.length === 0) {
-      // no-op
     }
     return { version: 1, sprites, warnings };
   }
@@ -487,7 +480,11 @@ export function parseSff(buffer: ArrayBuffer | Uint8Array): SffFile {
     let src = '';
     let rgba: Uint8Array | undefined;
     if (format === 10 || format === 11 || format === 12) {
-      const png = bytes.subarray(offset, Math.min(bytes.length, offset + dataLength));
+      /* Compressed entries start with their uncompressed size, then the PNG.
+         Tolerate a bare PNG too: the prefix is easy to get wrong, and a real
+         PNG signature is unambiguous. */
+      const start = bytes[offset] === 0x89 ? offset : offset + 4;
+      const png = bytes.subarray(start, Math.min(bytes.length, offset + dataLength));
       if (png.length >= 8 && png[0] === 0x89 && png[1] === 0x50) {
         src = bytesToDataUrl(png, 'image/png');
       } else {
@@ -542,6 +539,84 @@ export function parseSff(buffer: ArrayBuffer | Uint8Array): SffFile {
     sprites.set(key, { group, image, width, height, axisX, axisY, src, rgba, paletteIndex });
   }
   return { version: 2, sprites, warnings };
+}
+
+/* -------------------------------------------------------------------------
+   SFF v2 writer.
+
+   Emits the modern layout: a 512-byte header, one 28-byte subheader per
+   sprite, no palette table (the payload is true-colour PNG32), and a single
+   true-colour data section. Sprite data is always PNG, which both MUGEN 1.0
+   and Ikemen GO read, and which keeps a full character sheet to a few MB
+   instead of the tens of MB raw BGRA would take.
+   ------------------------------------------------------------------------- */
+
+export interface SffWriteSprite {
+  group: number;
+  image: number;
+  width: number;
+  height: number;
+  axisX: number;
+  axisY: number;
+  /** RGBA pixels (width * height * 4), stored as a PNG32 entry. */
+  rgba: Uint8Array;
+  paletteIndex?: number;
+}
+
+export function writeSffV2(sprites: SffWriteSprite[]): Uint8Array {
+  const headerSize = 512;
+  const spriteHeaderSize = 28;
+  const firstSpriteHeader = headerSize;
+  const firstPaletteHeader = firstSpriteHeader + sprites.length * spriteHeaderSize;
+  const lofs = firstPaletteHeader; // empty palette section
+  /* A compressed entry is preceded by its uncompressed size - PNG included.
+     Every SFF v2 in the wild has this prefix and Ikemen seeks past it before
+     decoding, so omitting it produces "not a PNG file". */
+  const payloads = sprites.map((sprite) => {
+    const png = encodePng(sprite.width, sprite.height, sprite.rgba);
+    const payload = new Uint8Array(4 + png.length);
+    const view = new DataView(payload.buffer);
+    view.setUint32(0, sprite.width * sprite.height * 4, true);
+    payload.set(png, 4);
+    return payload;
+  });
+  const tofs = lofs;
+  const tofsLength = payloads.reduce((sum, payload) => sum + payload.length, 0);
+  const out = new Uint8Array(tofs + tofsLength);
+  const view = new DataView(out.buffer);
+
+  const signature = 'ElecbyteSpr\0';
+  for (let i = 0; i < signature.length; i++) out[i] = signature.charCodeAt(i);
+  out[15] = 2; // version 2
+  view.setUint32(32, 0, true); // palette type
+  view.setUint32(36, firstSpriteHeader, true);
+  view.setUint32(40, sprites.length, true);
+  view.setUint32(44, firstPaletteHeader, true);
+  view.setUint32(48, 0, true); // palette count
+  view.setUint32(52, lofs, true);
+  view.setUint32(56, 0, true); // palette section length
+  view.setUint32(60, tofs, true);
+  view.setUint32(64, tofsLength, true);
+
+  let dataOffset = 0;
+  sprites.forEach((sprite, index) => {
+    const at = firstSpriteHeader + index * spriteHeaderSize;
+    view.setUint16(at, sprite.group, true);
+    view.setUint16(at + 2, sprite.image, true);
+    view.setUint16(at + 4, sprite.width, true);
+    view.setUint16(at + 6, sprite.height, true);
+    view.setInt16(at + 8, sprite.axisX, true);
+    view.setInt16(at + 10, sprite.axisY, true);
+    view.setUint16(at + 12, 0, true); // no link
+    out[at + 14] = 12; // PNG32
+    out[at + 15] = 32;
+    view.setUint32(at + 16, dataOffset, true);
+    view.setUint32(at + 20, payloads[index].length, true);
+    view.setUint16(at + 24, sprite.paletteIndex ?? 0, true);
+    out.set(payloads[index], tofs + dataOffset);
+    dataOffset += payloads[index].length;
+  });
+  return out;
 }
 
 /* -------------------------------------------------------------------------

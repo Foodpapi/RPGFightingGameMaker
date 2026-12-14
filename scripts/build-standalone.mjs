@@ -20,7 +20,7 @@ import { build } from 'vite';
 import { createHash } from 'node:crypto';
 import { mkdir, readFile, readdir, stat, writeFile } from 'node:fs/promises';
 import { dirname, join } from 'node:path';
-import { fileURLToPath } from 'node:url';
+import { fileURLToPath, pathToFileURL } from 'node:url';
 
 const root = dirname(dirname(fileURLToPath(import.meta.url)));
 const outDir = join(root, 'dist-standalone');
@@ -52,7 +52,10 @@ export async function sourceHash(root) {
   const hash = createHash('sha256');
   for (const file of filtered) {
     hash.update(file.replace(`${root}/`, ''));
-    hash.update(await readFile(file));
+    // Normalize line endings: the hash is committed, and a Windows checkout
+    // (core.autocrlf) would otherwise read CRLF and report a stale bundle that
+    // is not stale at all.
+    hash.update((await readFile(file, 'utf8')).replace(/\r\n/g, '\n'));
   }
   return hash.digest('hex').slice(0, 16);
 }
@@ -133,7 +136,7 @@ export const STANDALONE_SOURCE_HASH = ${JSON.stringify(hash)};
 }
 
 // Imported by `check-standalone.mjs` for `sourceHash`; only build when run.
-const invokedDirectly = process.argv[1] && import.meta.url === `file://${process.argv[1]}`;
+const invokedDirectly = process.argv[1] && import.meta.url === pathToFileURL(process.argv[1]).href;
 if (invokedDirectly) {
   main().catch((error) => {
     console.error(error);

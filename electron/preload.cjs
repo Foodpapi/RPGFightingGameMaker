@@ -9,6 +9,12 @@ contextBridge.exposeInMainWorld('rfgm', {
   deleteProject: (id) => ipcRenderer.invoke('project:delete', id),
   exportProject: (project) => ipcRenderer.invoke('project:export', project),
   importProject: () => ipcRenderer.invoke('project:import'),
+  exportGame: (request) => ipcRenderer.invoke('game:export', request),
+  onGameExportProgress: (cb) => {
+    const listener = (_event, message) => cb(message);
+    ipcRenderer.on('game:export-progress', listener);
+    return () => ipcRenderer.removeListener('game:export-progress', listener);
+  },
   openExternal: (url) => ipcRenderer.invoke('app:open-external', url),
   // Set by the renderer: lets the editor ask the project browser to open its
   // New Project dialog after leaving the current project.

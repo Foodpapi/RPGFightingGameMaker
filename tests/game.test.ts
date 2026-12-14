@@ -252,12 +252,16 @@ describe('game runtime', () => {
     const { GameApp } = await import('../src/game/game');
     const project = createDemoProject('Demo Playthrough');
 
-    const game = new GameApp(project, { onExit: () => {}, skipTitle: true, startMapId: 2 });
+    const game = new GameApp(project, { onExit: () => {}, skipTitle: true, startMapId: 1 });
     game.mount();
     await wait(150);
-    expect(game.session.mapId).toBe(2);
+    expect(game.session.mapId).toBe(1);
 
-    // The inn: walk to the innkeeper, choose to rest, and lose 20 gold.
+    // Dismiss the opening cutscene so the innkeeper can be reached directly.
+    for (let i = 0; i < 60 && !game.session.switchValue(1); i++) await tap('Enter', 20);
+    await waitFor(() => game.session.switchValue(1) && !document.querySelector('.game-message'), 'opening cutscene done');
+
+    // The innkeeper: walk up, choose to rest, and lose 20 gold.
     game.session.gold = 500;
     game.session.party.forEach((entry) => { entry.hp = Math.max(1, Math.floor(game.session.maxHp(entry.actorId) / 3)); });
     const inn = (game as unknown as { mapScene: import('../src/game/mapScene').MapScene }).mapScene;

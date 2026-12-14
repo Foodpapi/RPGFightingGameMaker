@@ -1,6 +1,7 @@
 import { describe, expect, it } from 'vitest';
 import { existsSync, readFileSync } from 'node:fs';
-import { decodeLz5, decodeRle5, decodeRle8, parseSff } from '../src/fight/mugen/sff';
+import { decodeLz5, decodeRle5, decodeRle8, parseSff, writeSffV2 } from '../src/fight/mugen/sff';
+import { encodePng } from '../src/data/png';
 import { installDom } from './dom';
 import { importMugenFighter } from '../src/fight/mugen/import';
 import { preloadFighterImages } from '../src/fight/render';
@@ -204,5 +205,115 @@ describe.skipIf(!existsSync(KFM_SFF))('Kung Fu Man sprite sheet', () => {
     expect(alpha.has(0)).toBe(true);
     expect(alpha.has(255)).toBe(true);
     expect([...alpha].every((a) => a === 0 || a === 255)).toBe(true);
+  });
+});
+
+/* -------------------------------------------------------------------------
+   SFF v1 stores one palette for the whole sheet. Only the first subfile of a
+   palette bank embeds the 0x0C + 768-byte table; everything after it carries
+   indices and the shared-palette flag. Decoding those entries without the
+   bank turns the whole character black.
+   ------------------------------------------------------------------------- */
+
+/** A tiny 8-bit PCX, optionally with an embedded palette. */
+function buildPcx(width: number, height: number, pixels: number[], palette?: number[]): Uint8Array {
+  const bytesPerLine = width + (width & 1);
+  const header = new Uint8Array(128);
+  header[0] = 0x0a;
+  header[1] = 5;
+  header[2] = 1;
+  header[3] = 8;
+  header[8] = width - 1;
+  header[10] = height - 1;
+  header[65] = 1;
+  header[66] = bytesPerLine;
+  header[68] = 1;
+  const body: number[] = [];
+  for (let y = 0; y < height; y++) {
+    for (let x = 0; x < bytesPerLine; x++) {
+      const value = x < width ? pixels[y * width + x] : 0;
+      if ((value & 0xc0) === 0xc0) body.push(0xc1, value);
+      else body.push(value);
+    }
+  }
+  const paletteBytes = palette ? [0x0c, ...palette] : [];
+  const out = new Uint8Array(128 + body.length + paletteBytes.length);
+  out.set(header);
+  out.set(body, 128);
+  out.set(paletteBytes, 128 + body.length);
+  return out;
+}
+
+/** Two 4x4 sprites: the first owns the palette, the second shares it. */
+function buildSffV1SharedPalette(): Uint8Array {
+  const palette = new Array(768).fill(0);
+  // index 1 = (10,20,30), index 2 = (40,50,60)
+  palette.splice(3, 3, 10, 20, 30);
+  palette.splice(6, 3, 40, 50, 60);
+  const pixels = [1, 2, 1, 2, 2, 1, 2, 1, 1, 1, 2, 2, 2, 2, 1, 1];
+  const images = [buildPcx(4, 4, pixels, palette), buildPcx(4, 4, pixels)];
+  const total = 512 + images.reduce((sum, image) => sum + 32 + image.length, 0);
+  const bytes = new Uint8Array(total);
+  const view = new DataView(bytes.buffer);
+  for (let i = 0; i < 11; i++) bytes[i] = 'ElecbyteSpr'.charCodeAt(i);
+  bytes[13] = 1;
+  bytes[15] = 1;
+  view.setUint32(20, images.length, true);
+  view.setUint32(24, 512, true);
+  let offset = 512;
+  images.forEach((image, index) => {
+    const next = index + 1 < images.length ? offset + 32 + image.length : 0;
+    view.setUint32(offset, next, true);
+    view.setUint32(offset + 4, image.length, true);
+    view.setUint16(offset + 8, 3, true);
+    view.setUint16(offset + 10, 4, true);
+    view.setUint16(offset + 12, 0, true);
+    view.setUint16(offset + 14, index, true);
+    bytes.set(image, offset + 32);
+    offset += 32 + image.length;
+  });
+  return bytes;
+}
+
+describe('SFF v1 shared palette', () => {
+  const sff = parseSff(buildSffV1SharedPalette());
+
+  it('decodes a sprite that carries the palette', () => {
+    const sprite = sff.sprites.get('0,0')!;
+    expect(sprite.width).toBe(4);
+    expect(sprite.height).toBe(4);
+    expect(sprite.axisX).toBe(3);
+    expect(sprite.axisY).toBe(4);
+    expect([...sprite.rgba!.subarray(0, 4)]).toEqual([10, 20, 30, 255]);
+    expect([...sprite.rgba!.subarray(4, 8)]).toEqual([40, 50, 60, 255]);
+  });
+
+  it('applies the shared palette to the next subfile instead of drawing it black', () => {
+    const sprite = sff.sprites.get('0,1')!;
+    expect([...sprite.rgba!.subarray(0, 4)]).toEqual([10, 20, 30, 255]);
+    expect([...sprite.rgba!.subarray(4, 8)]).toEqual([40, 50, 60, 255]);
+    const colors = new Set<number>();
+    for (let i = 0; i < sprite.rgba!.length; i += 4) if (sprite.rgba![i + 3]) colors.add(sprite.rgba![i]);
+    expect(colors.size).toBe(2);
+  });
+});
+
+describe('SFF v2 writer', () => {
+  it('round-trips true-colour sprites through the reader', () => {
+    const rgba = new Uint8Array(4 * 4 * 4);
+    for (let i = 0; i < 16; i++) rgba.set([i * 16, 255 - i * 16, i * 8, i === 0 ? 0 : 255], i * 4);
+    const bytes = writeSffV2([
+      { group: 0, image: 0, width: 4, height: 4, axisX: 2, axisY: 3, rgba },
+      { group: 9000, image: 1, width: 4, height: 4, axisX: -1, axisY: 4, rgba },
+    ]);
+    const sff = parseSff(bytes);
+    expect(sff.version).toBe(2);
+    expect(sff.warnings).toEqual([]);
+    expect([...sff.sprites.keys()]).toEqual(['0,0', '9000,1']);
+    const sprite = sff.sprites.get('0,0')!;
+    expect([sprite.width, sprite.height, sprite.axisX, sprite.axisY]).toEqual([4, 4, 2, 3]);
+    const stored = Uint8Array.from(Buffer.from(sprite.src.split(',')[1], 'base64'));
+    expect([...stored]).toEqual([...encodePng(4, 4, rgba)]);
+    expect(sff.sprites.get('9000,1')!.axisX).toBe(-1);
   });
 });

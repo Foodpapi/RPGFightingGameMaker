@@ -10,7 +10,7 @@ import {
 } from '../data/art';
 import { MAX_FLOOR_LINE, MIN_FLOOR_LINE, VIEW_HEIGHT, VIEW_TOP } from '../fight/framing';
 import {
-  createNativeFighter, FIGHTER_PALETTES, FIGHTER_STYLES,
+  ANIMAL_SPECIES, createNativeFighter, FIGHTER_PALETTES, FIGHTER_STYLES,
 } from '../fight/nativeArt';
 import { filesFromBrowser, importMugenFighter, importMugenStage, MugenFile } from '../fight/mugen/import';
 import { bundledSamples, loadBundledSample } from '../fight/mugen/samples';
@@ -237,6 +237,10 @@ export class FightLabView {
       paletteKeys.map((key) => ({ value: key, label: key.replace(/^./, (c) => c.toUpperCase()) })),
     );
     const archetype = selectInput('brawler', FIGHTER_STYLES.map((style) => ({ value: style.id, label: style.name })) as { value: string; label: string }[]);
+    const species = selectInput(existing?.species ?? 'humanoid', [
+      { value: 'humanoid', label: 'Humanoid' },
+      ...ANIMAL_SPECIES.map((entry) => ({ value: entry.id, label: entry.name })),
+    ]);
     const isNative = !existing || existing.source === 'native';
     const aggression = numberInput(existing?.ai.aggression ?? 0.55, { min: 0, max: 1, step: 0.05 });
     const comboChance = numberInput(existing?.ai.comboChance ?? 0.5, { min: 0, max: 1, step: 0.05 });
@@ -321,7 +325,7 @@ export class FightLabView {
     const body = h('div', { class: 'form-stack' },
       h('div', { class: 'form-grid' }, field('Name', name), field('Display Name', displayName)),
       h('div', { class: 'form-grid' }, field('Author', author), field('Archetype', archetype)),
-      isNative ? field('Palette', palette) : null,
+      isNative ? h('div', { class: 'form-grid' }, field('Palette', palette), field('Body', species)) : null,
       field('Description', description),
       nativeNotice,
       visualSection,
@@ -366,6 +370,7 @@ export class FightLabView {
           description: description.value,
           palette: palette.value as keyof typeof FIGHTER_PALETTES,
           archetype: archetype.value as 'brawler' | 'mystic' | 'brute' | 'duelist',
+          species: species.value === 'humanoid' ? undefined : species.value as Fighter['species'],
           ai,
           stats,
         });

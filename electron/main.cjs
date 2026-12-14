@@ -1,5 +1,6 @@
 const { app, BrowserWindow, Menu, ipcMain, dialog, shell } = require('electron');
 const path = require('node:path');
+const os = require('node:os');
 const fs = require('node:fs/promises');
 
 const isDev = !!process.env.ELECTRON_START_URL;
@@ -205,6 +206,62 @@ ipcMain.handle('project:import', async () => {
 ipcMain.handle('app:open-external', (_e, url) => {
   if (typeof url === 'string' && url.startsWith('https://')) return shell.openExternal(url);
   return false;
+});
+
+/* Package the playable HTML export as a desktop game. The renderer builds the
+   standalone page (it owns the project) and sends it here, where the file
+   system and the Electron runtime live. */
+ipcMain.handle('game:export', async (_e, request) => {
+  const { html, name, platform } = request ?? {};
+  if (typeof html !== 'string' || html.length === 0) return { ok: false, error: 'There is no game to export.' };
+  if (platform !== 'win32' && platform !== 'linux') return { ok: false, error: 'Unsupported platform.' };
+
+  const safeName = String(name || 'game').replace(/[^\w.-]+/g, '-').replace(/^-+|-+$/g, '') || 'game';
+  const res = await dialog.showSaveDialog(mainWindow, {
+    title: 'Export Playable Game',
+    defaultPath: `${safeName}-${platform === 'win32' ? 'windows' : 'linux'}.zip`,
+    filters: [{ name: 'Zip archive', extensions: ['zip'] }],
+  });
+  if (res.canceled || !res.filePath) return { ok: false, canceled: true };
+
+  const progress = (message) => {
+    if (mainWindow) mainWindow.webContents.send('game:export-progress', message);
+  };
+  let workDir = null;
+  try {
+    const mod = await import('./gamePackage.mjs');
+    workDir = await fs.mkdtemp(path.join(os.tmpdir(), 'rfgm-export-'));
+
+    /* The host runtime is always reused; only another platform needs the
+       packager, which is a dev dependency and may legitimately be absent. */
+    let packager = null;
+    if (platform !== process.platform) {
+      try {
+        ({ packager } = await import('@electron/packager'));
+      } catch {
+        packager = null;
+      }
+    }
+
+    const { appDir } = await mod.buildGameApp({
+      html,
+      name,
+      platform,
+      workDir,
+      runtime: mod.hostRuntime(),
+      packager,
+      electronVersion: process.versions.electron ?? null,
+      hostPlatform: process.platform,
+      onProgress: progress,
+    });
+    progress('Compressing the build…');
+    await mod.zipDirectory(appDir, res.filePath);
+    return { ok: true, path: res.filePath };
+  } catch (error) {
+    return { ok: false, error: error instanceof Error ? error.message : String(error) };
+  } finally {
+    if (workDir) await fs.rm(workDir, { recursive: true, force: true }).catch(() => {});
+  }
 });
 
 app.whenReady().then(() => {

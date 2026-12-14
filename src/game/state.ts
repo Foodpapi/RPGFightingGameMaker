@@ -465,6 +465,45 @@ export class GameSession {
     entry.states = [];
   }
 
+  /**
+   * Add or remove a party member at runtime (the `partyMember` event command).
+   * A new member joins at their starting level with full HP/MP and their
+   * default equipment; the party list is what saves carry, so this persists.
+   */
+  addPartyMember(actorId: number): boolean {
+    if (this.entryOf(actorId)) return false;
+    const actor = this.actorOf(actorId);
+    if (!actor) return false;
+    this.party.push({
+      actorId,
+      level: Math.max(1, actor.initialLevel),
+      exp: 0,
+      hp: 1,
+      mp: 1,
+      tp: 0,
+      states: [],
+      equipment: {
+        weaponId: actor.equips.weaponId,
+        armorId: actor.equips.armorId,
+        accessoryId: actor.equips.accessoryId,
+      },
+    });
+    const entry = this.entryOf(actorId)!;
+    entry.hp = this.maxHp(actorId);
+    entry.mp = this.maxMp(actorId);
+    return true;
+  }
+
+  removePartyMember(actorId: number): boolean {
+    const before = this.party.length;
+    this.party = this.party.filter((entry) => entry.actorId !== actorId);
+    return this.party.length !== before;
+  }
+
+  setPartyMember(actorId: number, join: boolean): boolean {
+    return join ? this.addPartyMember(actorId) : this.removePartyMember(actorId);
+  }
+
   recoverAllMembers(): void {
     for (const entry of this.party) this.recoverAll(entry.actorId);
   }

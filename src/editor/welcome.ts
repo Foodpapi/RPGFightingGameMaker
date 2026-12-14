@@ -56,7 +56,7 @@ export class WelcomeScreen {
   }
 
   private renderHero(): HTMLElement {
-    if (!heroArt) heroArt = makeTitleBackground('Emberfall Chronicle');
+    if (!heroArt) heroArt = makeTitleBackground('Cadence of the Chosen');
     return h('div', { class: 'welcome-hero' },
       h('div', null,
         h('h2', { html: 'Make an RPG.<br><em>Fight for every step.</em>' }),
@@ -77,7 +77,7 @@ export class WelcomeScreen {
       ),
       h('div', { class: 'hero-preview' },
         h('img', { src: heroArt, alt: 'Game preview' }),
-        h('div', { class: 'hero-preview-badge' }, icon('sparkles', 14), h('span', null, 'Demo world: ', h('strong', { text: 'Emberfall Chronicle' }))),
+        h('div', { class: 'hero-preview-badge' }, icon('sparkles', 14), h('span', null, 'Demo world: ', h('strong', { text: 'Cadence of the Chosen' }))),
       ),
     );
   }
@@ -189,7 +189,7 @@ export class WelcomeScreen {
   private newProjectDialog(preset: 'demo' | 'blank' | 'fight' = 'demo'): void {
     let template: 'demo' | 'blank' | 'fight' = preset;
     const nameInput = h('input', { class: 'input', type: 'text', placeholder: 'My Adventure' });
-    nameInput.value = preset === 'demo' ? 'Emberfall Chronicle' : preset === 'fight' ? 'Fight Lab' : 'My Adventure';
+    nameInput.value = preset === 'demo' ? 'Cadence of the Chosen' : preset === 'fight' ? 'Fight Lab' : 'My Adventure';
     const create = async (): Promise<void> => {
       const name = nameInput.value.trim() || 'Untitled Adventure';
       modal.close();
@@ -198,7 +198,7 @@ export class WelcomeScreen {
     const cards: HTMLElement[] = [];
     const renderTemplates = (): void => {
       const definitions: { id: 'demo' | 'blank' | 'fight'; title: string; text: string }[] = [
-        { id: 'demo', title: 'Full Demo Adventure', text: 'A complete quest with four maps, NPCs, shops, random encounters and a final boss. Learn by exploring.' },
+        { id: 'demo', title: 'Full Demo Adventure', text: 'Cadence of the Chosen: a teaching quest across seven maps where every enemy trains one fighting-game habit before the final boss.' },
         { id: 'blank', title: 'Blank RPG', text: 'A minimal world with one starter map, hero, fighter and stage. Build your own story from scratch.' },
         { id: 'fight', title: 'Fight Lab Only', text: 'Just the fighting-game tools and a versus lab. Great for MUGEN imports and character design.' },
       ];
@@ -210,8 +210,8 @@ export class WelcomeScreen {
           on: {
             click: () => {
               template = def.id;
-              if (nameInput.value === 'Emberfall Chronicle' || nameInput.value === 'My Adventure' || nameInput.value === 'Fight Lab') {
-                nameInput.value = def.id === 'demo' ? 'Emberfall Chronicle' : def.id === 'fight' ? 'Fight Lab' : 'My Adventure';
+              if (nameInput.value === 'Cadence of the Chosen' || nameInput.value === 'My Adventure' || nameInput.value === 'Fight Lab') {
+                nameInput.value = def.id === 'demo' ? 'Cadence of the Chosen' : def.id === 'fight' ? 'Fight Lab' : 'My Adventure';
               }
               renderTemplates();
             },
