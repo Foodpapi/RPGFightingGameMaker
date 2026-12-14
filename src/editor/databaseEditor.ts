@@ -10,9 +10,14 @@ import {
 import { deepClone, nextId } from '../util';
 import {
   button, checkbox, confirmDialog, field, h, icon, iconButton, numberInput,
-  selectInput, textArea, textInput,
+  openModal, selectInput, textArea, textInput,
 } from '../ui';
 import { EditorContext } from './context';
+import {
+  classMechanicsSection, classMechanicsSummary, classMovesSection, ClassDesignerServices, presetOptions,
+} from './classDesigner';
+import { CLASS_PRESETS, presetMechanics } from '../data/mechanics';
+import { socketNotation } from '../data/classMoves';
 
 type DbKind =
   | 'actors' | 'classes' | 'skills' | 'items' | 'weapons' | 'armors'
@@ -150,6 +155,9 @@ export class DatabaseEditorView {
       },
         h('span', { class: 'id-chip', text: String(entry.id) }),
         h('span', { class: 'entry-name', text: entry.name || '(unnamed)' }),
+        this.kind === 'classes'
+          ? h('span', { class: 'entry-sub', text: classMechanicsSummary(entry as ClassDef, this.ctx.project.fighters) })
+          : null,
       ));
     }
     if (list.length === 0) {
@@ -187,7 +195,14 @@ export class DatabaseEditorView {
           equips: { weaponId: 0, armorId: 0, accessoryId: 0 }, skills: [], description: '', note: '',
         } as Actor;
       case 'classes':
-        return { id, name: `Class ${id}`, description: '', bonusStats: {}, growthBonus: {}, expBase: 30, expGrowth: 22, skills: [] } as ClassDef;
+        /* A new class starts with the Brawler inputs rather than nothing: an
+           empty class teaches no moves at all, which reads as a bug to a maker
+           who has just created one. Every slot is editable or deletable, and
+           the preset buttons in the designer swap the whole set. */
+        return {
+          id, name: `Class ${id}`, description: '', bonusStats: {}, growthBonus: {},
+          expBase: 30, expGrowth: 22, skills: [], mechanics: presetMechanics('brawler'),
+        } as ClassDef;
       case 'skills':
         return {
           id, name: `Skill ${id}`, description: '', mpCost: 10, tpCost: 0, scope: 'oneEnemy', occasion: 'battle',
@@ -227,6 +242,12 @@ export class DatabaseEditorView {
   }
 
   private addEntry(): void {
+    /* Classes get a choice of starting mechanics: a brand-new class defaulting
+       to the brawler inputs would quietly make every class a shoto. */
+    if (this.kind === 'classes') {
+      this.openClassPresetDialog();
+      return;
+    }
     this.ctx.checkpoint();
     const entry = this.defaultEntry(this.kind) as { id: number };
     (this.ctx.project[this.kind] as unknown as unknown[]).push(entry);
@@ -235,6 +256,69 @@ export class DatabaseEditorView {
     this.renderTypes();
     this.renderEntries();
     this.renderDetail();
+  }
+
+  /**
+   * Pick the mechanics a new class starts with.
+   *
+   * The preset is only a starting point - every socket stays editable and
+   * deletable afterwards - but choosing it here means a maker building a
+   * grappler does not first have to delete a shoto's quarter circles.
+   */
+  private openClassPresetDialog(): void {
+    const id = nextId(this.listFor('classes'));
+    let chosen = CLASS_PRESETS[0].id;
+    const cards = h('div', { class: 'preset-grid' });
+    const paint = (): void => {
+      cards.replaceChildren();
+      for (const preset of CLASS_PRESETS) {
+        cards.append(h('div', {
+          class: `preset-card ${chosen === preset.id ? 'active' : ''}`,
+          on: { click: () => { chosen = preset.id; paint(); } },
+        },
+          h('div', { class: 'preset-card-head' },
+            h('strong', { text: preset.name }),
+            chosen === preset.id ? h('span', { class: 'badge accent', text: 'Selected' }) : null,
+          ),
+          h('p', { class: 'preset-card-sub', text: preset.description }),
+          h('div', { class: 'class-movelist' },
+            ...preset.mechanics.map((mechanic) => h('div', {
+              class: 'class-movelist-line',
+              text: `${mechanic.name} — ${socketNotation(mechanic) || 'button only'}`,
+            })),
+          ),
+        ));
+      }
+    };
+    paint();
+    /* The handle is assigned before any action can run: the buttons are only
+       clicked once the modal is on screen. */
+    const modal = openModal({
+      title: 'New Class',
+      subtitle: 'Choose the inputs this class teaches. Every mechanic stays editable afterwards.',
+      body: cards,
+      actions: [
+        button('Cancel', { variant: 'ghost', onClick: () => modal.close() }),
+        button('Create Class', {
+          variant: 'primary',
+          onClick: () => {
+            this.ctx.checkpoint();
+            const preset = CLASS_PRESETS.find((candidate) => candidate.id === chosen) ?? CLASS_PRESETS[0];
+            const entry: ClassDef = {
+              id, name: `Class ${id}`, description: preset.description, bonusStats: {}, growthBonus: {},
+              expBase: 30, expGrowth: 22, skills: [], mechanics: presetMechanics(preset.id),
+            };
+            this.ctx.project.classes.push(entry);
+            this.selected.classes = entry.id;
+            this.touch();
+            this.renderTypes();
+            this.renderEntries();
+            this.renderDetail();
+            modal.close();
+          },
+        }),
+      ],
+    });
   }
 
   private duplicateEntry(): void {
@@ -387,7 +471,25 @@ export class DatabaseEditorView {
       this.section('Stat Bonuses', this.statGrid(cls.bonusStats)),
       this.section('Growth Bonuses', this.statGrid(cls.growthBonus)),
       this.section('Skills Learned', this.skillLevels(cls.skills)),
+      /* Mechanics come last because they are the deepest decision: a maker sets
+         the numbers first, then decides what the class can actually *do*.
+         Both are plain sections rather than dialogs so the class reads as one
+         document - what it grants, and who fills its sockets. */
+      classMechanicsSection(this.designer(), cls),
+      classMovesSection(this.designer(), cls),
     );
+  }
+
+  /** What the class designer needs from the editor: the project and a save. */
+  private designer(): ClassDesignerServices {
+    return {
+      project: {
+        classes: this.ctx.project.classes,
+        fighters: this.ctx.project.fighters,
+        actors: this.ctx.project.actors,
+      },
+      touch: () => this.touch(),
+    };
   }
 
   private skillLevels(list: { level: number; skillId: number }[]): HTMLElement {

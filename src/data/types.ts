@@ -73,7 +73,44 @@ export interface SystemData {
   versionLabel: string;
   author: string;
   description: string;
+  /**
+   * The controls this game ships with.
+   *
+   * Authored in the editor, saved with the project, and carried into an exported
+   * game - so a maker can decide that their game uses Z/X/C rather than the
+   * engine's defaults, and every player of it starts with those. A player can
+   * still rebind over the top in-game; this is the *default*, not a lock.
+   *
+   * Optional so a project created before this existed still normalises cleanly
+   * (see `normalizeProject`).
+   */
+  bindings?: InputBindingsData;
 }
+
+/**
+ * Saved bindings, in the shape `src/input/bindings.ts` reads.
+ *
+ * Stored as loose objects rather than importing the binding types, because this
+ * module is the project schema and should not depend on the input layer - an
+ * exported `.rfgm` has to stay readable even if the input system is rewritten.
+ */
+export interface InputBindingsData {
+  /** Player 1's bindings. Absent actions fall back to the engine default. */
+  player1?: Record<string, BindingData[]>;
+  /** Player 2's bindings, for local versus. */
+  player2?: Record<string, BindingData[]>;
+}
+
+export type BindingData =
+  | { device: 'keyboard'; code: string }
+  | { device: 'gamepad'; pad: number; button: number }
+  | {
+    device: 'gamepad';
+    pad: number;
+    axis: 'lx' | 'ly' | 'rx' | 'ry' | 'lt' | 'rt';
+    dir: -1 | 1;
+    threshold: number;
+  };
 
 export interface Terms {
   level: string;
@@ -345,6 +382,19 @@ export interface ClassDef {
   expBase: number;
   expGrowth: number;
   skills: { level: number; skillId: number }[];
+  /**
+   * The class's fighting mechanics: the inputs it teaches.
+   *
+   * A class owns *how* a move is activated (quarter circle + punch, charge back
+   * then forward, 360 + kick) but never which move comes out. Each mechanic is a
+   * named socket, and a character that inherits the class fills the socket with
+   * one of its own states - see {@link Fighter.moves} and `data/mechanics`.
+   *
+   * Optional so projects and MUGEN imports from before classes had mechanics
+   * load unchanged: an absent list means "stat block only", and the editor
+   * treats a class with no mechanics as one that grants no special inputs.
+   */
+  mechanics?: import('./mechanics').ClassMechanic[];
 }
 
 export interface Skill {
@@ -500,6 +550,11 @@ export interface AnimFrame {
   alpha: number;
   clsn1: Box[];
   clsn2: Box[];
+  /**
+   * MUGEN's Clsn3 size box (push box). Drives `Width`, `p2bodydist` and the
+   * edge distances; optional so existing authored art keeps working.
+   */
+  clsn3?: Box[];
 }
 
 export interface FighterAnimation {
@@ -521,8 +576,18 @@ export interface StateController {
   /** MUGEN controller name, e.g. ChangeState, HitDef, VelSet. */
   type: string;
   params: { key: string; value: string }[];
+  /** `triggerall` lines: every one must be true. */
   triggerAll: string[];
+  /**
+   * `trigger1`, `trigger2`, ... lines grouped by number. All of the `trigger1`
+   * lines must hold, or all of the `trigger2` lines, and so on - the groups are
+   * alternatives. Flattening them into one list would OR the conditions and
+   * fire moves that should never happen (e.g. Kung Fu Man running on a punch
+   * because `statetype = S` was satisfied by the run's own trigger).
+   */
   triggers: string[];
+  /** Per-number trigger groups. When present this supersedes `triggers`. */
+  triggerGroups?: string[][];
 }
 
 export interface FighterState {
@@ -536,6 +601,21 @@ export interface FighterState {
   velset?: { x: number; y: number };
   faceP2?: boolean;
   sprPriority?: number;
+  /**
+   * `poweradd` in a [Statedef] header: power granted once, when the state is
+   * entered. MUGEN characters (including Kung Fu Man) use this on attack
+   * states, so it must not be mistaken for a PowerAdd controller.
+   */
+  powerAdd?: number;
+  /**
+   * True when the importer supplied this state from MUGEN's common1.cns rather
+   * than the character's own files. The runtime needs the distinction: the
+   * get-hit timeline belongs to the engine only for the common states, while a
+   * state a character authored (even one that overrides common1.cns) runs its
+   * own controllers. Inferring it from "has controllers" is wrong now that the
+   * common states carry transcribed controller bodies.
+   */
+  common?: boolean;
   controllers: StateController[];
 }
 
@@ -564,6 +644,74 @@ export interface FighterStats {
   lieDownTime: number;
   koEchoTime: number;
   airjuggle: number;
+  /**
+   * `[Size]` widths in world units, split by stance like MUGEN's own size
+   * boxes. `ground.front`/`ground.back` are `Width` controller defaults and the
+   * source of `p2bodydist`; `height` is what the opponent jumps over.
+   */
+  size?: FighterSize;
+  /**
+   * `[Data]` dizzy/guard point pools. MUGEN defaults both to 1000, and they are
+   * the meters behind the Dizzy and Guard Break systems: they drain while you
+   * are hit or blocking and refill on their own once you are left alone.
+   */
+  dizzyPoints?: number;
+  guardPoints?: number;
+  /**
+   * Base colour multipliers from `[Palette Keymap]`/`PalFx` defaults. `PalFX`
+   * controller values are relative to these in MUGEN (`mul` defaults to 256),
+   * so dividing the controller value by 256 is enough; they exist here so an
+   * importer can carry a character's default tint through.
+   */
+  paletteMul?: { r: number; g: number; b: number };
+}
+
+/**
+ * Presentation overrides a maker sets in the editor.
+ *
+ * Deliberately presentation-only: scale changes what the fighter looks like
+ * and where its sprite is anchored, never its hitboxes, velocities or damage.
+ * A scaled fighter hits exactly as hard and from exactly as far as the
+ * original - only the camera makes it read bigger or smaller.
+ */
+export interface FighterOverrides {
+  /**
+   * Uniform visual scale, 1 = as imported. Unlike `scale`, which is baked in
+   * from `localcoord`, this is purely cosmetic and survives a re-import.
+   */
+  scale?: number;
+  /**
+   * Horizontal/vertical scale used for a fighter that is stretched rather than
+   * resized uniformly; absent means "same as `scale`".
+   */
+  scaleX?: number;
+  scaleY?: number;
+  /** Where the sprite sits relative to the feet, in world units. */
+  offsetX?: number;
+  offsetY?: number;
+  /** Flip the artwork horizontally. MUGEN's `facing` is unaffected. */
+  mirror?: boolean;
+}
+
+export interface FighterSize {
+  groundFront: number;
+  groundBack: number;
+  airFront: number;
+  airBack: number;
+  height: number;
+  /** `attack.dist` - how close the AI (and `inguarddist`) treat the enemy. */
+  attackDist: number;
+  headPos: [number, number];
+  midPos: [number, number];
+}
+
+/** One WAV sample from a MUGEN sound bank, ready for the audio graph. */
+export interface FighterSound {
+  /** `data:audio/wav;base64,...` */
+  src: string;
+  /** Playback length in seconds, from the WAV chunk headers. */
+  duration: number;
+  sampleRate: number;
 }
 
 export interface Fighter {
@@ -575,6 +723,13 @@ export interface Fighter {
   source: 'native' | 'mugen';
   sourceInfo?: string;
   sprites: Record<string, FighterSprite>;
+  /**
+   * Alternate sprite sets from the DEF's `pal2`..`pal12` .act files, keyed by
+   * palette name (e.g. `pal2`). Each entry is a full recoloured sprite map, so
+   * `RemapPal` can swap a character's colours at runtime. Absent when the
+   * character ships no alternates.
+   */
+  palettes?: Record<string, Record<string, FighterSprite>>;
   animations: FighterAnimation[];
   states: FighterState[];
   commands: FighterCommand[];
@@ -582,8 +737,44 @@ export interface Fighter {
   palette: string[];
   portrait?: string;
   icon?: string;
+  /** Visual scale applied when drawing (1 = native 320x240 art). */
   scale: number;
+  /**
+   * Editor overrides. The imported or generated fighter is the source of
+   * truth; these adjust how it is presented without touching a single sprite,
+   * hitbox or state, so the original DEF/SFF can still be re-imported over the
+   * top and only the presentation is lost.
+   */
+  overrides?: FighterOverrides;
+  /**
+   * Local coordinate space factor. 1 means the fighter is authored in the
+   * engine's own 320x240 world; 0.25 means the DEF declared `localcoord =
+   * 1280,720`, so every authored length is four times the world unit.
+   * The importer bakes this into stats, hitboxes and sprite scale, and the
+   * runtime applies it to state controller values and trigger distances.
+   */
+  coordScale?: number;
+  /**
+   * Sound bank, keyed `"group,index"` - the coordinates PlaySnd and
+   * HitDef `hitsound` / `guardsound` use. Sounds owned by the fighter are
+   * silent `F` entries (`F5,2`), which resolve through here.
+   */
+  sounds?: Record<string, FighterSound>;
   ai: FighterAI;
+  /**
+   * Moves fitted to the sockets of this fighter's class.
+   *
+   * The class supplies the motion (say "quarter circle forward + punch"); these
+   * entries say which of this character's states answers it, per strength
+   * button. Stored on the fighter rather than the class so two characters can
+   * inherit the same class and throw entirely different fireballs, and so a
+   * MUGEN import keeps its own movelist untouched.
+   *
+   * A move whose `mechanicKey` is no longer on the class stays here - switching
+   * class must not destroy authoring - and is reported as orphaned in the
+   * editor instead of firing.
+   */
+  moves?: import('./mechanics').CharacterMove[];
   /** MUGEN constants (data section and constants) used by expressions. */
   constants: Record<string, number>;
   warnings: string[];
@@ -602,6 +793,24 @@ export interface FighterAI {
 
 /* -------------------------------- Stages -------------------------------- */
 
+/**
+ * How a stage layer's artwork is sized against the view.
+ *
+ * - `native`: the sprite is authored at 320x240 scale and drawn one world unit
+ *   per art pixel. This is what imported MUGEN stages use.
+ * - `stretch`: the sprite is scaled non-uniformly until it covers the view
+ *   (or the stage width), whatever its own aspect ratio - "stretch to fit".
+ * - `fill`: the sprite is scaled uniformly until it covers the view and the
+ *   overflow is cropped ("stretch to fill" / cover). Nothing outside the frame
+ *   is ever visible, but the image keeps its proportions.
+ * - `fit`: the sprite is scaled uniformly, whole, with the gaps left empty
+ *   ("letterbox"). Useful for a painted backdrop that must not be cropped.
+ *
+ * `native` is the default so stages authored before this option existed keep
+ * drawing exactly as they did.
+ */
+export type StageLayerScaleMode = 'native' | 'stretch' | 'fill' | 'fit';
+
 export interface StageLayer {
   name: string;
   frames: { src: string; ticks: number }[];
@@ -616,6 +825,27 @@ export interface StageLayer {
   z: number;
   /** 0 = behind fighters, 1 = in front. */
   layerNo: 0 | 1;
+  /** How the art is sized against the view. Defaults to `native`. */
+  scaleMode?: StageLayerScaleMode;
+  /**
+   * Extra zoom on top of `scaleMode`, 1 = as authored. A maker can shrink an
+   * oversized painted backdrop without resizing the file.
+   */
+  scale?: number;
+}
+
+/** The floor strip a stage drops its fighters onto. */
+export interface StageFloor {
+  /** `src` is a data URL: a generated ground strip or an imported image. */
+  src: string;
+  /**
+   * Where the strip's *top edge* sits, as a fraction of the view height
+   * measured from the top. 0.85 puts the ground line near the bottom of the
+   * screen, which is where a fighting game's floor belongs.
+   */
+  line: number;
+  /** Thickness is derived from the art; this thickens an imported strip. */
+  thickness: number;
 }
 
 export interface FightStage {
@@ -626,10 +856,20 @@ export interface FightStage {
   sourceInfo?: string;
   /** Virtual stage width used by the camera. */
   width: number;
-  /** Y coordinate of the floor in 320x240 world space. */
+  /**
+   * Y coordinate of the floor in 320x240 world space, read by every character
+   * trigger that assumes MUGEN's 320x240 layout. Kept in step with `floor.line`
+   * so the *screen* framing and the *world* geometry never disagree.
+   */
   floorY: number;
+  /**
+   * Floor framing. Absent on stages authored before this option existed; the
+   * renderer then derives the line from `floorY` exactly as it used to.
+   */
+  floor?: StageFloor;
   leftBound: number;
   rightBound: number;
+  /** Camera scale; 0.5 shows twice the world and draws fighters half size. */
   zoom: number;
   layers: StageLayer[];
   bgm: string;

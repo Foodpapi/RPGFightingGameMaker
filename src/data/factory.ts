@@ -3,12 +3,16 @@
    stages, assets and a complete playable quest line.
    ========================================================================= */
 
-import { getBuiltinStage, getFaceDataUrl, getTilesetForTheme, makeTitleBackground, T } from './art';
+import {
+  DEFAULT_FLOOR_LINE, DEFAULT_STAGE_ZOOM, getBuiltinStage, getFaceDataUrl,
+  getTilesetForTheme, makeTitleBackground, T,
+} from './art';
 import {
   Actor, Asset, ClassDef, Command, CommonEvent, Enemy, EquipItem, EventPage,
   Fighter, FightStage, GameMap, Item, MapEvent, PageGraphic, Project, ShopGood,
   Skill, StateEffect, SystemData, Terms, Tileset, Troop,
 } from './types';
+import { mechanicKeyFor, presetMechanics } from './mechanics';
 import { createNativeFighter } from '../fight/nativeArt';
 import { uid } from '../util';
 
@@ -159,6 +163,8 @@ function makeClasses(): ClassDef[] {
       growthBonus: { mhp: 26, atk: 2.6, def: 2.2, agi: 1.2 },
       expBase: 30, expGrowth: 1.32,
       skills: [{ level: 1, skillId: 3 }, { level: 6, skillId: 6 }],
+      // Shoto fundamentals: fireball, rising uppercut, spinning kick.
+      mechanics: presetMechanics('brawler'),
     },
     {
       id: 2, name: 'Arcanist', description: 'Fragile spellcaster with powerful magic.',
@@ -166,6 +172,9 @@ function makeClasses(): ClassDef[] {
       growthBonus: { mhp: 12, mmp: 16, mat: 3.4, mdf: 2.4 },
       expBase: 34, expGrowth: 1.35,
       skills: [{ level: 1, skillId: 1 }, { level: 3, skillId: 2 }, { level: 8, skillId: 7 }],
+      // A caster speaks quarter circles and charges; what each socket fires is
+      // the character's business, not the class's.
+      mechanics: presetMechanics('caster'),
     },
     {
       id: 3, name: 'Sentinel', description: 'Armored knight that weathers punishment.',
@@ -173,6 +182,8 @@ function makeClasses(): ClassDef[] {
       growthBonus: { mhp: 34, atk: 2.8, def: 3.4 },
       expBase: 38, expGrowth: 1.34,
       skills: [{ level: 1, skillId: 4 }, { level: 5, skillId: 6 }],
+      // Patient spacing: everything is held, then released.
+      mechanics: presetMechanics('charge'),
     },
     {
       id: 4, name: 'Luminary', description: 'Healer whose light mends wounds and wards allies.',
@@ -180,6 +191,8 @@ function makeClasses(): ClassDef[] {
       growthBonus: { mhp: 16, mmp: 12, mat: 2, mdf: 3 },
       expBase: 32, expGrowth: 1.33,
       skills: [{ level: 1, skillId: 2 }, { level: 4, skillId: 5 }, { level: 9, skillId: 8 }],
+      // A grappler is built around full circles that end in a throw.
+      mechanics: presetMechanics('grappler'),
     },
   ];
 }
@@ -475,18 +488,46 @@ function makeTroops(enemies: Enemy[], stages: FightStage[]): Troop[] {
   ];
 }
 
+/**
+ * The demo roster, with each fighter's class moves fitted.
+ *
+ * The class owns the input; the fighter owns the state. Ari (a Vanguard) fires
+ * the native fireball on a quarter circle and leaps into the uppercut on
+ * forward + quarter circle; Mira (an Arcanist) answers the same quarter-circle
+ * socket with her own fireball. Same mechanics, different moves - which is the
+ * whole point of splitting them.
+ *
+ * The state ids are the native fighting state machine's: 1000 is the fireball
+ * (a `Projectile` controller) and 1100 the rising uppercut. A class move with no
+ * state behind it would be a socket that fires and does nothing, so these are
+ * fitted deliberately rather than left empty.
+ */
 function makeFighters(): Fighter[] {
   return [
-    createNativeFighter({
-      id: 'fighter_ari', name: 'Ari', displayName: 'Ari', palette: 'azure', archetype: 'brawler',
-      description: 'An agile brawler with a heroic heart.',
-      ai: { aggression: 0.62, comboChance: 0.55, blockChance: 0.3, jumpChance: 0.3 },
-    }),
-    createNativeFighter({
-      id: 'fighter_mira', name: 'Mira', displayName: 'Mira', palette: 'amethyst', archetype: 'mystic',
-      description: 'A fire mage who dances around her opponents.',
-      ai: { aggression: 0.48, comboChance: 0.6, blockChance: 0.35, jumpChance: 0.25, preferredRange: 74 },
-    }),
+    {
+      ...createNativeFighter({
+        id: 'fighter_ari', name: 'Ari', displayName: 'Ari', palette: 'azure', archetype: 'brawler',
+        description: 'An agile brawler with a heroic heart.',
+        ai: { aggression: 0.62, comboChance: 0.55, blockChance: 0.3, jumpChance: 0.3 },
+      }),
+      moves: [
+        { mechanicKey: mechanicKeyFor('qcf', 'punch'), button: 'x', name: 'Ember Palm', state: 1000, enabled: true },
+        { mechanicKey: mechanicKeyFor('qcf', 'punch'), button: 'y', name: 'Greater Ember Palm', state: 1000, enabled: true },
+        { mechanicKey: mechanicKeyFor('qcfForward', 'punch'), button: 'x', name: 'Rising Star', state: 1100, enabled: true },
+        { mechanicKey: mechanicKeyFor('qcb', 'kick'), button: 'a', name: 'Traveling Gale', state: 1000, enabled: true },
+      ],
+    },
+    {
+      ...createNativeFighter({
+        id: 'fighter_mira', name: 'Mira', displayName: 'Mira', palette: 'amethyst', archetype: 'mystic',
+        description: 'A fire mage who dances around her opponents.',
+        ai: { aggression: 0.48, comboChance: 0.6, blockChance: 0.35, jumpChance: 0.25, preferredRange: 74 },
+      }),
+      moves: [
+        { mechanicKey: mechanicKeyFor('qcf', 'punch'), button: 'x', name: 'Cinder Bolt', state: 1000, enabled: true },
+        { mechanicKey: mechanicKeyFor('chargeBack', 'punch'), button: 'x', name: 'Charged Cinder', state: 1000, enabled: true },
+      ],
+    },
     createNativeFighter({
       id: 'fighter_cade', name: 'Cade', displayName: 'Cade', palette: 'gold', archetype: 'brute',
       description: 'A towering knight who hits like a falling gate.',
@@ -548,9 +589,14 @@ function makeStages(): FightStage[] {
       sourceInfo,
       width: builtin.width,
       floorY: builtin.floorY,
+      /* Native stages carry an explicit floor: a strip the editor can swap for
+         an imported image, and the line it sits on. The stage's `[BG]` art keeps
+         its own ground layer, so this defaults to none - the framing is what
+         matters, and a maker who wants a floor strip picks one in the editor. */
+      floor: { src: '', line: builtin.floorLine ?? DEFAULT_FLOOR_LINE, thickness: 80 },
       leftBound: 16,
       rightBound: builtin.width - 16,
-      zoom: 1,
+      zoom: DEFAULT_STAGE_ZOOM,
       layers: builtin.layers.map((layer) => ({ ...layer, frames: [{ src: layer.src, ticks: 12 }] })),
       bgm: theme === 'verdant' ? 'verdant' : theme === 'ruins' ? 'ruins' : theme === 'dojo' ? 'dojo' : 'snow',
       warnings: [],

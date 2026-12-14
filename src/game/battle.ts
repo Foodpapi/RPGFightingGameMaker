@@ -7,16 +7,17 @@
 import {
   Enemy, Fighter, FightStage, Project, Skill, Troop,
 } from '../data/types';
-import { getBuiltinStage } from '../data/art';
+import { DEFAULT_FLOOR_LINE, DEFAULT_STAGE_ZOOM, getBuiltinStage } from '../data/art';
 import { createNativeFighter } from '../fight/nativeArt';
 import { FightEngine } from '../fight/engine';
-import { FightRenderer } from '../fight/render';
+import { FightRenderer, preloadFighterImages } from '../fight/render';
 import { FightKeyboard, P1_CONTROLS } from '../fight/input';
 import { FightAudio } from '../fight/audio';
 import { button, h, icon, iconButton } from '../ui';
 import { GameAudio } from './audio';
 import { BattleOutcome } from './interpreter';
 import { GameSession } from './state';
+import { applyClass } from '../data/classMoves';
 
 export interface BattleHost {
   project: Project;
@@ -35,6 +36,9 @@ interface BattleBuff {
 
 const DUEL_STEP = 1 / 60;
 
+/** A duel step before the input layer is ready (or after it is torn down). */
+const EMPTY_INPUT = { up: false, down: false, left: false, right: false, buttons: [] };
+
 export class BattleSession {
   private host: BattleHost;
   private project: Project;
@@ -46,7 +50,7 @@ export class BattleSession {
   private canvas: HTMLCanvasElement;
   private renderer: FightRenderer;
   private fightAudio = new FightAudio();
-  private keyboard = new FightKeyboard();
+  private keyboard: FightKeyboard | null = null;
   private engine: FightEngine | null = null;
   private opponents: Enemy[] = [];
   private opponentIndex = 0;
@@ -166,7 +170,7 @@ export class BattleSession {
     this.disposed = true;
     this.duelActive = false;
     if (this.raf) cancelAnimationFrame(this.raf);
-    this.keyboard.detach();
+    this.keyboard?.detach();
     window.removeEventListener('keydown', this.onKey);
     this.pauseVeil?.remove();
     this.overlay.remove();
@@ -190,7 +194,9 @@ export class BattleSession {
     const built = getBuiltinStage('verdant');
     return {
       id: 'fallback_stage', name: 'Verdant Cliffs', author: 'RPG Fighting Game Maker', source: 'native',
-      width: built.width, floorY: built.floorY, leftBound: 16, rightBound: built.width - 16, zoom: 1,
+      width: built.width, floorY: built.floorY,
+      floor: { src: '', line: built.floorLine ?? DEFAULT_FLOOR_LINE, thickness: 80 },
+      leftBound: 16, rightBound: built.width - 16, zoom: DEFAULT_STAGE_ZOOM,
       layers: built.layers.map((layer) => ({ ...layer, frames: [{ src: layer.src, ticks: 12 }] })),
       bgm: '', warnings: [], createdAt: new Date().toISOString(), updatedAt: new Date().toISOString(),
     };
@@ -234,6 +240,11 @@ export class BattleSession {
 
       const render = (): void => {
         body.replaceChildren();
+        const notices = [
+          notice ? h('div', { class: 'menu-notice', text: notice }) : null,
+          this.pendingDamage > 0 ? h('p', { class: 'field-hint', text: `The next opponent begins with ${Math.round(this.pendingDamage)}% less life.` }) : null,
+          buffLines.length ? h('p', { class: 'field-hint', text: `Active: ${buffLines.join(' · ')}` }) : null,
+        ].filter((node): node is HTMLDivElement | HTMLParagraphElement => node !== null);
         body.append(
           h('div', { class: 'battle-prep-head' },
             h('div', { class: 'battle-prep-actor' },
@@ -252,14 +263,14 @@ export class BattleSession {
               h('small', { text: `Lv ${enemy?.level ?? 1} · ${enemy?.description ?? ''}` }),
             ),
           ),
-          notice ? h('div', { class: 'menu-notice', text: notice }) : null,
-          this.pendingDamage > 0 ? h('p', { class: 'field-hint', text: `The next opponent begins with ${Math.round(this.pendingDamage)}% less life.` }) : null,
-          buffLines.length ? h('p', { class: 'field-hint', text: `Active: ${buffLines.join(' · ')}` }) : null,
+          ...notices,
           h('div', { class: 'battle-prep-actions' },
             button('Fight!', { icon: 'sword', variant: 'primary', onClick: () => { close(); resolve('fight'); } }),
             button('Items', { icon: 'database', variant: 'ghost', onClick: () => this.prepItems(body, render) }),
             button('Skills', { icon: 'sparkles', variant: 'ghost', onClick: () => this.prepSkills(body, render) }),
-            this.options.canEscape ? button('Retreat', { icon: 'undo', variant: 'ghost', onClick: () => { close(); resolve('escape'); } }) : null,
+            ...(this.options.canEscape
+              ? [button('Retreat', { icon: 'undo', variant: 'ghost', onClick: () => { close(); resolve('escape'); } })]
+              : []),
           ),
           h('p', { class: 'field-hint', text: 'Items and skills used here happen before the duel. Offensive ones weaken the next opponent.' }),
         );
@@ -312,6 +323,7 @@ export class BattleSession {
             back();
           },
         },
+      },
         h('span', { class: 'party-copy' },
           h('strong', { text: `${item.name} ×${count}` }),
           h('small', { text: item.description || 'Battle item' }),
@@ -377,9 +389,25 @@ export class BattleSession {
   /* ---------------------------------- duels ------------------------------- */
 
   private fighterFor(fighterId: string | undefined): Fighter {
-    return this.project.fighters.find((fighter) => fighter.id === fighterId)
+    const base = this.project.fighters.find((fighter) => fighter.id === fighterId)
       ?? this.project.fighters[0]
       ?? createNativeFighter({ id: 'battle_fallback', name: 'Fighter', displayName: 'Fighter', palette: 'azure', archetype: 'brawler' });
+    return this.withActorClass(base);
+  }
+
+  /**
+   * Give a fighter the mechanics of the class whose actor uses it.
+   *
+   * A class owns the inputs and the character owns the states, so the join has
+   * to happen per duel: the same fighter record can be shared by two actors in
+   * different classes, and `applyClass` returns a new record rather than
+   * mutating that shared one. Enemy sides are left alone - an enemy's movelist
+   * is its own, and there is no actor class to inherit there.
+   */
+  private withActorClass(fighter: Fighter): Fighter {
+    const actor = this.project.actors.find((candidate) => candidate.fighterId === fighter.id);
+    const cls = actor ? this.project.classes.find((candidate) => candidate.id === actor.classId) : undefined;
+    return applyClass(fighter, cls);
   }
 
   private runDuel(): Promise<'win' | 'lose' | 'escape'> {
@@ -421,9 +449,22 @@ export class BattleSession {
       difficulty: enemy?.aiDifficulty ?? this.project.system.fightDifficulty,
       autoStart: true,
     });
+    // Warm the characters' voices during the round intro so the first hit of
+    // the duel is audible; decoding is asynchronous in every browser.
+    preloadFighterImages([playerFighter, enemyFighter]);
+    this.fightAudio.preload([
+      ...Object.values(playerFighter.sounds ?? {}).map((sample) => sample.src),
+      ...Object.values(enemyFighter.sounds ?? {}).map((sample) => sample.src),
+    ]);
     this.duelActive = true;
+    /* Resolved here rather than at construction so a player who rebinds in the
+       pause menu is honoured by the very next duel. */
+    this.keyboard = FightKeyboard.forProject({
+      projectId: this.project.id,
+      defaults: this.project.system.bindings,
+      twoPlayer: false,
+    });
     this.keyboard.attach();
-    this.keyboard.clear();
     this.previousTime = performance.now();
     this.accumulated = 0;
     return new Promise((resolve) => {
@@ -436,8 +477,9 @@ export class BattleSession {
           this.accumulated += delta;
           let steps = 0;
           while (this.accumulated >= DUEL_STEP && steps < 6) {
-            this.engine.update(this.keyboard.getInput(0), null);
+            this.engine.update(this.keyboard?.getInput(0) ?? EMPTY_INPUT, null);
             for (const sound of this.engine.drainSounds()) this.fightAudio.play(sound);
+            for (const sample of this.engine.drainSamples()) this.fightAudio.playSample(sample.src, sample.volume);
             this.accumulated -= DUEL_STEP;
             steps++;
           }
@@ -455,7 +497,7 @@ export class BattleSession {
     if (!engine || !this.duelResolve) return;
     this.duelActive = false;
     if (this.raf) cancelAnimationFrame(this.raf);
-    this.keyboard.detach();
+    this.keyboard?.detach();
     const entry = this.session.entryOf(this.actorId);
     if (entry) {
       this.lifeFraction = Math.max(0, Math.min(1, engine.left.life / Math.max(1, engine.left.maxLife)));
@@ -477,7 +519,7 @@ export class BattleSession {
       this.pauseVeil = null;
       this.duelActive = false;
       if (this.raf) cancelAnimationFrame(this.raf);
-      this.keyboard.detach();
+      this.keyboard?.detach();
       const resolve = this.duelResolve;
       this.duelResolve = null;
       resolve?.('escape');
@@ -554,7 +596,7 @@ export class BattleSession {
   }
 
   private showStaticResult(title: string, text: string, details: string[]): void {
-    this.keyboard.detach();
+    this.keyboard?.detach();
     if (this.raf) cancelAnimationFrame(this.raf);
     this.pauseVeil?.remove();
     const veil = h('div', { class: 'fight-result battle-result' });
@@ -573,10 +615,11 @@ export class BattleSession {
     veil.append(
       h('div', { class: `fight-result-title ${title === 'DEFEAT' ? 'defeat' : title === 'ESCAPED' ? 'escape' : ''}`, text: title }),
       h('div', { class: 'fight-result-sub', text }),
-      details.length ? h('div', { class: 'battle-rewards' }, ...details.map((line) => h('div', { text: line }))) : null,
-      hint,
-      h('div', { class: 'inline-row', style: { marginTop: '14px' } }, continueButton),
     );
+    if (details.length) {
+      veil.append(h('div', { class: 'battle-rewards' }, ...details.map((line) => h('div', { text: line }))));
+    }
+    veil.append(hint, h('div', { class: 'inline-row', style: { marginTop: '14px' } }, continueButton));
     this.overlay.append(veil);
   }
 

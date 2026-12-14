@@ -1,0 +1,483 @@
+/* ========================================================================
+   GAME RUNTIME – continued
+   Styles for the playtest host (game.ts), the battle host (battle.ts) and
+   the shared fight overlays used by the Fight Lab test runner.
+   ======================================================================== */
+
+.game-message-layer,
+.game-pictures {
+  position: absolute;
+  inset: 0;
+  pointer-events: none;
+  z-index: 30;
+}
+.game-message-layer {
+  pointer-events: none;
+}
+.game-message {
+  pointer-events: auto;
+  cursor: pointer;
+}
+.game-message-layer .game-message {
+  position: absolute;
+}
+.message-body {
+  display: flex;
+  flex-direction: column;
+  gap: 4px;
+}
+.message-face {
+  float: left;
+  width: 84px;
+  height: 84px;
+  margin: 0 14px 6px 0;
+  border-radius: 6px;
+  overflow: hidden;
+  border: 1px solid rgba(180, 200, 235, 0.35);
+  background: #0b1220;
+}
+.message-face img {
+  width: 100%;
+  height: 100%;
+  object-fit: cover;
+  display: block;
+}
+
+.game-picture {
+  position: absolute;
+  max-width: 60%;
+  max-height: 60%;
+  pointer-events: none;
+  transition: opacity 0.25s;
+  filter: drop-shadow(0 8px 26px rgba(0, 0, 0, 0.55));
+}
+
+.gameover-screen::after {
+  background: linear-gradient(90deg, rgba(10, 2, 2, 0.86), rgba(10, 2, 2, 0.25) 72%);
+}
+.gameover-title {
+  color: #f3c6b4 !important;
+  text-shadow: 0 4px 30px rgba(190, 60, 40, 0.5), 0 2px 0 #3a0c05 !important;
+}
+
+.game-fps {
+  position: absolute;
+  left: 8px;
+  top: 6px;
+  z-index: 45;
+  font-size: 10px;
+  letter-spacing: 0.08em;
+  color: rgba(215, 230, 255, 0.5);
+  pointer-events: none;
+}
+
+/* ------------------------------- fight overlays -------------------------- */
+
+.fight-overlay-top {
+  position: absolute;
+  top: 0;
+  left: 0;
+  right: 0;
+  z-index: 4;
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 12px;
+  padding: 14px 18px;
+  background: linear-gradient(180deg, rgba(4, 6, 10, 0.82), transparent);
+}
+.fight-overlay-names {
+  display: flex;
+  align-items: center;
+  gap: 10px;
+  font-size: 13px;
+  letter-spacing: 0.05em;
+  color: #d8e2f2;
+}
+.fight-overlay-names strong {
+  color: #ffd48c;
+}
+.fight-overlay-names .vs {
+  font-size: 10px;
+  letter-spacing: 0.22em;
+  color: rgba(255, 255, 255, 0.45);
+}
+.fight-overlay-bottom {
+  position: absolute;
+  left: 0;
+  right: 0;
+  bottom: 0;
+  z-index: 4;
+  display: flex;
+  align-items: center;
+  justify-content: center;
+  gap: 14px;
+  padding: 12px 18px;
+  background: linear-gradient(0deg, rgba(4, 6, 10, 0.82), transparent);
+  color: rgba(220, 230, 245, 0.6);
+  font-size: 11.5px;
+  letter-spacing: 0.04em;
+  pointer-events: none;
+}
+.fight-controls {
+  color: rgba(220, 230, 245, 0.6);
+  font-size: 11.5px;
+  letter-spacing: 0.04em;
+  text-align: center;
+  white-space: pre-line;
+}
+.fight-result,
+.battle-result {
+  position: absolute;
+  inset: 0;
+  z-index: 8;
+  display: flex;
+  flex-direction: column;
+  align-items: center;
+  justify-content: center;
+  gap: 10px;
+  background: rgba(3, 5, 9, 0.72);
+  backdrop-filter: blur(3px);
+  text-align: center;
+  padding: 6%;
+}
+.fight-result-title {
+  font-family: 'Cinzel', 'Trebuchet MS', serif;
+  font-size: clamp(26px, 4.2vw, 52px);
+  letter-spacing: 0.12em;
+  text-transform: uppercase;
+  color: #ffe6bc;
+  text-shadow: 0 4px 28px rgba(240, 162, 58, 0.45);
+}
+.fight-result-title.defeat {
+  color: #f0a9a0;
+  text-shadow: 0 4px 28px rgba(190, 60, 40, 0.45);
+}
+.fight-result-title.escape {
+  color: #b9c7dd;
+  text-shadow: none;
+}
+.fight-result-sub {
+  color: #cfdaea;
+  font-size: 13.5px;
+  max-width: 46ch;
+  line-height: 1.55;
+}
+.battle-rewards {
+  display: flex;
+  flex-direction: column;
+  gap: 3px;
+  margin-top: 6px;
+  padding: 10px 20px;
+  border: 1px solid rgba(240, 200, 140, 0.22);
+  border-radius: 6px;
+  background: rgba(12, 17, 26, 0.7);
+  color: #ffe0b0;
+  font-size: 12.5px;
+}
+.battle-result-hint {
+  margin-top: 8px;
+  color: rgba(220, 230, 245, 0.55);
+  font-size: 11px;
+  letter-spacing: 0.1em;
+  text-transform: uppercase;
+  animation: bob 0.9s infinite alternate ease-in-out;
+}
+.hidden {
+  display: none !important;
+}
+
+/* ------------------------------ battle host ------------------------------ */
+
+.battle-fullscreen {
+  z-index: 880;
+}
+.battle-top {
+  align-items: flex-start;
+}
+.battle-status {
+  display: inline-flex;
+  align-items: center;
+  padding: 2px 8px;
+  border-radius: 20px;
+  background: rgba(240, 162, 58, 0.16);
+  color: #ffcf8d;
+  font-size: 10.5px;
+  letter-spacing: 0.08em;
+}
+.battle-prep-veil,
+.battle-pause-veil {
+  position: absolute;
+  inset: 0;
+  z-index: 12;
+  display: flex;
+  align-items: center;
+  justify-content: center;
+  background: rgba(4, 6, 10, 0.72);
+  backdrop-filter: blur(3px);
+}
+.battle-prep-panel {
+  width: min(92%, 720px);
+}
+.battle-prep-head {
+  display: grid;
+  grid-template-columns: 1fr auto 1fr;
+  align-items: center;
+  gap: 14px;
+  padding: 4px 0 14px;
+  margin-bottom: 12px;
+  border-bottom: 1px solid rgba(180, 200, 235, 0.18);
+}
+.battle-prep-actor {
+  display: flex;
+  flex-direction: column;
+  align-items: center;
+  gap: 3px;
+  text-align: center;
+  min-width: 0;
+}
+.battle-prep-actor img {
+  width: 56px;
+  height: 56px;
+  border-radius: 8px;
+  object-fit: cover;
+  border: 1px solid rgba(240, 200, 140, 0.35);
+  background: #0b1220;
+}
+.battle-prep-actor strong {
+  font-size: 13px;
+  color: #f3f6fd;
+}
+.battle-prep-actor small {
+  font-size: 10.5px;
+  color: var(--muted-2, #7f8da6);
+  line-height: 1.4;
+}
+.battle-prep-vs {
+  display: flex;
+  flex-direction: column;
+  align-items: center;
+  gap: 2px;
+  color: rgba(255, 255, 255, 0.5);
+  font-size: 10px;
+  letter-spacing: 0.14em;
+  text-transform: uppercase;
+}
+.battle-prep-vs strong {
+  font-size: 22px;
+  letter-spacing: 0.06em;
+  color: #ffd48c;
+  text-shadow: 0 2px 18px rgba(240, 162, 58, 0.4);
+}
+.battle-prep-actions {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 8px;
+  margin: 14px 0 8px;
+}
+.battle-prep-actions .btn {
+  flex: 1 1 auto;
+  justify-content: center;
+}
+
+/* --------------------------- shared menu pieces -------------------------- */
+
+.menu-notice {
+  padding: 8px 12px;
+  margin-bottom: 8px;
+  border-left: 2px solid var(--accent, #f0a23a);
+  background: rgba(240, 162, 58, 0.08);
+  color: #ffd9a6;
+  font-size: 12px;
+  border-radius: 0 4px 4px 0;
+}
+.menu-hint {
+  color: var(--muted-2, #7f8da6);
+  font-size: 11.5px;
+  line-height: 1.6;
+  margin: 0 0 10px;
+}
+.party-copy {
+  display: flex;
+  flex-direction: column;
+  gap: 1px;
+  min-width: 0;
+  text-align: left;
+  flex: 1;
+}
+.party-copy strong {
+  font-size: 12.5px;
+  color: #e6edf9;
+  white-space: nowrap;
+  overflow: hidden;
+  text-overflow: ellipsis;
+}
+.party-copy small {
+  font-size: 10.5px;
+  color: var(--muted-2, #7f8da6);
+  white-space: nowrap;
+  overflow: hidden;
+  text-overflow: ellipsis;
+}
+.menu-glyph {
+  width: 26px;
+  height: 26px;
+  display: grid;
+  place-items: center;
+  border-radius: 5px;
+  background: rgba(240, 162, 58, 0.12);
+  color: #ffcf8d;
+  font-size: 11px;
+}
+.party-avatar {
+  width: 34px;
+  height: 34px;
+  border-radius: 6px;
+  overflow: hidden;
+  border: 1px solid rgba(180, 200, 235, 0.3);
+  flex: none;
+}
+.party-avatar img {
+  width: 100%;
+  height: 100%;
+  object-fit: cover;
+  display: block;
+}
+.party-detail-head {
+  display: flex;
+  align-items: center;
+  gap: 12px;
+  margin-bottom: 10px;
+}
+
+.meter {
+  position: relative;
+  height: 6px;
+  border-radius: 4px;
+  background: rgba(255, 255, 255, 0.08);
+  overflow: hidden;
+}
+.meter-fill {
+  position: absolute;
+  inset: 0 auto 0 0;
+  border-radius: 4px;
+  background: linear-gradient(90deg, #f0a23a, #ffcf8d);
+  transition: width 0.2s;
+}
+.stat-grid-2 {
+  display: grid;
+  grid-template-columns: 1fr 1fr;
+  gap: 4px 16px;
+}
+
+/* ----------------------------- common events ----------------------------- */
+
+.common-layout {
+  display: grid;
+  grid-template-columns: 280px minmax(0, 1fr);
+  gap: 16px;
+  align-items: start;
+  min-height: 0;
+}
+.common-list-panel,
+.common-detail {
+  background: var(--panel, #131a26);
+  border: 1px solid var(--border-soft, rgba(160, 180, 210, 0.16));
+  border-radius: 8px;
+  overflow: hidden;
+  display: flex;
+  flex-direction: column;
+  min-height: 0;
+}
+.common-list {
+  overflow-y: auto;
+  max-height: calc(100vh - 260px);
+  padding: 6px;
+  display: flex;
+  flex-direction: column;
+  gap: 3px;
+}
+.common-detail-head {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 10px;
+  padding: 10px 14px;
+  border-bottom: 1px solid var(--border-soft, rgba(160, 180, 210, 0.16));
+}
+.common-row-name {
+  font-size: 12.5px;
+  color: #e6edf9;
+}
+.common-row-sub,
+.common-row-meta {
+  font-size: 10.5px;
+  color: var(--muted-2, #7f8da6);
+}
+
+/* ------------------------------ fight lab ------------------------------- */
+
+.fight-lab-tabs {
+  display: flex;
+  gap: 4px;
+  margin-bottom: 14px;
+  flex-wrap: wrap;
+}
+.import-file-list {
+  display: flex;
+  flex-direction: column;
+  gap: 2px;
+  max-height: 140px;
+  overflow-y: auto;
+  margin-top: 8px;
+  font-size: 10.5px;
+  color: var(--muted-2, #7f8da6);
+  font-family: 'JetBrains Mono', ui-monospace, monospace;
+}
+.import-warnings {
+  margin-top: 10px;
+  padding: 9px 12px;
+  border-left: 2px solid #e0a33a;
+  background: rgba(224, 163, 58, 0.1);
+  border-radius: 0 4px 4px 0;
+  font-size: 11px;
+  line-height: 1.55;
+  color: #f2d6a2;
+  max-height: 180px;
+  overflow-y: auto;
+}
+
+@media (max-width: 1080px) {
+  .common-layout {
+    grid-template-columns: 1fr;
+  }
+  .battle-prep-head {
+    grid-template-columns: 1fr;
+    gap: 8px;
+  }
+}
+
+.game-title-return {
+  position: absolute;
+  top: 16px;
+  left: 18px;
+  z-index: 3;
+  display: inline-flex;
+  align-items: center;
+  gap: 6px;
+  background: rgba(12, 17, 26, 0.72);
+  border: 1px solid rgba(240, 200, 140, 0.24);
+  color: #d9c8a5;
+  padding: 7px 13px;
+  border-radius: 3px;
+  font-size: 11px;
+  letter-spacing: 0.09em;
+  text-transform: uppercase;
+  cursor: pointer;
+  transition: all 0.14s;
+}
+.game-title-return:hover {
+  background: rgba(240, 162, 58, 0.16);
+  border-color: rgba(240, 162, 58, 0.5);
+  color: #fff0d4;
+}

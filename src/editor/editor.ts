@@ -50,6 +50,7 @@ export class EditorApp {
   private undoButton: HTMLButtonElement;
   private redoButton: HTMLButtonElement;
   private page: EditorPage | null = null;
+  private game: import('../game/game').GameApp | null = null;
   private history: Project[] = [];
   private future: Project[] = [];
   private saveTimer: number | null = null;
@@ -252,6 +253,15 @@ export class EditorApp {
     }
   }
 
+  /** Save and wait for any in-flight save to finish (used before leaving). */
+  private async saveAndWait(): Promise<void> {
+    await this.saveNow();
+    for (let spins = 0; spins < 40 && this.saving; spins++) {
+      await new Promise((resolve) => window.setTimeout(resolve, 25));
+    }
+    if (this.dirty) await this.saveNow();
+  }
+
   private undo(): void {
     const previous = this.history.pop();
     if (!previous) return;
@@ -300,6 +310,31 @@ export class EditorApp {
         })();
       },
     });
+    /* A playable build, not just a backup. `.rfgm` is an editor file: the person
+       you send it to needs this editor to open it. The standalone export is one
+       HTML file with the player and the project inlined, so it opens in a
+       browser and plays. */
+    const playable = button('Export Playable Game (.html)', {
+      icon: 'play',
+      onClick: () => {
+        void (async () => {
+          closeAll();
+          await this.saveNow();
+          try {
+            const { downloadStandalone } = await import('../game/standalone');
+            const { STANDALONE_SCRIPT, STANDALONE_STYLES } = await import('../game/standaloneAssets');
+            const file = downloadStandalone(this.project, {
+              script: STANDALONE_SCRIPT,
+              styles: STANDALONE_STYLES,
+            });
+            const megabytes = (STANDALONE_SCRIPT.length + STANDALONE_STYLES.length) / 1_048_576;
+            toast(`Exported ${file} (player ${megabytes.toFixed(1)} MB). Open it in any browser.`, 'success');
+          } catch (error) {
+            toast(error instanceof Error ? error.message : 'Could not build the playable export.', 'error');
+          }
+        })();
+      },
+    });
     const duplicate = button('Duplicate Project', {
       icon: 'plus',
       onClick: () => {
@@ -331,7 +366,7 @@ export class EditorApp {
       title: this.project.name,
       subtitle: 'Project actions',
       body: h('div', { class: 'form-stack' },
-        h('div', { class: 'inline-row', style: { gap: '8px', flexWrap: 'wrap' } }, save, exportBtn, duplicate),
+        h('div', { class: 'inline-row', style: { gap: '8px', flexWrap: 'wrap' } }, save, exportBtn, playable, duplicate),
         h('div', { style: { borderTop: '1px solid var(--border-soft)', paddingTop: '12px' } },
           h('div', { style: { fontSize: '12px', color: 'var(--muted-2)', marginBottom: '8px', lineHeight: '1.5' } },
             `${this.project.maps.length} maps · ${this.project.actors.length} actors · ${this.project.fighters.length} fighters · ${this.project.stages.length} stages`,
@@ -346,21 +381,39 @@ export class EditorApp {
   /* -------------------------------- playtest ------------------------------ */
 
   private async playtest(mapId?: number): Promise<void> {
+    if (this.game) {
+      toast('A playtest is already running.');
+      return;
+    }
     await this.saveNow();
     try {
       const { GameApp } = await import('../game/game');
+      const exiting = mapId !== undefined;
       const game = new GameApp(this.project, {
-        onExit: () => {
-          game.dispose();
-          this.root.style.display = '';
-        },
+        onExit: () => this.stopPlaytest(),
         startMapId: mapId,
+        // "Playtest from current map" drops straight into the map; a normal
+        // playtest starts from the title screen like a real player would.
+        skipTitle: exiting,
       });
+      this.game = game;
       game.mount();
       this.root.style.display = 'none';
+      this.setStatus(exiting ? 'Playtesting from the current map…' : 'Playtest running…');
     } catch (error) {
       toast(error instanceof Error ? error.message : 'Playtest failed to start.', 'error');
     }
+  }
+
+  /** Stop the playtest and return to the editor. */
+  private stopPlaytest(): void {
+    if (!this.game) return;
+    const game = this.game;
+    this.game = null;
+    game.dispose();
+    this.root.style.display = '';
+    this.setStatus('Returned to the editor.');
+    toast('Playtest stopped.', 'info');
   }
 
   private async testFight(options: { fighterId?: string; opponentId?: string; stageId?: string }): Promise<void> {
@@ -402,6 +455,9 @@ export class EditorApp {
         event.preventDefault();
         const mapId = this.currentMapId();
         void this.playtest(mapId);
+      } else if (event.key === 'F5' && event.shiftKey) {
+        event.preventDefault();
+        this.stopPlaytest();
       }
     };
     window.addEventListener('keydown', handler);
@@ -447,8 +503,9 @@ export class EditorApp {
         }
       })();
     });
-    bind('menu:new-project', () => { this.dispose(); this.onExit(); });
-    bind('menu:open-project', () => { this.dispose(); this.onExit(); });
+    // New/Open both return to the project browser, which owns those dialogs.
+    bind('menu:new-project', () => this.returnToBrowser(true));
+    bind('menu:open-project', () => this.returnToBrowser(false));
     bind('menu:help-mugen', () => {
       openModal({
         title: 'Importing MUGEN Fighters',
@@ -461,15 +518,37 @@ export class EditorApp {
         actions: [],
       });
     });
-    bind('menu:stop-playtest', () => {
-      // Playtest closure removes its own overlay; nothing to do here.
-    });
+    bind('menu:stop-playtest', () => this.stopPlaytest());
+  }
+
+  /** Leave the editor (optionally to open the "New Project" dialog). */
+  private async returnToBrowser(newProject: boolean): Promise<void> {
+    if (this.dirty) {
+      const leave = await confirmDialog(
+        'Save changes before leaving this project?',
+        { title: 'Unsaved Changes', confirmLabel: 'Save and Leave' },
+      );
+      if (leave) await this.saveAndWait();
+      else if (!(await confirmDialog('Discard unsaved changes?', { title: 'Leave Project', confirmLabel: 'Discard', danger: true }))) return;
+    }
+    this.dispose();
+    if (newProject) window.__rfgmPendingNewProject = true;
+    this.onExit();
   }
 
   /* ------------------------------- lifecycle ------------------------------- */
 
   dispose(): void {
-    if (this.saveTimer !== null) window.clearTimeout(this.saveTimer);
+    if (this.game) {
+      this.game.dispose();
+      this.game = null;
+    }
+    // Flush a scheduled autosave so closing the editor never drops edits.
+    if (this.saveTimer !== null) {
+      window.clearTimeout(this.saveTimer);
+      this.saveTimer = null;
+      if (this.dirty) void this.saveNow();
+    }
     for (const cleanup of this.menuCleanup) cleanup();
     this.menuCleanup = [];
     this.page?.destroy?.();

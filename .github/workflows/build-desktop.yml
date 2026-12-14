@@ -1,0 +1,138 @@
+# GitHub Actions workflow: build the desktop binaries for every target.
+#
+# This file is stored OUTSIDE `.github/workflows/` on purpose.
+#
+# Pushing a workflow through `.github/` needs a token with the `workflows` scope,
+# which the automation used to land this change did not have. Keeping the file
+# here means it travels with the repository, is reviewable, and is version
+# controlled - it just needs one manual step to become active:
+#
+#     mkdir -p .github/workflows
+#     git mv ci/build-desktop.yml .github/workflows/build-desktop.yml
+#     git commit -m "Activate the desktop build matrix" && git push
+#
+# or, without a checkout: copy this file into `.github/workflows/build-desktop.yml`
+# in the GitHub web editor. GitHub only picks up workflows from that path.
+#
+# Everything below is a normal, complete workflow - nothing is a fragment.
+
+# Build desktop binaries for every supported platform and architecture.
+#
+# Cross-building an Electron app is unreliable: the .exe and .app packaging steps
+# need the target's toolchain, and code signing only exists on the target's own
+# OS. So each target gets its own runner, which is the only way to produce
+# artifacts that are actually runnable rather than merely present.
+#
+# Matrix:
+#   windows-latest  -> win32  x64, arm64
+#   macos-13        -> darwin x64      (Intel runner)
+#   macos-latest    -> darwin arm64    (Apple-silicon runner)
+#   ubuntu-latest   -> linux  x64, arm64
+#
+# Linux arm64 is cross-built on the x64 runner by electron-packager, which works
+# because the Electron binary for that platform is a plain prebuilt download.
+#
+# Signing is deliberately absent. An unsigned Windows build and an unnotarised
+# macOS build are fine for local use and for testers who know to allow them; a
+# release that users can open without warnings needs a certificate and an Apple
+# developer account, which are secrets this workflow would read from the
+# repository settings rather than something it can invent.
+
+name: Build desktop binaries
+
+on:
+  workflow_dispatch:
+  push:
+    tags:
+      - 'v*'
+
+jobs:
+  build:
+    name: ${{ matrix.label }}
+    runs-on: ${{ matrix.host }}
+    strategy:
+      # One failing target should not hide the results of the others.
+      fail-fast: false
+      matrix:
+        include:
+          - { host: ubuntu-latest,  platform: linux,  arch: x64,   label: linux-x64 }
+          - { host: ubuntu-latest,  platform: linux,  arch: arm64, label: linux-arm64 }
+          - { host: windows-latest, platform: win32,  arch: x64,   label: win32-x64 }
+          - { host: windows-latest, platform: win32,  arch: arm64, label: win32-arm64 }
+          - { host: macos-13,       platform: darwin, arch: x64,   label: darwin-x64 }
+          - { host: macos-latest,   platform: darwin, arch: arm64, label: darwin-arm64 }
+
+    steps:
+      - uses: actions/checkout@v4
+
+      - uses: actions/setup-node@v4
+        with:
+          node-version: 22
+          cache: npm
+
+      - run: npm ci
+
+      # The samples are inlined from `samples/` at build time. Regenerating here
+      # means a build can never ship a stale character, and it fails loudly if
+      # the generator and the committed module disagree.
+      - name: Regenerate inlined sample assets
+        run: node scripts/gen-sample-assets.mjs --check
+
+      - name: Type-check
+        run: npm run typecheck
+
+      - name: Unit tests
+        run: npm test
+
+      # The standalone export is a separate artifact from the desktop app, and it
+      # is the thing a project is published as, so it must be current.
+      - name: Verify standalone bundle is up to date
+        run: node scripts/check-standalone.mjs
+
+      - name: Build the web app
+        run: npx vite build
+
+      - name: Package
+        run: >
+          npx electron-packager . "RPG Fighting Game Maker"
+          --platform=${{ matrix.platform }}
+          --arch=${{ matrix.arch }}
+          --out=release
+          --app-version=0.1.0
+          --overwrite
+          --executable-name="RPG Fighting Game Maker"
+          --app-bundle-id=com.rpgfightinggamemaker.app
+          --ignore=^/tests
+          --ignore=^/docs
+          --ignore=^/scripts
+          --ignore=^/samples
+          --ignore=^/release
+          --ignore=^/src$
+          --ignore=^/dist-standalone
+
+      # PowerShell and bash both need the folder, not the glob, so this is split.
+      - name: Archive (Linux / macOS)
+        if: matrix.platform != 'win32'
+        run: |
+          cd release
+          for dir in */; do
+            name="${dir%/}"
+            tar -czf "${name}.tar.gz" "$name"
+          done
+
+      - name: Archive (Windows)
+        if: matrix.platform == 'win32'
+        shell: pwsh
+        run: |
+          Get-ChildItem release -Directory | ForEach-Object {
+            Compress-Archive -Path $_.FullName -DestinationPath "release/$($_.Name).zip"
+          }
+
+      - uses: actions/upload-artifact@v4
+        with:
+          name: rpg-fighting-game-maker-${{ matrix.label }}
+          path: |
+            release/*.tar.gz
+            release/*.zip
+          if-no-files-found: error
+          retention-days: 30

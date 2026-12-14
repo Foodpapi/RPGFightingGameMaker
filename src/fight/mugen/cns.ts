@@ -1,5 +1,6 @@
 import { FighterState, StateController } from '../../data/types';
 import { parseIni, readInt } from './ini';
+import { commonStates } from './commonStates';
 
 /* MUGEN CNS reader. Converts Statedefs and State controllers into the
    engine's fighter state model while preserving trigger expressions. */
@@ -74,6 +75,20 @@ const CONTROLLER_CASE: Record<string, string> = {
   fallenvshake: 'FallEnvShake',
   playsound: 'PlaySnd',
   modifyhitdef: 'ModifyHitDef',
+  // MUGEN renamed `SelfState` to `ChangeState` with a different backend; it is
+  // a distinct controller (it leaves the "engine common" state space).
+  selfstate: 'SelfState',
+  hitoverride: 'HitOverride',
+  reversaldef: 'ReversalDef',
+  targetfacing: 'TargetFacing',
+  targetpoweradd: 'TargetPowerAdd',
+  targetbind: 'TargetBind',
+  targetvelmul: 'TargetVelMul',
+  hitvelset: 'HitVelSet',
+  colormul: 'ColorMul',
+  envcolor: 'EnvColor',
+  bgpalfx: 'BGPalFX',
+  displaytostring: 'DisplayToClipboard',
 };
 
 function canonicalController(name: string): string {
@@ -117,6 +132,9 @@ export function parseCns(texts: string[]): CnsParseResult {
         if (section.values['ctrl'] !== undefined) state.ctrl = readInt(section.values['ctrl'], 0) !== 0;
         state.faceP2 = readInt(section.values['facep2'], 0) !== 0;
         state.sprPriority = readInt(section.values['sprpriority'], 0);
+        if (section.values['poweradd'] !== undefined) {
+          state.powerAdd = readInt(section.values['poweradd'], 0);
+        }
         if (section.values['velset']) {
           const [x, y] = section.values['velset'].split(',').map((v) => Number(v.trim()));
           state.velset = { x: Number.isFinite(x) ? x : 0, y: Number.isFinite(y) ? y : 0 };
@@ -147,17 +165,26 @@ export function parseCns(texts: string[]): CnsParseResult {
         const triggers: string[] = [];
         const triggerAll: string[] = [];
         const params: { key: string; value: string }[] = [];
+        const groups = new Map<number, string[]>();
         for (const entry of section.entries) {
-          if (entry.key.startsWith('trigger') && /^trigger\d+$/i.test(entry.key)) triggers.push(entry.value);
-          else if (entry.key === 'triggerall' || /^triggerall\d+$/i.test(entry.key)) triggerAll.push(entry.value);
+          const numbered = /^trigger(\d+)$/i.exec(entry.key);
+          if (numbered) {
+            const group = Number(numbered[1]);
+            const list = groups.get(group) ?? [];
+            list.push(entry.value);
+            groups.set(group, list);
+            triggers.push(entry.value);
+          } else if (entry.key === 'triggerall' || /^triggerall\d+$/i.test(entry.key)) triggerAll.push(entry.value);
           else if (['type', 'ignorehitpause', 'persistent'].includes(entry.key)) continue;
           else params.push({ key: entry.key, value: entry.value });
         }
+        const triggerGroups = [...groups.entries()].sort((a, b) => a[0] - b[0]).map(([, list]) => list);
         const controller: StateController = {
           type: canonicalController(typeValue),
           params,
           triggerAll,
           triggers,
+          triggerGroups,
         };
         state.controllers.push(controller);
         continue;
@@ -181,34 +208,34 @@ export function parseCns(texts: string[]): CnsParseResult {
   return { states: Array.from(stateMap.values()), warnings, constants };
 }
 
-/** Adds engine-required common states without overwriting authored ones. */
+/**
+ * Adds the common1.cns states the character did not author.
+ *
+ * A character's own `[Statedef]` always wins: MUGEN lets a character override
+ * any common state, and KFM overrides 170/180/181/190/191 exactly that way. The
+ * whole table lives in `commonStates.ts` so the runtime and the fallback cannot
+ * disagree about what state 130 means.
+ */
 export function withFallbackStates(states: FighterState[], animations: { id: number }[]): FighterState[] {
   const result = [...states];
   const byId = new Map(result.map((s) => [s.id, s]));
   const animIds = new Set(animations.map((a) => a.id));
-  const pickAnim = (...ids: number[]) => ids.find((id) => animIds.has(id)) ?? 0;
-  const add = (state: FighterState) => {
-    if (!byId.has(state.id)) {
-      result.push(state);
-      byId.set(state.id, state);
+  // Animation ids, *not* sprite keys: mixing the two made every fallback state
+  // fall through to animation 0, so a hit fell back to the idle pose instead of
+  // the character's own hit, air-hit and knockdown artwork.
+  for (const id of commonStates({ hasAnim: (anim) => animIds.has(anim) })) {
+    if (!byId.has(id.id)) {
+      // Tag it: the runtime leaves the get-hit timeline to a character that
+      // wrote its own state, and only drives the fallbacks itself.
+      result.push({ ...id, common: true });
+      byId.set(id.id, { ...id, common: true });
     }
-  };
-  add({ id: 0, name: 'Engine Stand', type: 'S', moveType: 'I', physics: 'S', anim: pickAnim(0), ctrl: true, controllers: [] });
-  add({ id: 10, name: 'Engine Crouch', type: 'C', moveType: 'I', physics: 'S', anim: pickAnim(11, 10), ctrl: true, controllers: [] });
-  add({ id: 20, name: 'Engine Walk', type: 'S', moveType: 'I', physics: 'S', anim: pickAnim(20), ctrl: true, controllers: [] });
-  add({ id: 21, name: 'Engine Walk Back', type: 'S', moveType: 'I', physics: 'S', anim: pickAnim(21, 20), ctrl: true, controllers: [] });
-  add({ id: 40, name: 'Engine Jump', type: 'A', moveType: 'I', physics: 'A', anim: pickAnim(40), ctrl: false, controllers: [] });
-  add({ id: 41, name: 'Engine Air', type: 'A', moveType: 'I', physics: 'A', anim: pickAnim(41, 40), ctrl: false, controllers: [] });
-  add({ id: 50, name: 'Engine Land', type: 'S', moveType: 'I', physics: 'S', anim: pickAnim(50), ctrl: false, controllers: [] });
-  add({ id: 120, name: 'Engine Guard', type: 'S', moveType: 'I', physics: 'S', anim: pickAnim(120, 130, 0), ctrl: false, controllers: [] });
-  add({ id: 130, name: 'Engine Low Guard', type: 'C', moveType: 'I', physics: 'S', anim: pickAnim(130, 120, 0), ctrl: false, controllers: [] });
-  add({ id: 140, name: 'Engine Air Guard', type: 'A', moveType: 'I', physics: 'A', anim: pickAnim(140, 120, 0), ctrl: false, controllers: [] });
-  add({ id: 5000, name: 'Engine Hit', type: 'S', moveType: 'H', physics: 'S', anim: pickAnim(5000, 5001, 0), ctrl: false, controllers: [] });
-  add({ id: 5010, name: 'Engine Air Hit', type: 'A', moveType: 'H', physics: 'A', anim: pickAnim(5010, 5000, 0), ctrl: false, controllers: [] });
-  add({ id: 5100, name: 'Engine Knockdown', type: 'L', moveType: 'H', physics: 'N', anim: pickAnim(5100, 5110, 5000, 0), ctrl: false, controllers: [] });
-  add({ id: 5120, name: 'Engine Get Up', type: 'L', moveType: 'I', physics: 'N', anim: pickAnim(5120, 5100, 0), ctrl: false, controllers: [] });
-  add({ id: 150, name: 'Engine Victory', type: 'S', moveType: 'I', physics: 'S', anim: pickAnim(150, 0), ctrl: false, controllers: [] });
+  }
   // Ensure there is a state -1 so command routing has a place to live.
-  add({ id: -1, name: 'Engine Commands', type: 'S', moveType: 'I', physics: 'N', anim: pickAnim(0), ctrl: false, controllers: [] });
+  if (!byId.has(-1)) {
+    result.push({
+      id: -1, name: 'Commands', type: 'S', moveType: 'I', physics: 'N', anim: 0, ctrl: false, controllers: [], common: true,
+    });
+  }
   return result;
 }

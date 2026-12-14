@@ -10,6 +10,12 @@ contextBridge.exposeInMainWorld('rfgm', {
   exportProject: (project) => ipcRenderer.invoke('project:export', project),
   importProject: () => ipcRenderer.invoke('project:import'),
   openExternal: (url) => ipcRenderer.invoke('app:open-external', url),
+  // Set by the renderer: lets the editor ask the project browser to open its
+  // New Project dialog after leaving the current project.
+  openNewProject: () => {
+    const handler = globalThis.__rfgmOpenNewProject;
+    if (typeof handler === 'function') handler();
+  },
   onMenu: (channel, cb) => {
     const allowed = [
       'menu:new-project',

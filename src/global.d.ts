@@ -10,6 +10,8 @@ export interface DesktopBridge {
   exportProject(project: Project): Promise<{ ok: boolean; path?: string }>;
   importProject(): Promise<{ ok: boolean; project?: Project }>;
   openExternal(url: string): Promise<boolean>;
+  /** Ask the project browser to open its New Project dialog. */
+  openNewProject?(): void;
   onMenu(channel: string, callback: () => void): () => void;
 }
 
@@ -27,5 +29,9 @@ export interface ProjectSummary {
 declare global {
   interface Window {
     rfgm?: DesktopBridge;
+    /** Bridge hook installed by the welcome screen (desktop builds). */
+    __rfgmOpenNewProject?: () => void;
+    /** Set by the editor so the project browser opens "New Project" on return. */
+    __rfgmPendingNewProject?: boolean;
   }
 }

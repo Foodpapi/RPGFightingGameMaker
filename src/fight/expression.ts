@@ -14,6 +14,25 @@ export interface TriggerContext {
   constants: Record<string, number>;
   /** Key used to cache compiled expressions. */
   cacheKey?: string;
+  /**
+   * Resolve a redirection (`enemy`, `player(2)`, `target`, `root`, ...) to an
+   * evaluator for the remaining expression. Returning null/undefined means the
+   * target does not exist, and the whole expression is false.
+   */
+  /**
+   * Resolve a redirection pointer.
+   *
+   * `helper(id, index)` and `target(id, index)` take two arguments in Ikemen
+   * (`compiler.go` OC_helper/OC_target pop both). The first narrows by id, the
+   * second picks among the matches, so both must survive the split - a
+   * `helper(7, 2)` that collapsed to id 7 picked the newest helper with that id
+   * and read the wrong character's state.
+   */
+  redirect?: (
+    target: string,
+    index: number | null,
+    subIndex: number | null,
+  ) => ((source: string) => TriggerValue) | null;
 }
 
 type Token = {
@@ -28,15 +47,48 @@ const BARE_ARG_FUNCS = new Set([
   'pos', 'vel', 'animelem', 'p2bodydist', 'screenpos', 'gethitvar',
 ]);
 
+/* Functions whose argument is a *word*, not a value: `gethitvar(isbound)`,
+   `hitdefvar(attr)`. The generic argument parser evaluates a bare identifier as
+   a trigger call, so `gethitvar(isbound)` used to resolve `isbound` first
+   (giving 0), pass 0 as the argument, and then look up hit-variable "0" - which
+   never exists. Every one of these returned 0, always, so KFM's `SelfState`
+   guard `!gethitvar(isbound)` fired on the first frame of a throw and released
+   the victim before the throw animation could play. The argument is taken as
+   text here instead. */
+const WORD_ARG_FUNCS = new Set(['gethitvar', 'hitdefvar', 'projvar']);
+
 const KEYWORD_STRINGS = new Set(['S', 'C', 'A', 'L', 'N', 'I', 'H', 'U', 'SP', 'SU']);
 
 /** Replace `command = "Name"` with `command("Name")` and their != variants. */
+/* Trigger redirection: `enemy, life`, `player(2), statetype = S`,
+   `target, stateno = 820`, and `root, var(1)`. MUGEN evaluates everything after
+   the comma against another entity. Without this the evaluator parsed the
+   pointer name as a trigger, got a non-zero "handle", and *discarded* the rest
+   of the expression - so `enemy, life > 0` meant "an enemy exists" and
+   `enemy, life <= 0` meant the same thing, which silently inverts whatever the
+   character's author wrote. */
+const REDIRECTION = /^\s*(enemy|enemynear|player|target|partner|root|parent|helper|p2|p3|p4)\s*(?:\(\s*(-?\d+)\s*(?:,\s*(-?\d+)\s*)?\))?\s*,\s*(.+)$/is;
+
 function preprocess(source: string): string {
   let result = source;
   result = result.replace(/\bcommand\s*=\s*"([^"]*)"/gi, (_m, name) => `command("${name.replace(/"/g, '\\"')}")`);
   result = result.replace(/\bcommand\s*!=\s*"([^"]*)"/gi, (_m, name) => `not command("${name.replace(/"/g, '\\"')}")`);
   // MUGEN allows a bare B in comparisons: statetype = A handled by tokenizer.
   return result;
+}
+
+/** Split `player(2), life > 0` into its redirection target and the rest. */
+export function splitRedirection(
+  source: string,
+): { target: string; index: number | null; subIndex: number | null; rest: string } | null {
+  const match = REDIRECTION.exec(source);
+  if (!match) return null;
+  return {
+    target: match[1].toLowerCase(),
+    index: match[2] === undefined ? null : Number(match[2]),
+    subIndex: match[3] === undefined ? null : Number(match[3]),
+    rest: match[4],
+  };
 }
 
 function tokenize(source: string): Token[] {
@@ -108,13 +160,34 @@ class Parser {
   private context: TriggerContext;
 
   constructor(source: string, context: TriggerContext) {
-    this.tokens = tokenize(preprocess(source));
+    /* A redirection applies to the whole expression, so it is resolved here
+       rather than in the grammar: the remaining text is evaluated against
+       `context.redirect`, which the runtime points at the right fighter. A
+       target that does not exist must read as 0/false, never as a handle. */
+    const redirection = splitRedirection(source);
+    const body = redirection ? redirection.rest : source;
+    this.tokens = tokenize(preprocess(body));
     this.context = context;
+    this.redirectTarget = redirection;
   }
+
+  private redirectTarget: { target: string; index: number | null; subIndex: number | null; rest: string } | null = null;
 
   parse(): TriggerValue {
     const value = this.parseTernary();
-    return value;
+    if (!this.redirectTarget) return value;
+    /* The context supplies a separate evaluator for the redirected entity. A
+       missing target (no enemy yet, no helper with that id) is false, which is
+       what MUGEN reports - returning the handle would be a different bug. */
+    const redirect = this.context.redirect;
+    if (!redirect) return 0;
+    const resolved = redirect(
+      this.redirectTarget.target,
+      this.redirectTarget.index,
+      this.redirectTarget.subIndex,
+    );
+    if (!resolved) return 0;
+    return resolved(this.redirectTarget.rest);
   }
 
   private peek(): Token {
@@ -123,6 +196,11 @@ class Parser {
 
   private next(): Token {
     return this.tokens[this.pos++];
+  }
+
+  /** Look ahead without consuming (`peekAt(1)` is the token after `peek()`). */
+  private peekAt(offset: number): Token {
+    return this.tokens[Math.min(this.pos + offset, this.tokens.length - 1)];
   }
 
   private accept(value: string): boolean {
@@ -298,12 +376,23 @@ class Parser {
         this.next();
         const args: TriggerValue[] = [];
         const rawArgs: string[] = [];
+        const wordArgs = WORD_ARG_FUNCS.has(name.toLowerCase());
         if (!(this.peek().type === 'op' && this.peek().value === ')')) {
           for (;;) {
             const argToken = this.peek();
-            const arg = this.parseTernary();
-            args.push(arg);
-            rawArgs.push(argToken.type === 'ident' || argToken.type === 'str' ? String(arg) : String(arg));
+            /* A bare word argument stays a word: `gethitvar(isbound)` must
+               key on "isbound", not on whatever the trigger `isbound`
+               evaluates to. Quoted and numeric arguments parse as usual. */
+            if (wordArgs && argToken.type === 'ident' && this.peekAt(1).type === 'op'
+                && (this.peekAt(1).value === ')' || this.peekAt(1).value === ',')) {
+              this.next();
+              args.push(argToken.value);
+              rawArgs.push(argToken.value);
+            } else {
+              const arg = this.parseTernary();
+              args.push(arg);
+              rawArgs.push(String(arg));
+            }
             if (this.accept(',')) continue;
             break;
           }
