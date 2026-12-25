@@ -4,6 +4,7 @@
    ========================================================================= */
 
 import { Project, SCHEMA_VERSION } from './data/types';
+import { resolveCadenceSettings } from './cadencev6/settings';
 import { DEFAULT_FLOOR_LINE, DEFAULT_STAGE_ZOOM } from './data/art';
 import { VIEW_TOP, VIEW_HEIGHT, clampFloorLine } from './fight/framing';
 
@@ -106,6 +107,9 @@ export function normalizeProject(project: Project): Project {
   out.system.battleRounds = out.system.battleRounds ?? 1;
   out.system.battleTimer = out.system.battleTimer ?? 99;
   out.system.defaultStageId = out.system.defaultStageId ?? out.stages[0]?.id ?? '';
+  // Keep the block absent on legacy projects so their original presentation is
+  // unchanged. New/edited projects store a complete normalized settings object.
+  if (out.system.cadence) out.system.cadence = resolveCadenceSettings(out.system.cadence);
   /* Authored control defaults. Left absent when empty so a project only carries
      the block once a maker actually changes something; the input layer falls
      back to the engine defaults either way. */

@@ -1,10 +1,14 @@
 /* Tiny synthesized fighting-game sound effects (no audio assets required). */
 
 import { FightSound } from './runtime';
+import { SpatialAudioBus } from '../cadencev6/spatialAudio';
+import type { CadenceSettings } from '../cadencev6/settings';
 
 export class FightAudio {
   private ctx: AudioContext | null = null;
   private master: GainNode | null = null;
+  private cadence: CadenceSettings | null = null;
+  private spatialBus: SpatialAudioBus | null = null;
   /** Decoded character samples, keyed by their data URL. */
   private samples = new Map<string, AudioBuffer | null>();
   private pending = new Map<string, Promise<AudioBuffer | null>>();
@@ -19,8 +23,34 @@ export class FightAudio {
     this.ctx = new Ctor();
     this.master = this.ctx.createGain();
     this.master.gain.value = this.volume;
-    this.master.connect(this.ctx.destination);
+    this.connectMaster();
     return this.ctx;
+  }
+
+  /** Apply optional project audio settings before or after the context starts. */
+  configure(settings?: CadenceSettings): void {
+    this.cadence = settings ?? null;
+    if (this.ctx) this.connectMaster();
+  }
+
+  private connectMaster(): void {
+    if (!this.ctx || !this.master) return;
+    this.master.disconnect();
+    this.spatialBus?.dispose();
+    this.spatialBus = null;
+    // Positional HRTF needs source positions from the fight event queue. The
+    // convolution setting is safe to apply globally to the existing master bus.
+    if (this.cadence?.convolutionReverb) {
+      this.spatialBus = new SpatialAudioBus(this.ctx, {
+        spatial: false,
+        reverb: true,
+        wet: 0.35,
+        reverbParams: { decay: this.cadence.reverbDecay },
+      });
+      this.master.connect(this.spatialBus.input);
+    } else {
+      this.master.connect(this.ctx.destination);
+    }
   }
 
   resume(): void {

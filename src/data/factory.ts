@@ -15,6 +15,7 @@ import {
 import { mechanicKeyFor, presetMechanics } from './mechanics';
 import { createNativeFighter } from '../fight/nativeArt';
 import { uid } from '../util';
+import { DEFAULT_CADENCE_SETTINGS } from '../cadencev6/settings';
 
 /* ------------------------------- helpers -------------------------------- */
 
@@ -1805,6 +1806,7 @@ function baseSystem(title: string): SystemData {
     versionLabel: '1.0.0',
     author: 'Your Studio',
     description: 'An RPG adventure where every battle is a duel.',
+    cadence: { ...DEFAULT_CADENCE_SETTINGS },
   };
 }
 

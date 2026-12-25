@@ -5,8 +5,12 @@
 import { Project } from '../data/types';
 import {
   button, checkbox, confirmDialog, field, h, numberInput, selectInput,
-  textArea, textInput, toast,
+  slider, textArea, textInput, toast,
 } from '../ui';
+import {
+  normalizeCadenceSettings, resolveCadenceSettings, withQualityPreset,
+} from '../cadencev6/settings';
+import type { CadenceGrade, CadenceQuality, CadenceSettings } from '../cadencev6/settings';
 import {
   ACTION_LABELS, BindingMap, DEFAULT_BINDINGS, DEFAULT_BINDINGS_P2,
   REBINDABLE_ACTIONS, cloneBindings, describeBinding,
@@ -55,6 +59,7 @@ export class SystemEditorView {
       this.identityCard(project, images),
       this.startCard(project),
       this.battleCard(project),
+      this.cadenceCard(project),
       this.controlsCard(project),
       this.audioCard(system),
       this.termsCard(project),
@@ -67,6 +72,44 @@ export class SystemEditorView {
     return h('div', { class: 'card' },
       h('h3', { class: 'card-title', text: title }),
       h('div', { class: 'card-body' }, ...children),
+    );
+  }
+
+  private cadenceCard(project: Project): HTMLElement {
+    let settings = resolveCadenceSettings(project.system.cadence);
+    const update = (patch: Partial<CadenceSettings>, remount = false): void => {
+      settings = normalizeCadenceSettings({ ...settings, ...patch });
+      project.system.cadence = settings;
+      this.touch();
+      if (remount) this.mount();
+    };
+    const qualities: { value: CadenceQuality; label: string }[] = [
+      { value: 'low', label: 'Low' }, { value: 'medium', label: 'Medium' },
+      { value: 'high', label: 'High' }, { value: 'ultra', label: 'Ultra' },
+    ];
+    const grades: { value: CadenceGrade; label: string }[] = [
+      { value: 'none', label: 'None' }, { value: 'aces', label: 'ACES-like' },
+      { value: 'warm', label: 'Warm' }, { value: 'cool', label: 'Cool' },
+    ];
+    return this.card('Cadence V6 · 2D presentation',
+      field('Quality preset', selectInput(settings.quality, qualities, (value) => {
+        update(withQualityPreset(settings, value), true);
+      })),
+      field('Internal resolution', slider(settings.resolutionScale, 0.5, 1, 0.05, (value) => {
+        update({ resolutionScale: value });
+      }), 'Scales the offscreen fight canvas; CSS size stays unchanged.'),
+      field('Color grade', selectInput(settings.colorGrade, grades, (value) => {
+        update({ colorGrade: value });
+      })),
+      field('Exposure', slider(settings.exposure, 0.25, 3, 0.05, (value) => update({ exposure: value }))),
+      field('Height fog approximation', slider(settings.fogDensity, 0, 1, 0.05, (value) => update({ fogDensity: value }))),
+      field('Floor reflection approximation', slider(settings.reflection, 0, 1, 0.05, (value) => update({ reflection: value }))),
+      field('Motion blur approximation', slider(settings.motionBlur, 0, 1, 0.02, (value) => update({ motionBlur: value }))),
+      field('Translucent rim approximation', slider(settings.subsurface, 0, 1, 0.02, (value) => update({ subsurface: value }))),
+      checkbox(settings.contactAO, (value) => update({ contactAO: value }), 'Contact AO approximation'),
+      checkbox(settings.convolutionReverb, (value) => update({ convolutionReverb: value }), 'Convolution reverb (procedural impulse response)'),
+      field('Reverb decay', slider(settings.reverbDecay, 0.1, 8, 0.1, (value) => update({ reverbDecay: value })), 'Seconds of synthesized convolution tail.'),
+      h('p', { class: 'field-hint', text: 'These are honest Canvas2D approximations, not HDR/PBR, SSR, TAA, DLSS, or volumetric rendering. Adaptive resolution, positional HRTF, input buffering, particles, haptics, culling, streaming, and the performance overlay remain standalone; their reserved settings are normalized off.' }),
     );
   }
 

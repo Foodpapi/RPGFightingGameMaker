@@ -11,6 +11,8 @@ import {
   ExplodInstance, FighterRuntime, PaletteEffect, ProjectileInstance,
   paletteIsNeutral, paletteKey, paletteLut,
 } from './runtime';
+import { CadencePostFX } from '../cadencev6/postfx';
+import { normalizeCadenceSettings, type CadenceSettings } from '../cadencev6/settings';
 
 /*
  * `SCALE` is how many screen pixels one world unit is at `zoom = 1`; the canvas
@@ -167,25 +169,59 @@ export interface FightRenderOptions {
 export class FightRenderer {
   canvas: HTMLCanvasElement;
   private ctx: CanvasRenderingContext2D;
+  private outputCtx: CanvasRenderingContext2D;
+  private sceneCanvas: HTMLCanvasElement | null = null;
+  private settings: CadenceSettings | null = null;
+  private postFx = new CadencePostFX();
+  private readonly viewWidth = 960;
+  private readonly viewHeight = 540;
+  private scaleX = 1;
+  private scaleY = 1;
   private trailLife: [number, number] = [1, 1];
   private trailPower: [number, number] = [0, 0];
 
-  constructor(canvas: HTMLCanvasElement) {
+  constructor(canvas: HTMLCanvasElement, cadence?: CadenceSettings) {
     this.canvas = canvas;
     const ctx = canvas.getContext('2d');
     if (!ctx) throw new Error('Canvas 2D context unavailable.');
     this.ctx = ctx;
-    canvas.width = 960;
-    canvas.height = 540;
+    this.outputCtx = ctx;
+    canvas.width = this.viewWidth;
+    canvas.height = this.viewHeight;
+
+    // Legacy callers omit cadence and keep the original direct-to-canvas path.
+    // Opted-in projects render to an offscreen scene so resolution scaling and
+    // the 2D post-processing compositor have a source image to work with.
+    if (cadence && typeof document !== 'undefined') {
+      const settings = normalizeCadenceSettings(cadence);
+      const scene = document.createElement('canvas');
+      scene.width = Math.max(1, Math.round(this.viewWidth * settings.resolutionScale));
+      scene.height = Math.max(1, Math.round(this.viewHeight * settings.resolutionScale));
+      const sceneCtx = scene.getContext('2d');
+      if (sceneCtx) {
+        this.sceneCanvas = scene;
+        this.ctx = sceneCtx;
+        this.settings = settings;
+        this.scaleX = scene.width / this.viewWidth;
+        this.scaleY = scene.height / this.viewHeight;
+      }
+    }
+  }
+
+  private applyLogicalTransform(ctx: CanvasRenderingContext2D): void {
+    if (this.scaleX === 1 && this.scaleY === 1) return;
+    if (typeof ctx.setTransform === 'function') ctx.setTransform(this.scaleX, 0, 0, this.scaleY, 0, 0);
+    else ctx.scale(this.scaleX, this.scaleY);
   }
 
   render(engine: FightEngine, options: FightRenderOptions = {}): void {
     const ctx = this.ctx;
     const { stage } = engine;
     ctx.save();
-    ctx.clearRect(0, 0, this.canvas.width, this.canvas.height);
+    this.applyLogicalTransform(ctx);
+    ctx.clearRect(0, 0, this.viewWidth, this.viewHeight);
     ctx.fillStyle = '#08090d';
-    ctx.fillRect(0, 0, this.canvas.width, this.canvas.height);
+    ctx.fillRect(0, 0, this.viewWidth, this.viewHeight);
 
     /* Driven by the shake's own frequency and phase rather than per-frame
        randomness: a `freq = 60, time = 40` shake is a deliberate 40-frame
@@ -231,20 +267,35 @@ export class FightRenderer {
 
     ctx.restore();
 
-    // `EnvironmentColor` tints the whole scene while it is active.
+    // HUD and full-screen tint use the same logical coordinates as the scene,
+    // including when the offscreen backing store is scaled down.
+    ctx.save();
+    this.applyLogicalTransform(ctx);
     const tint = engine.environmentColor;
     if (tint && tint.time > 0) {
       ctx.save();
       ctx.globalCompositeOperation = tint.under ? 'multiply' : 'lighter';
       ctx.globalAlpha = Math.min(1, tint.time / 20) * 0.25;
       ctx.fillStyle = tint.color;
-      ctx.fillRect(0, 0, this.canvas.width, this.canvas.height);
+      ctx.fillRect(0, 0, this.viewWidth, this.viewHeight);
       ctx.restore();
     }
 
     this.updateTrails(engine);
     this.drawHud(engine, options);
     if (options.debug) this.drawDebug(engine);
+    ctx.restore();
+
+    if (this.sceneCanvas && this.settings) {
+      // A cheap screen-space velocity estimate for the optional 2D blur pass.
+      // It is deliberately not represented as a GPU motion-vector buffer.
+      const moving = [...engine.fighters].sort((a, b) =>
+        Math.hypot(b.vx, b.vy) - Math.hypot(a.vx, a.vy))[0];
+      this.postFx.present(this.sceneCanvas, this.outputCtx, this.viewWidth, this.viewHeight, {
+        settings: this.settings,
+        motion: moving ? { x: moving.vx * SCALE * engine.zoom, y: moving.vy * SCALE * engine.zoom } : undefined,
+      });
+    }
   }
 
   /* ------------------------------ stage -------------------------------- */
@@ -259,8 +310,8 @@ export class FightRenderer {
       stage: engine.stage,
       zoom: engine.zoom,
       cameraLeft: engine.cameraLeft,
-      width: this.canvas.width,
-      height: this.canvas.height,
+      width: this.viewWidth,
+      height: this.viewHeight,
       images: (src: string) => getImage(src),
     };
     /* The floor strip goes down first: it is the ground the whole scene stands
@@ -298,8 +349,8 @@ export class FightRenderer {
         stage: engine.stage,
         zoom: engine.zoom,
         cameraLeft: engine.cameraLeft,
-        width: this.canvas.width,
-        height: this.canvas.height,
+        width: this.viewWidth,
+        height: this.viewHeight,
         images,
         layerNo: 0,
       });
@@ -380,7 +431,7 @@ export class FightRenderer {
    */
   private floorLineY(engine: FightEngine): number {
     const unitsDown = floorWorldY(engine.stage) - VIEW_TOP;
-    return (unitsDown / VIEW_HEIGHT) * this.canvas.height;
+    return (unitsDown / VIEW_HEIGHT) * this.viewHeight;
   }
 
   private screenY(worldY: number, engine: FightEngine): number {
@@ -800,7 +851,7 @@ export class FightRenderer {
     if (engine.roundState === 4) {
       ctx.save();
       ctx.fillStyle = 'rgba(6, 8, 14, 0.45)';
-      ctx.fillRect(0, 0, this.canvas.width, this.canvas.height);
+      ctx.fillRect(0, 0, this.viewWidth, this.viewHeight);
       ctx.restore();
       if (options.resultHint) {
         ctx.save();

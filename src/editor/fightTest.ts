@@ -10,6 +10,7 @@ import { FightKeyboard, P1_CONTROLS, P2_CONTROLS } from '../fight/input';
 import { FightAudio } from '../fight/audio';
 import { button, h, iconButton } from '../ui';
 import { applyClass } from '../data/classMoves';
+import { resolveCadenceSettings } from '../cadencev6/settings';
 
 /**
  * Give a lab side the mechanics of the class its actor owns.
@@ -35,7 +36,9 @@ export function launchFightTest(
   stage: FightStage,
   onClose: () => void,
 ): FightTestHandle {
+  const cadence = project.system.cadence ? resolveCadenceSettings(project.system.cadence) : undefined;
   const audio = new FightAudio();
+  audio.configure(cadence);
   audio.resume();
   // Decoding is asynchronous, so warm every sample of both fighters while the
   // round intro plays: the first punch then already has its real voice.
@@ -59,7 +62,7 @@ export function launchFightTest(
   let accumulator = 0;
 
   const canvas = h('canvas');
-  const renderer = new FightRenderer(canvas);
+  const renderer = new FightRenderer(canvas, cadence);
   preloadFighterImages([p1, p2]);
   /* The lab is where a maker tests what they authored, so the duel has to run
      with exactly the moves a real battle installs - otherwise a class move that

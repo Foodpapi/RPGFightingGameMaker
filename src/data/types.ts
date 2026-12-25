@@ -5,6 +5,8 @@
    moved between machines with one file.
    ========================================================================= */
 
+import type { CadenceSettings } from '../cadencev6/settings';
+
 export type ID = number;
 
 export const SCHEMA_VERSION = 1;
@@ -85,6 +87,12 @@ export interface SystemData {
    * (see `normalizeProject`).
    */
   bindings?: InputBindingsData;
+  /**
+   * Optional CadenceV6 presentation settings. Absence means a legacy project
+   * keeps the original renderer/audio behavior; when present it is normalized
+   * on load and saved as ordinary JSON with the rest of the project.
+   */
+  cadence?: Partial<CadenceSettings>;
 }
 
 /**
