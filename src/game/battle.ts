@@ -18,6 +18,7 @@ import { GameAudio } from './audio';
 import { BattleOutcome } from './interpreter';
 import { GameSession } from './state';
 import { applyClass } from '../data/classMoves';
+import { resolveCadenceSettings } from '../cadencev6/settings';
 
 export interface BattleHost {
   project: Project;
@@ -96,7 +97,10 @@ export class BattleSession {
     this.stage = this.resolveStage();
     this.battleBgm = troop.bgm || this.project.system.battleBgm || 'battle';
     this.canvas = h('canvas');
-    this.renderer = new FightRenderer(this.canvas);
+    const cadence = this.project.system.cadence
+      ? resolveCadenceSettings(this.project.system.cadence) : undefined;
+    this.renderer = new FightRenderer(this.canvas, cadence);
+    this.fightAudio.configure(cadence);
     this.topStatus = h('div', { class: 'battle-status' });
     this.hint = h('div', { class: 'fight-overlay-bottom' },
       h('span', { text: P1_CONTROLS }),

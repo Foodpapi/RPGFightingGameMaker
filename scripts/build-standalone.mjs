@@ -26,10 +26,11 @@ const root = dirname(dirname(fileURLToPath(import.meta.url)));
 const outDir = join(root, 'dist-standalone');
 const generated = join(root, 'src', 'game', 'standaloneAssets.ts');
 
-/* Everything the player bundle is built from. Hashed so the test suite can tell
- * a stale bundle from a fresh one - the failure mode is silent (exports keep
- * working, but with last month's fight engine). */
-const SOURCE_DIRS = ['src/game', 'src/fight', 'src/data', 'src/ui.ts', 'src/util.ts', 'src/styles.css', 'src/styles-game.css'];
+/* Everything the player bundle is built from, including imported Cadence
+ * modules. Hashed so the test suite can tell a stale bundle from a fresh one -
+ * the failure mode is silent (exports keep working, but with last month's fight
+ * engine). */
+const SOURCE_DIRS = ['src/game', 'src/fight', 'src/data', 'src/cadencev6', 'src/ui.ts', 'src/util.ts', 'src/styles.css', 'src/styles-game.css'];
 
 async function walk(path) {
   const info = await stat(path);
